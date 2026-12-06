@@ -2235,6 +2235,135 @@
           }
         }
       }
+    },
+    "/v1/drive/migrations": {
+      "post": {
+        "summary": "Copy or move a regular file between two operator workspaces",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "source",
+                  "destination",
+                  "operation"
+                ],
+                "properties": {
+                  "source": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "volume",
+                      "path"
+                    ],
+                    "properties": {
+                      "volume": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9-]{1,48}$"
+                      },
+                      "path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      }
+                    }
+                  },
+                  "destination": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "volume",
+                      "path"
+                    ],
+                    "properties": {
+                      "volume": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9-]{1,48}$"
+                      },
+                      "path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      }
+                    }
+                  },
+                  "operation": {
+                    "enum": [
+                      "copy",
+                      "move"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Checksum and optional recoverable source entry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "bytes",
+                    "sha256",
+                    "source_recycle_id"
+                  ],
+                  "properties": {
+                    "bytes": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 268435456
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "source_recycle_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid path or identical source and destination volumes"
+          },
+          "401": {
+            "description": "Login required"
+          },
+          "403": {
+            "description": "Active operator session required"
+          },
+          "404": {
+            "description": "Unknown volume or source file"
+          },
+          "409": {
+            "description": "Source changed or destination already exists"
+          },
+          "413": {
+            "description": "Source exceeds 256 MiB"
+          },
+          "501": {
+            "description": "Move is unavailable on this platform"
+          },
+          "503": {
+            "description": "Source or destination volume unavailable"
+          },
+          "507": {
+            "description": "Destination quota or filesystem capacity exceeded"
+          }
+        }
+      }
     }
   },
   "components": {

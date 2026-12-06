@@ -145,8 +145,11 @@ printf '[Service]\nUnsetEnvironment=JADRO_DRIVE_MOUNT JADRO_DRIVE_UUID\nEnvironm
 systemctl daemon-reload
 systemctl restart jadro-core
 curl -fsS --retry 10 --retry-connrefused --retry-delay 1 --cacert "$stage/ca.pem" "$base/readyz"
-python3 - "$base" "$stage" "$mount_dir" <<'PY'
+python3 - "$base" "$stage" "$drive_mount" "$mount_dir" <<'PY'
+import hashlib
 import json
+import os
+import pwd
 import ssl
 import subprocess
 import sys
@@ -154,7 +157,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-base, stage, secondary = sys.argv[1:]
+base, stage, primary, secondary = sys.argv[1:]
 tls = ssl.create_default_context(cafile=str(Path(stage) / "ca.pem"))
 token = None
 
@@ -169,7 +172,8 @@ def request(path, data=None, volume=None, status=200):
         with urllib.request.urlopen(urllib.request.Request(base + path, body, headers),
                                     context=tls, timeout=5) as response:
             assert response.status == status
-            return json.load(response) if status == 200 else None
+            content = response.read()
+            return json.loads(content) if content else None
     except urllib.error.HTTPError as error:
         assert error.code == status, error
 
@@ -178,7 +182,8 @@ token = Path("/etc/jadro/core/admin-token").read_text().strip()
 credentials = {"username": "volume-test", "password": __import__("secrets").token_urlsafe(24)}
 request("/v1/operators", credentials | {"role": "member"}, status=201)
 token = None
-token = request("/v1/session", credentials)["token"]
+session = request("/v1/session", credentials)
+token = session["token"]
 volumes = request("/v1/drive/volumes")
 assert volumes["default"] == "primary"
 assert all(volume["available"] for volume in volumes["items"]), volumes
@@ -187,6 +192,27 @@ request("/v1/drive/directories", {"path": "secondary-only"}, volume="test-second
 assert request("/v1/drive/entries", volume="test-secondary")["items"][0]["name"] == "secondary-only"
 assert request("/v1/drive/entries")["items"] == []
 request("/v1/drive/entries", volume="unknown", status=404)
+
+owner = pwd.getpwnam("jadro-core")
+source_file = Path(primary, "users", session["operator_id"], "files", "copy-fixture")
+payload = b"independent volume migration fixture"
+source_file.write_bytes(payload)
+os.chown(source_file, owner.pw_uid, owner.pw_gid)
+destination = Path(secondary, "users", session["operator_id"], "files")
+move = {"source": {"volume": "primary", "path": "copy-fixture"},
+        "destination": {"volume": "test-secondary", "path": "copied-fixture"},
+        "operation": "copy"}
+copied = request("/v1/drive/migrations", move, status=201)
+assert copied == {"bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest(), "source_recycle_id": None}
+assert (destination / "copied-fixture").read_bytes() == payload
+move["operation"] = "move"
+request("/v1/drive/migrations", move, status=409)
+assert source_file.read_bytes() == payload
+move["destination"]["path"] = "moved-fixture"
+migrated = request("/v1/drive/migrations", move, status=201)
+assert migrated["sha256"] == copied["sha256"] and migrated["source_recycle_id"]
+assert not source_file.exists() and (destination / "moved-fixture").read_bytes() == payload
+assert request("/v1/drive/trash")["items"][0]["id"] == migrated["source_recycle_id"]
 def core_pid():
     return subprocess.check_output(["systemctl", "show", "--property", "MainPID", "--value", "jadro-core"]).strip()
 

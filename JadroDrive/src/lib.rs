@@ -3,6 +3,7 @@
 mod error;
 mod events;
 mod listing;
+mod migration;
 mod operations;
 mod paths;
 mod quota;
@@ -47,10 +48,7 @@ struct DriveState<A> {
 impl<A: DriveAuth> DriveState<A> {
     async fn access(&self, headers: &HeaderMap) -> Api<(Drive, String)> {
         let drives = self.drive.as_ref().ok_or(ApiError(StatusCode::NOT_FOUND))?;
-        let actor = self.auth.operator_id(headers).await.map_err(ApiError)?;
-        if actor.contains('/') || paths::checked_path(&actor, false).is_err() {
-            return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR));
-        }
+        let actor = self.operator(headers).await?;
         let selected = headers
             .get("jadro-drive-volume")
             .map(|value| {
@@ -60,6 +58,14 @@ impl<A: DriveAuth> DriveState<A> {
             })
             .transpose()?;
         Ok((drives.select(selected)?, actor))
+    }
+
+    async fn operator(&self, headers: &HeaderMap) -> Api<String> {
+        let actor = self.auth.operator_id(headers).await.map_err(ApiError)?;
+        if actor.contains('/') || paths::checked_path(&actor, false).is_err() {
+            return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR));
+        }
+        Ok(actor)
     }
 }
 
@@ -95,6 +101,7 @@ where
         )
         .route("/v1/drive/copy", post(operations::copy::<A>))
         .route("/v1/drive/move", post(operations::move_entry::<A>))
+        .route("/v1/drive/migrations", post(migration::transfer::<A>))
         .route(
             "/v1/drive/trash",
             get(operations::recycle_list::<A>).post(operations::recycle::<A>),

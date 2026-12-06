@@ -6,10 +6,10 @@ use std::{
 
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{Path as AxumPath, Query, State},
     http::{HeaderMap, StatusCode},
 };
-use cap_std::fs::OpenOptions;
+use cap_std::fs::{Dir, OpenOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -22,10 +22,10 @@ use crate::{
         Location, checked_path, create_json, identifier, open_file, parent, publish, read_json,
     },
     quota::ensure_quota,
-    storage::{data_name, meta_name},
+    storage::{Workspace, data_name, meta_name},
 };
 
-const MAX_COPY: u64 = 256 * 1024 * 1024;
+pub(crate) const MAX_COPY: u64 = 256 * 1024 * 1024;
 
 #[derive(Deserialize)]
 pub(crate) struct Transfer {
@@ -117,7 +117,7 @@ pub(crate) async fn move_entry<A: DriveAuth>(
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Trash {
-    id: String,
+    pub(crate) id: String,
     path: String,
 }
 
@@ -134,20 +134,30 @@ pub(crate) async fn recycle<A: DriveAuth>(
     drive
         .work(actor, true, move |workspace| {
             let (source, name) = parent(&workspace.files()?, &path)?;
-            let id = Uuid::new_v4().to_string();
-            let trash = workspace.trash()?;
-            let item = Trash {
-                id: id.clone(),
-                path: location.path,
-            };
-            create_json(&trash, &meta_name(&id), &item)?;
-            if let Err(error) = publish(&source, &name, &trash, OsStr::new(&data_name(&id))) {
-                let _ = trash.remove_file(meta_name(&id));
-                return Err(error);
-            }
+            let item = recycle_file(&workspace, &source, &name, location.path)?;
             Ok((StatusCode::CREATED, Json(item)))
         })
         .await
+}
+
+pub(crate) fn recycle_file(
+    workspace: &Workspace,
+    source: &Dir,
+    name: &OsStr,
+    path: String,
+) -> Api<Trash> {
+    let id = Uuid::new_v4().to_string();
+    let trash = workspace.trash()?;
+    let item = Trash {
+        id: id.clone(),
+        path,
+    };
+    create_json(&trash, &meta_name(&id), &item)?;
+    if let Err(error) = publish(source, name, &trash, OsStr::new(&data_name(&id))) {
+        let _ = trash.remove_file(meta_name(&id));
+        return Err(error);
+    }
+    Ok(item)
 }
 
 pub(crate) async fn recycle_list<A: DriveAuth>(
@@ -189,7 +199,7 @@ pub(crate) async fn recycle_list<A: DriveAuth>(
 
 pub(crate) async fn restore<A: DriveAuth>(
     State(state): State<DriveState<A>>,
-    Path(id): Path<String>,
+    AxumPath(id): AxumPath<String>,
     headers: HeaderMap,
 ) -> Api<StatusCode> {
     let (drive, actor) = state.access(&headers).await?;
