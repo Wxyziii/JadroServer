@@ -1045,6 +1045,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sqlx",
  "tokio",
  "tokio-util",
  "tracing",

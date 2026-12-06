@@ -58,7 +58,7 @@ done
 [[ "$failures" == 1 ]]
 
 # Only the temporary file inside this runner is formatted.
-truncate -s 256M "$stage/backup.img"
+truncate -s 768M "$stage/backup.img"
 mkfs.ext4 -q "$stage/backup.img"
 mount -o loop "$stage/backup.img" "$mount_dir"
 uuid=$(findmnt --mountpoint "$mount_dir" -no UUID)
@@ -273,6 +273,39 @@ with open(source, "rb", buffering=0):
     subprocess.run(["mount", source, secondary], check=True)
     request("/v1/drive/directories", {"path": "reattached"}, volume="test-secondary", status=201)
     assert core_pid() == pid
+
+size = 257 * 1024 * 1024
+large_source = source_file.with_name("background-source")
+with large_source.open("wb") as file:
+    file.truncate(size)
+os.chown(large_source, owner.pw_uid, owner.pw_gid)
+copy_spec = {
+    "source": {"volume": "primary", "path": large_source.name},
+    "destination": {"volume": "test-secondary", "path": "background-target"},
+}
+import time
+def wait_copy(job, expected):
+    for _ in range(90):
+        result = request("/v1/drive/copy-jobs/" + job["id"])
+        if result["state"] in ("succeeded", "failed", "interrupted", "cancelled"):
+            assert result["state"] == expected, result
+            return result
+        time.sleep(1)
+    raise AssertionError("Drive copy did not reach a terminal state")
+
+job = request("/v1/drive/copy-jobs", copy_spec, status=202)
+completed = wait_copy(job, "succeeded")
+assert completed["bytes_copied"] == size
+result_path = destination / "background-target"
+with result_path.open("rb") as file:
+    assert hashlib.file_digest(file, "sha256").hexdigest() == completed["sha256"]
+assert large_source.stat().st_size == size
+conflict = wait_copy(request("/v1/drive/copy-jobs", copy_spec, status=202), "failed")
+assert conflict["error_status"] == 409 and conflict["bytes_copied"] == 0
+assert result_path.stat().st_size == size
+result_path.rename(result_path.with_name("preserved-target"))
+retry = request("/v1/drive/copy-jobs/" + conflict["id"] + "/retry", {}, status=202)
+assert wait_copy(retry, "succeeded")["sha256"] == completed["sha256"]
 PY
 
 core_pid=$(systemctl show --property MainPID --value jadro-core)

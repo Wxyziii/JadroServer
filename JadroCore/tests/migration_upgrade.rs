@@ -69,7 +69,7 @@ async fn upgrades_phase_one_and_phase_two_without_losing_existing_records() {
         .fetch_all(&db)
         .await
         .unwrap();
-        assert_eq!(versions, [1, 2, 3, 4, 5]);
+        assert_eq!(versions, [1, 2, 3, 4, 5, 6]);
         let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
             .fetch_one(&db)
             .await
