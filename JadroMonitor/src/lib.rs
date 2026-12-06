@@ -13,7 +13,8 @@ pub struct Sampler {
     disks: Disks,
     networks: Networks,
     units: Vec<String>,
-    frequency_refreshed_at: Instant,
+    frequency_refreshed_at: Option<Instant>,
+    frequencies: Vec<Option<u64>>,
 }
 
 impl Sampler {
@@ -27,7 +28,8 @@ impl Sampler {
             disks: Disks::new(),
             networks: Networks::new(),
             units,
-            frequency_refreshed_at: Instant::now(),
+            frequency_refreshed_at: None,
+            frequencies: Vec::new(),
         })
     }
 
@@ -60,9 +62,20 @@ impl Sampler {
 
     pub async fn report(&mut self) -> Report {
         self.system.refresh_cpu_usage();
-        if self.frequency_refreshed_at.elapsed() >= Duration::from_secs(15) {
+        if self
+            .frequency_refreshed_at
+            .is_none_or(|last| last.elapsed() >= Duration::from_secs(15))
+        {
+            #[cfg(target_os = "windows")]
             self.system.refresh_cpu_frequency();
-            self.frequency_refreshed_at = Instant::now();
+            self.frequencies = self
+                .system
+                .cpus()
+                .iter()
+                .take(256)
+                .map(measured_frequency)
+                .collect();
+            self.frequency_refreshed_at = Some(Instant::now());
         }
         let sampled_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -97,13 +110,10 @@ impl Sampler {
                 .iter()
                 .take(256)
                 .enumerate()
-                .map(|(index, cpu)| {
-                    let frequency = cpu.frequency();
-                    CpuCore {
-                        index: index as u32,
-                        utilization_percent: f64::from(cpu.cpu_usage()),
-                        frequency_mhz: (frequency > 0).then_some(frequency),
-                    }
+                .map(|(index, cpu)| CpuCore {
+                    index: index as u32,
+                    utilization_percent: f64::from(cpu.cpu_usage()),
+                    frequency_mhz: self.frequencies.get(index).copied().flatten(),
                 })
                 .collect(),
             disks: self
@@ -132,4 +142,26 @@ impl Sampler {
                 .collect(),
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn measured_frequency(cpu: &sysinfo::Cpu) -> Option<u64> {
+    let id: u32 = cpu.name().strip_prefix("cpu")?.parse().ok()?;
+    let raw = std::fs::read_to_string(format!(
+        "/sys/devices/system/cpu/cpu{id}/cpufreq/scaling_cur_freq"
+    ))
+    .ok()?;
+    let mhz = raw.trim().parse::<u64>().ok()? / 1000;
+    (mhz > 0).then_some(mhz)
+}
+
+#[cfg(target_os = "windows")]
+fn measured_frequency(cpu: &sysinfo::Cpu) -> Option<u64> {
+    let mhz = cpu.frequency();
+    (mhz > 0).then_some(mhz)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn measured_frequency(_cpu: &sysinfo::Cpu) -> Option<u64> {
+    None
 }
