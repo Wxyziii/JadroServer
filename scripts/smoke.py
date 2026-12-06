@@ -303,7 +303,9 @@ def smoke(directory, binaries, stack):
         request(drive + "/files?path=outside-dir/outside.txt", drive_token, status=(400,403))
         request(drive + "/move", drive_token, {"source":"copy.txt","destination":"moved.txt"}, status=204)
         trashed = request(drive + "/trash", drive_token, {"path":"moved.txt"}, status=201)
-        assert request(drive + "/trash", drive_token)["items"] == [trashed]
+        listed = request(drive + "/trash", drive_token)["items"]
+        assert len(listed) == 1 and all(listed[0][key] == value for key, value in trashed.items())
+        assert isinstance(listed[0]["size_bytes"], int)
         request(drive + "/trash/" + trashed["id"] + "/restore", drive_token, {}, status=204)
         assert request(drive + "/files?path=moved.txt", drive_token, raw=True) == b"hello world!"
     (directory / "enrollment").unlink()
