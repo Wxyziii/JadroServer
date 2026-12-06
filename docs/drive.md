@@ -1,0 +1,22 @@
+# Jadro Drive API
+
+Drive is an opt-in backend for signed-in operators. Each operator has a separate files directory. Administrators signing in through an operator account get their own directory. Machine and bootstrap bearers carry no Drive authority.
+
+## Configure
+
+For Linux staging, set JADRO_DRIVE_MOUNT to the exact mounted filesystem path and JADRO_DRIVE_UUID to the expected filesystem UUID. Core refuses to start if findmnt cannot establish that mapping. Give jadro-core ownership of the mount's users directory and add a systemd ReadWritePaths entry for that directory. Keep users and the per-operator parent directories private to Core. Keep backup, containers, repos, games and other media outside this directory. The dev launcher creates a temporary Drive root and only binds loopback. Windows development supports uploads, reads and copies.
+
+## Transfer
+
+1. POST /v1/drive/uploads with path and size in bytes. The response contains id, offset and size.
+2. PATCH /v1/drive/uploads/ID/bytes with up to 4 MiB of bytes and the Upload-Offset header. Use the returned offset even after a 409 offset conflict. GET the upload to resume from the offset on disk.
+3. POST /v1/drive/uploads/ID/complete after all bytes are present. The target must be absent. DELETE the upload to cancel before publication.
+4. GET /v1/drive/files?path=PATH streams the file as an attachment. A single HTTP byte range, including a suffix range, is supported. For plain UTF-8 previews use /v1/drive/preview. Render the text as text, without interpreting HTML.
+
+Browse /v1/drive/entries with path, a name cursor after, limit and an optional contains filter for a single directory. GET /v1/drive/usage returns per-operator logical byte counts for files, staged uploads and trash. Listing and usage work have scan bounds. Copy accepts a source and destination and copies regular files up to 256 MiB. Linux move and trash operations use atomic no-overwrite rename. Recycle preserves original paths for restoration. Restore into the existing original parent and resolve naming conflicts before retrying.
+
+WSS /v1/drive/events uses the same authentication and origin rules as machine events. Events include type and data, with types drive.upload_progress and drive.upload_completed. Data carries id, offset and size. Use the upload-status endpoint to reconcile after a disconnect. Progress events are live and per operator.
+
+## Limits
+
+This experimental branch provides direct file operations. Dedicated privileged integration for Samba shares, Syncthing and optional WebDAV, recursive search, quotas, retention of abandoned uploads and background operation jobs are pending. External writers must have access only to their approved files directory. Drive rejects symlink leaves and symlinked parent directories. Linux also rejects multiply linked files on read. An open file can still change while an authorized external writer edits it. Mount and file-level policy should be validated before enabling shares.

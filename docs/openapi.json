@@ -1211,6 +1211,569 @@
           }
         ]
       }
+    },
+    "/v1/drive/entries": {
+      "get": {
+        "operationId": "browseDrive",
+        "description": "Experimental Drive operation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveEntryPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          }
+        },
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          {
+            "name": "contains",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/drive/usage": {
+      "get": {
+        "operationId": "getDriveUsage",
+        "description": "Experimental Drive operation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveUsage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          }
+        }
+      }
+    },
+    "/v1/drive/events": {
+      "get": {
+        "operationId": "streamDriveEvents",
+        "description": "Authenticated WebSocket upgrade. See drive.md for event payloads and reconciliation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "101": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          }
+        }
+      }
+    },
+    "/v1/drive/directories": {
+      "post": {
+        "operationId": "mkdirDrive",
+        "description": "Experimental Drive operation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DriveLocation"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/drive/preview": {
+      "get": {
+        "operationId": "previewDrive",
+        "description": "Experimental Drive operation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DrivePreview"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          }
+        },
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/drive/files": {
+      "get": {
+        "operationId": "downloadDrive",
+        "description": "Experimental Drive operation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "200": {
+            "description": "File attachment",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          },
+          "206": {
+            "description": "File attachment",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "Range not satisfiable"
+          }
+        },
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/drive/uploads": {
+      "post": {
+        "operationId": "beginDriveUpload",
+        "description": "Experimental Drive operation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveUpload"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DriveUploadInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/drive/uploads/{id}": {
+      "get": {
+        "operationId": "getDriveUpload",
+        "description": "Experimental Drive operation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveUpload"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "cancelDriveUpload",
+        "description": "Experimental Drive operation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/drive/uploads/{id}/bytes": {
+      "patch": {
+        "operationId": "writeDriveChunk",
+        "description": "Experimental Drive operation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "204": {
+            "description": "Success",
+            "headers": {
+              "Upload-Offset": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          },
+          "409": {
+            "description": "Client offset did not match the stored offset",
+            "headers": {
+              "Upload-Offset": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Upload-Offset",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary",
+                "maxLength": 4194304
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/drive/uploads/{id}/complete": {
+      "post": {
+        "operationId": "finishDriveUpload",
+        "description": "Experimental Drive operation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/drive/copy": {
+      "post": {
+        "operationId": "copyDriveFile",
+        "description": "Experimental Drive operation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DriveTransfer"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/drive/move": {
+      "post": {
+        "operationId": "moveDriveEntry",
+        "description": "Linux only. Atomic no-overwrite move.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DriveTransfer"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/drive/trash": {
+      "get": {
+        "operationId": "listDriveTrash",
+        "description": "Experimental Drive operation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveTrashPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          }
+        },
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ]
+      },
+      "post": {
+        "operationId": "recycleDriveEntry",
+        "description": "Linux only.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveTrash"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DriveLocation"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/drive/trash/{id}/restore": {
+      "post": {
+        "operationId": "restoreDriveEntry",
+        "description": "Linux only.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -1974,6 +2537,207 @@
               {
                 "type": "integer",
                 "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_after"
+        ]
+      },
+      "DriveLocation": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "DriveTransfer": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "destination": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "destination"
+        ]
+      },
+      "DriveUploadInput": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "path",
+          "size"
+        ]
+      },
+      "DriveUpload": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "id",
+          "offset",
+          "size"
+        ]
+      },
+      "DriveEntry": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "directory"
+            ]
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "modified_at": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "size",
+          "modified_at"
+        ]
+      },
+      "DriveTrash": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "path"
+        ]
+      },
+      "DrivePreview": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "text",
+          "truncated"
+        ]
+      },
+      "DriveUsage": {
+        "type": "object",
+        "properties": {
+          "files_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "uploads_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "trash_bytes": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "files_bytes",
+          "uploads_bytes",
+          "trash_bytes"
+        ]
+      },
+      "DriveEntryPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DriveEntry"
+            }
+          },
+          "next_after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_after"
+        ]
+      },
+      "DriveTrashPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DriveTrash"
+            }
+          },
+          "next_after": {
+            "anyOf": [
+              {
+                "type": "string"
               },
               {
                 "type": "null"

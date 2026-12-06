@@ -1,6 +1,7 @@
 syntax = "proto3";
 package jadro.agent.v1;
 
+// Drive stays on Core HTTPS. AgentGateway carries machine telemetry and jobs.
 service AgentGateway {
   rpc Enroll(Enrollment) returns (Identity);
   rpc Poll(Report) returns (Assignment);

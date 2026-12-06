@@ -42,5 +42,17 @@
       "kind": "machine.offline",
       "target": "00000000-0000-4000-8000-000000000001"
     }
+  },
+  "drive_progress": {
+    "type": "drive.upload_progress",
+    "data": {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "offset": 6,
+      "size": 12
+    }
+  },
+  "drive_trash": {
+    "id": "00000000-0000-4000-8000-000000000005",
+    "path": "docs/report.txt"
   }
 }
