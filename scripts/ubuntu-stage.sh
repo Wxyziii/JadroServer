@@ -185,11 +185,13 @@ request("/v1/drive/directories", {"path": "secondary-only"}, volume="test-second
 assert request("/v1/drive/entries", volume="test-secondary")["items"][0]["name"] == "secondary-only"
 assert request("/v1/drive/entries")["items"] == []
 request("/v1/drive/entries", volume="unknown", status=404)
+def core_pid():
+    return subprocess.check_output(["systemctl", "show", "--property", "MainPID", "--value", "jadro-core"]).strip()
+
+pid = core_pid()
 subprocess.run(["umount", secondary], check=True)
-subprocess.run(["systemctl", "restart", "jadro-core"], check=True)
-subprocess.run(["curl", "-fsS", "--retry", "10", "--retry-connrefused", "--retry-delay", "1",
-                "--cacert", str(Path(stage) / "ca.pem"), base + "/readyz"], check=True)
 assert request("/readyz")["status"] == "ready"
+assert core_pid() == pid
 request("/v1/drive/directories", {"path": "fallback"}, volume="test-secondary", status=503)
 assert not (Path(secondary) / "users").exists()
 assert request("/v1/drive/entries")["items"] == []
