@@ -1,5 +1,6 @@
 //! Jadro Drive storage and HTTP APIs. The embedding server owns operator authentication.
 
+mod directory_transfer;
 mod error;
 mod events;
 mod jobs;
