@@ -269,21 +269,33 @@ large_source = source_file.with_name("background-source")
 with large_source.open("wb") as file:
     file.truncate(size)
 os.chown(large_source, owner.pw_uid, owner.pw_gid)
-job = request("/v1/drive/copy-jobs", {
+copy_spec = {
     "source": {"volume": "primary", "path": large_source.name},
     "destination": {"volume": "test-secondary", "path": "background-target"},
-}, status=202)
+}
 import time
-for i in range(90):
-    completed = request("/v1/drive/copy-jobs/" + job["id"])
-    if completed["state"] in ("succeeded", "failed", "interrupted"):
-        break
-    time.sleep(1)
-assert completed["state"] == "succeeded", completed
+def wait_copy(job, expected):
+    for _ in range(90):
+        result = request("/v1/drive/copy-jobs/" + job["id"])
+        if result["state"] in ("succeeded", "failed", "interrupted", "cancelled"):
+            assert result["state"] == expected, result
+            return result
+        time.sleep(1)
+    raise AssertionError("Drive copy did not reach a terminal state")
+
+job = request("/v1/drive/copy-jobs", copy_spec, status=202)
+completed = wait_copy(job, "succeeded")
 assert completed["bytes_copied"] == size
-with (destination / "background-target").open("rb") as file:
+result_path = destination / "background-target"
+with result_path.open("rb") as file:
     assert hashlib.file_digest(file, "sha256").hexdigest() == completed["sha256"]
 assert large_source.stat().st_size == size
+conflict = wait_copy(request("/v1/drive/copy-jobs", copy_spec, status=202), "failed")
+assert conflict["error_status"] == 409 and conflict["bytes_copied"] == 0
+assert result_path.stat().st_size == size
+result_path.rename(result_path.with_name("preserved-target"))
+retry = request("/v1/drive/copy-jobs/" + conflict["id"] + "/retry", {}, status=202)
+assert wait_copy(retry, "succeeded")["sha256"] == completed["sha256"]
 PY
 
 core_pid=$(systemctl show --property MainPID --value jadro-core)

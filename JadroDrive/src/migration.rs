@@ -170,6 +170,11 @@ pub(crate) async fn execute(
                 {
                     return Err(fs_error(error));
                 }
+                match destination_dir.symlink_metadata(&destination_name) {
+                    Ok(_) => return Err(ApiError(StatusCode::CONFLICT)),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(fs_error(error)),
+                }
                 temporary
             } else {
                 Uuid::new_v4().to_string()
