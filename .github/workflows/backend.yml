@@ -17,7 +17,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - run: python -m unittest discover -s scripts -p test_smart.py
+      - run: python -m unittest discover -s scripts -p 'test_*.py'
       - if: runner.os == 'Linux'
         run: cargo build --locked --release
       - if: runner.os == 'Windows'

@@ -28,3 +28,9 @@ Use HTTP status for failures. Handler errors include an error object with code a
 Telemetry may also contain units with the configured Linux systemd service names and active states. A transition into failed creates one durable service.failed notification.
 
 When the optional Linux SMART collector has a fresh report, telemetry includes smart_disks with device labels, health and available counters. An empty list indicates no available reading. Each disk carries the collector's observed_at time. Serial numbers and sysadmin device paths are excluded.
+
+## Backup status
+
+Administrators can call GET /v1/backups/status to read the latest local backup run. The response contains a run state, the latest phase, the last run's destination identity check, start and finish times in UTC Unix seconds, and the completed wrapper's exit code. Before a wrapper run publishes status, state is never_run. A running record reports the most recent completed phase transition and can survive an abrupt machine or process stop. Treat old running timestamps as stale and consult systemd locally. Destination verification describes the recorded run and does not probe current disk presence or guarantee a successful restore.
+
+The endpoint reads a bounded status record written by the backup service. It provides no repository paths, filenames, credentials, raw logs, progress percentage, or write actions. API clients can poll it. An unreadable or invalid record returns 503.

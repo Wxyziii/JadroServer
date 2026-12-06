@@ -7,11 +7,10 @@ test ! -e /etc/jadro
 test ! -e /var/lib/jadro-core
 workspace=$(pwd)
 stage=$(mktemp -d)
-mount_dir="$stage/backup"
-drive_mount=$(mktemp -d /mnt/jadro-ci-drive.XXXXXX)
-mkdir "$mount_dir"
+mount_dir=$(mktemp -d /srv/jadro-ci-backup.XXXXXX)
+drive_mount=$(mktemp -d /srv/jadro-ci-drive.XXXXXX)
 cleanup() {
-    systemctl stop jadro-agent jadro-core || true
+    systemctl stop jadro-backup.timer jadro-agent jadro-core || true
     if mountpoint -q "$drive_mount"; then
         umount "$drive_mount"
     fi
@@ -19,6 +18,7 @@ cleanup() {
     if mountpoint -q "$mount_dir"; then
         umount "$mount_dir"
     fi
+    rmdir -- "$mount_dir"
 }
 trap cleanup EXIT
 umask 077
@@ -28,40 +28,23 @@ bash deploy/install.sh --fresh-host stage-a "$workspace/target/release"
 bash deploy/install.sh --fresh-host stage-a "$workspace/target/release"
 bash deploy/install.sh --fresh-host stage-b "$workspace/target/release"
 
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Jadro Staging CA' \
-    -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout "$stage/ca.key" -out "$stage/ca.pem"
-openssl req -new -newkey rsa:2048 -nodes -subj '/CN=localhost' -keyout "$stage/server.key" -out "$stage/server.csr"
-printf '%s\n' 'basicConstraints=CA:FALSE' 'subjectAltName=DNS:localhost' 'extendedKeyUsage=serverAuth' > "$stage/server.ext"
-openssl x509 -req -in "$stage/server.csr" -CA "$stage/ca.pem" -CAkey "$stage/ca.key" \
-    -CAcreateserial -days 1 -extfile "$stage/server.ext" -out "$stage/server.pem"
-install -m 0640 -g jadro-core "$stage/server.key" /etc/jadro/core/server.key
-install -m 0640 -g jadro-core "$stage/server.pem" /etc/jadro/core/server.pem
-install -m 0640 -g jadro-agent "$stage/ca.pem" /etc/jadro/agent/ca.pem
-openssl rand -hex 32 > /etc/jadro/core/admin-token
-openssl rand -hex 32 > /etc/jadro/agent/agent-token
-chgrp jadro-core /etc/jadro/core/admin-token
-chgrp jadro-agent /etc/jadro/agent/agent-token
-chmod 0640 /etc/jadro/core/admin-token /etc/jadro/agent/agent-token
 printf '%s\n' 'JADRO_SAMPLE_SECONDS=5' 'JADRO_MONITORED_UNITS=jadro-ci-failure.service' >> /etc/jadro/agent.env
 systemd-run --unit=jadro-ci-failure.service /bin/false
-systemctl start jadro-core
+# Format only the disposable Drive image inside this hosted runner.
+truncate -s 128M "$stage/drive.img"
+mkfs.ext4 -q "$stage/drive.img"
+mount -o loop "$stage/drive.img" "$drive_mount"
+drive_uuid=$(findmnt --mountpoint "$drive_mount" -no UUID)
+test -n "$drive_uuid"
+python3 deploy/provision.py stage-a "$workspace/target/release" --machine staging-agent --drive "$drive_mount" "$drive_uuid"
+python3 deploy/provision.py stage-a "$workspace/target/release" --machine staging-agent --drive "$drive_mount" "$drive_uuid"
+install -m 0644 /etc/jadro/ca/ca.pem "$stage/ca.pem"
 base=https://localhost:8443
-curl_ready=(curl -fsS --retry 12 --retry-delay 1 --retry-connrefused --cacert "$stage/ca.pem")
-"${curl_ready[@]}" "$base/readyz"
 printf 'header = "Authorization: Bearer %s"\n' "$(cat /etc/jadro/core/admin-token)" > "$stage/curl.conf"
-curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" -X POST "$base/v1/enrollment" |
-    python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])' > /etc/jadro/agent/enroll-token
-chgrp jadro-agent /etc/jadro/agent/enroll-token
-chmod 0640 /etc/jadro/agent/enroll-token
-systemctl start jadro-agent
-for attempt in {1..30}; do
-    machine=$(curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/machines" |
-        python3 -c 'import json,sys; print(next(iter(json.load(sys.stdin)["items"]),{}).get("id",""))')
-    [[ -n "$machine" ]] && break
-    sleep 1
-done
+machine=$(curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/machines" |
+    python3 -c 'import json,sys; items=json.load(sys.stdin)["items"]; assert len(items)==1; print(items[0]["id"])')
 test -n "$machine"
-rm -- /etc/jadro/agent/enroll-token
+test ! -e /etc/jadro/agent/enroll-token
 
 for attempt in {1..15}; do
     failures=$(curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/machines/$machine/notifications" |
@@ -77,35 +60,30 @@ mkfs.ext4 -q "$stage/backup.img"
 mount -o loop "$stage/backup.img" "$mount_dir"
 uuid=$(findmnt --mountpoint "$mount_dir" -no UUID)
 test -n "$uuid"
-openssl rand -hex 32 > "$stage/restic-password"
 printf 'restore marker\n' > "$stage/example.txt"
-printf '%s\n' "$stage/example.txt" > "$stage/paths"
-export RESTIC_REPOSITORY="$mount_dir/repository" RESTIC_PASSWORD_FILE="$stage/restic-password"
-restic init
-cat > /etc/jadro/backup.env <<EOF
-JADRO_BACKUP_MOUNT=$mount_dir
-JADRO_BACKUP_UUID=$uuid
-JADRO_BACKUP_PATHS=$stage/paths
-RESTIC_REPOSITORY=$RESTIC_REPOSITORY
-RESTIC_PASSWORD_FILE=$RESTIC_PASSWORD_FILE
-EOF
+printf '%s\n' /etc/jadro "$stage/example.txt" > /etc/jadro/backup-paths.txt
+python3 deploy/provision-backup.py "$mount_dir" "$uuid" --init-empty --verify
+systemctl is-enabled --quiet jadro-backup.timer
+systemctl stop jadro-backup.timer
+export RESTIC_REPOSITORY="$mount_dir/restic" RESTIC_PASSWORD_FILE=/etc/jadro-backup-password
+# Reject a mismatched mount identity before exercising Restic.
+cp /etc/jadro/backup.env "$stage/backup.env"
+sed -i 's/^JADRO_BACKUP_UUID=.*/JADRO_BACKUP_UUID=wrong-test-uuid/' /etc/jadro/backup.env
+if systemctl start jadro-backup; then
+    echo "Backup unexpectedly passed with a mismatched destination UUID" >&2
+    exit 1
+fi
+curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups/status" |
+    python3 -c 'import json,sys; x=json.load(sys.stdin); assert x["state"]=="failed" and x["phase"]=="destination" and x["destination"]=="unverified"'
+install -m 0600 "$stage/backup.env" /etc/jadro/backup.env
 systemctl start jadro-backup
+curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups/status" |
+    python3 -c 'import json,sys; x=json.load(sys.stdin); assert x["state"]=="succeeded" and x["phase"]=="complete" and x["destination"]=="verified" and x["exit_code"]==0'
 restic restore latest --target "$stage/restored"
 cmp -- "$stage/example.txt" "$stage/restored$stage/example.txt"
 restored_db="$stage/restored/var/lib/jadro-backup/core.db"
 [[ "$(sqlite3 -readonly "$restored_db" 'PRAGMA integrity_check')" == ok ]]
 [[ "$(sqlite3 -readonly "$restored_db" 'SELECT count(*) FROM machines')" == 1 ]]
-
-truncate -s 128M "$stage/drive.img"
-mkfs.ext4 -q "$stage/drive.img"
-mount -o loop "$stage/drive.img" "$drive_mount"
-drive_uuid=$(findmnt --mountpoint "$drive_mount" -no UUID)
-test -n "$drive_uuid"
-install -d -m 0700 -o jadro-core -g jadro-core "$drive_mount/users"
-install -d -m 0755 /etc/systemd/system/jadro-core.service.d
-printf '[Service]\nReadWritePaths=%s/users\n' "$drive_mount" > /etc/systemd/system/jadro-core.service.d/drive.conf
-printf 'JADRO_DRIVE_MOUNT=%s\nJADRO_DRIVE_UUID=%s\n' "$drive_mount" "$drive_uuid" >> /etc/jadro/core.env
-systemctl daemon-reload
 
 for release in stage-b stage-a; do
     bash deploy/activate.sh "$release" "$base/readyz" "$stage/ca.pem"
@@ -136,6 +114,7 @@ request("/v1/operators",admin,credentials | {"role":"member"})
 member = request("/v1/session",body=credentials)
 request("/v1/drive/directories",member["token"],{"path":"test"})
 assert request("/v1/drive/entries",member["token"])["items"][0]["name"] == "test"
+assert request("/v1/drive/search?contains=test",member["token"])["items"][0]["path"] == "test"
 print("Drive worked under systemd on the UUID-verified staging mount")
 PY
 

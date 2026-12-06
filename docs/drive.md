@@ -15,10 +15,16 @@ For Linux staging, set JADRO_DRIVE_MOUNT to the exact mounted filesystem path an
 
 Browse /v1/drive/entries with path, a name cursor after, limit and an optional contains filter for a single directory. GET /v1/drive/usage returns per-operator logical byte counts for files, staged uploads and trash. Listing and usage work have scan bounds. Copy accepts a source and destination and copies regular files up to 256 MiB. Linux move and trash operations use atomic no-overwrite rename. Recycle preserves original paths for restoration. Restore into the existing original parent and resolve naming conflicts before retrying.
 
-WSS /v1/drive/events uses the same authentication and origin rules as machine events. Events include type and data, with types drive.upload_progress and drive.upload_completed. Data carries id, offset and size. Use the upload-status endpoint to reconcile after a disconnect. Progress events are live and per operator.
+## Search
+
+GET /v1/drive/search?contains=report&path=docs searches file and directory names under the signed-in operator's files directory. Omit path to search from the workspace root. The required contains value matches a case-insensitive substring of the name after trimming surrounding whitespace. Each hit includes name, kind, size, modified_at and a path relative to the workspace root. Reuse this path in Drive requests.
+
+Results are sorted by path. Limit defaults to 50 and accepts 1–100. Pass the returned next_after as after with the same search parameters to continue. It is null on the final page. Results reflect the filesystem at each request and can change as files are updated. The optional max_depth counts levels beneath the selected path and accepts 1–16, with a default of 8. Search returns HTTP 413 if it encounters more than 50,000 entries within those levels. Select a smaller subtree or lower max_depth to retry. Directory symlinks are never followed.
+
+WSS /v1/drive/events uses the same authentication and origin rules as machine events. Events include type and data, with types drive.upload_progress and drive.upload_completed. Data carries id, offset and size. Use the upload-status endpoint to reconcile after a disconnect. Progress events are live and per operator. Search returns results over HTTPS in the request response.
 
 ## Limits
 
-This experimental branch provides direct file operations. Dedicated privileged integration for Samba shares, Syncthing and optional WebDAV, recursive search, retention of abandoned uploads and background operation jobs are pending. External writers must have access only to their approved files directory. Drive rejects symlink leaves and symlinked parent directories. Linux also rejects multiply linked files on read. An open file can still change while an authorized external writer edits it. Mount and file-level policy should be validated before enabling shares.
+This experimental branch provides direct file operations. Dedicated privileged integration for Samba shares, Syncthing and optional WebDAV, retention of abandoned uploads and background operation jobs are pending. External writers must have access only to their approved files directory. Drive rejects symlink leaves and symlinked parent directories. Linux also rejects multiply linked files on read. An open file can still change while an authorized external writer edits it. Mount and file-level policy should be validated before enabling shares.
 
 Set JADRO_DRIVE_QUOTA_BYTES to override the default 50 GiB logical per-operator ceiling. Upload creation reserves the declared byte count. Copy and upload requests consider files, trash, staged bytes and remaining reservations. This is an application quota. Enforce separate filesystem quotas for external writers.
