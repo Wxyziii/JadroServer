@@ -1,7 +1,8 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     io::{self, Read},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
@@ -9,6 +10,7 @@ use axum::{
     extract::{Path as AxumPath, Query, State},
     http::{HeaderMap, StatusCode},
 };
+use cap_fs_ext::DirExt;
 use cap_std::fs::{Dir, OpenOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -21,7 +23,7 @@ use crate::{
     paths::{
         Location, checked_path, create_json, identifier, open_file, parent, publish, read_json,
     },
-    quota::ensure_quota,
+    quota::{ensure_quota, tree_bytes},
     storage::{Workspace, data_name, meta_name},
 };
 
@@ -119,6 +121,8 @@ pub(crate) async fn move_entry<A: DriveAuth>(
 pub(crate) struct Trash {
     pub(crate) id: String,
     path: String,
+    #[serde(default)]
+    deleted_at: Option<u64>,
 }
 
 pub(crate) async fn recycle<A: DriveAuth>(
@@ -154,6 +158,10 @@ pub(crate) fn recycle_file(
     let item = Trash {
         id: id.clone(),
         path,
+        deleted_at: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|time| time.as_secs()),
     };
     create_json(&trash, &meta_name(&id), &item)?;
     if let Err(error) = publish(source, name, &trash, OsStr::new(&data_name(&id))) {
@@ -198,15 +206,43 @@ pub(crate) async fn recycle_list<A: DriveAuth>(
                 {
                     continue;
                 }
-                items.insert(id.to_owned(), read_json::<Trash>(&trash, &name)?);
+                items.insert(id.to_owned(), name);
                 if items.len() > limit {
                     items.pop_last();
                 }
             }
-            Ok(Json(
-                json!({"next_after":items.last_key_value().map(|(id,_)|id),
-            "items":items.into_values().collect::<Vec<_>>()}),
-            ))
+            let next_after = items.last_key_value().map(|(id, _)| id.clone());
+            let mut remaining = crate::MAX_LIST_ENTRIES;
+            let mut details = Vec::with_capacity(items.len());
+            for (id, name) in items {
+                let record = match read_json::<Trash>(&trash, &name) {
+                    Ok(record) => record,
+                    Err(error) if error.0 == StatusCode::NOT_FOUND => continue,
+                    Err(error) => return Err(error),
+                };
+                let data = data_name(&id);
+                let metadata = match trash.symlink_metadata(&data) {
+                    Ok(metadata) => metadata,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(fs_error(error)),
+                };
+                let size_bytes = if metadata.is_dir() {
+                    let dir = trash.open_dir_nofollow(&data).map_err(fs_error)?;
+                    match tree_bytes(&dir, &mut remaining, 0) {
+                        Ok(size) => Some(size),
+                        Err(error) if error.0 == StatusCode::PAYLOAD_TOO_LARGE => None,
+                        Err(error) => return Err(error),
+                    }
+                } else {
+                    metadata.is_file().then(|| metadata.len())
+                };
+                let deleted_at = record.deleted_at.or_else(|| {
+                    trash.symlink_metadata(&name).ok()?.modified().ok()?.into_std()
+                        .duration_since(UNIX_EPOCH).ok().map(|time| time.as_secs())
+                });
+                details.push(json!({"id":record.id,"path":record.path,"size_bytes":size_bytes,"deleted_at":deleted_at}));
+            }
+            Ok(Json(json!({"next_after":next_after,"items":details})))
         })
         .await
 }
@@ -231,4 +267,79 @@ pub(crate) async fn restore<A: DriveAuth>(
             Ok(StatusCode::NO_CONTENT)
         })
         .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PurgeInput {
+    ids: Vec<String>,
+    confirm: bool,
+}
+
+pub(crate) async fn purge<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    headers: HeaderMap,
+    Json(input): Json<PurgeInput>,
+) -> Api<Json<Value>> {
+    let (drive, actor) = state.access(&headers).await?;
+    if !input.confirm || input.ids.is_empty() || input.ids.len() > 100 {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    if !cfg!(target_os = "linux") {
+        return Err(ApiError(StatusCode::NOT_IMPLEMENTED));
+    }
+    let ids = input
+        .ids
+        .iter()
+        .map(|id| identifier(id))
+        .collect::<Api<BTreeSet<_>>>()?;
+    if ids.len() != input.ids.len() {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    drive
+        .work(actor, true, move |workspace| {
+            let trash = workspace.trash()?;
+            let results = ids
+                .into_iter()
+                .map(|id| {
+                    let status = purge_entry(&trash, &id)
+                        .map_or_else(|error| error.0, |_| StatusCode::NO_CONTENT);
+                    json!({"id":id,"status":status.as_u16()})
+                })
+                .collect::<Vec<_>>();
+            Ok(Json(json!({"items":results})))
+        })
+        .await
+}
+
+fn sync_trash(trash: &Dir) -> Api<()> {
+    trash
+        .open(".")
+        .and_then(|dir| dir.sync_all())
+        .map_err(fs_error)
+}
+
+fn purge_entry(trash: &Dir, id: &str) -> Api<()> {
+    let metadata = meta_name(id);
+    let record = read_json::<Trash>(trash, &metadata)?;
+    if record.id != id {
+        return Err(ApiError(StatusCode::CONFLICT));
+    }
+    let data = data_name(id);
+    let pending = format!("{id}.purging");
+    match trash.symlink_metadata(&data) {
+        Ok(_) => publish(trash, OsStr::new(&data), trash, OsStr::new(&pending))?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(fs_error(error)),
+    }
+    // Persist the removal from the restorable namespace before deleting any descendants.
+    sync_trash(trash)?;
+    match trash.symlink_metadata(&pending) {
+        Ok(entry) if entry.is_dir() => trash.remove_dir_all(&pending).map_err(fs_error)?,
+        Ok(_) => trash.remove_file(&pending).map_err(fs_error)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(fs_error(error)),
+    }
+    trash.remove_file(&metadata).map_err(fs_error)?;
+    sync_trash(trash)
 }
