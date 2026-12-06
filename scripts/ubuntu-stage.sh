@@ -86,6 +86,26 @@ curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups
     python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["available_bytes"]>0 and d["retention"]=={"daily":7,"weekly":4,"monthly":6} and d["snapshots"]'
 curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups/history" |
     python3 -c 'import json,sys; x=json.load(sys.stdin)["items"]; assert [run["state"] for run in x[:3]]==["succeeded","failed","succeeded"] and x[1]["destination"]=="unverified"'
+printf '[Service]\nEnvironment=JADRO_BACKUP_MANUAL=1\nReadWritePaths=/var/lib/jadro-backup-requests\n' > /etc/systemd/system/jadro-core.service.d/70-jadro-backup-requests.conf
+systemctl daemon-reload
+systemctl enable --now jadro-backup-request.path
+systemctl restart jadro-core
+curl -fsS --retry 10 --retry-connrefused --retry-delay 1 --cacert "$stage/ca.pem" "$base/readyz"
+[[ "$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$stage/ca.pem" -X POST "$base/v1/backups/runs")" == 401 ]]
+[[ "$(curl -sS -o /dev/null -w '%{http_code}' --config "$stage/curl.conf" --cacert "$stage/ca.pem" -X POST "$base/v1/backups/runs")" == 202 ]]
+echo "Manual backup request accepted by Core"
+recorded=0
+for attempt in {1..15}; do
+    recorded=$(curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups/history" |
+        python3 -c 'import json,sys; x=json.load(sys.stdin)["items"]; print(int(len(x)>=4 and x[0]["state"]=="succeeded"))')
+    [[ "$recorded" == 1 ]] && break
+    sleep 1
+done
+if [[ "$recorded" != 1 ]]; then
+    systemctl --no-pager status jadro-backup-request.path jadro-backup-request.service jadro-backup.service || true
+    exit 1
+fi
+[[ "$(sqlite3 -readonly /var/lib/jadro-core/core.db "SELECT count(*) FROM audit WHERE action='backup.requested'")" == 1 ]]
 restic restore latest --target "$stage/restored"
 cmp -- "$stage/example.txt" "$stage/restored$stage/example.txt"
 restored_db="$stage/restored/var/lib/jadro-backup/core.db"

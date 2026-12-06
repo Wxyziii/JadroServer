@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch the Jadro Core manual backup request marker
+
+[Path]
+PathExists=/var/lib/jadro-backup-requests/start
+Unit=jadro-backup-request.service
+
+[Install]
+WantedBy=multi-user.target

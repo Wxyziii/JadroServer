@@ -2402,6 +2402,29 @@
           }
         }
       }
+    },
+    "/v1/backups/runs": {
+      "post": {
+        "summary": "Request the fixed local backup job",
+        "description": "An administrator can request the existing scheduled backup when enabled by the host. Concurrent requests can be coalesced by systemd. Check backup status and history for the outcome.",
+        "responses": {
+          "202": {
+            "description": "Backup request accepted"
+          },
+          "401": {
+            "description": "Missing credentials"
+          },
+          "403": {
+            "description": "Administrator required"
+          },
+          "404": {
+            "description": "Manual requests are disabled"
+          },
+          "503": {
+            "description": "The local request marker cannot be queued"
+          }
+        }
+      }
     }
   },
   "components": {

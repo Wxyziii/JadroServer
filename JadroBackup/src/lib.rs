@@ -11,9 +11,12 @@ use jadro_identity::Identity;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+mod control;
 mod history;
 mod inventory;
 use tokio::io::AsyncReadExt;
+
+pub use control::request_routes;
 
 const MAX_STATUS_BYTES: u64 = 4096;
 
