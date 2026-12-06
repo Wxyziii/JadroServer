@@ -71,7 +71,7 @@ fn verify_mount(root: &Dir, path: &std::path::Path, uuid: &str) -> Result<()> {
         mount_options: String,
     }
 
-    let mount_at = |host: bool| -> Result<Mount> {
+    let mounts_at = |host: bool| -> Result<Vec<Mount>> {
         let mut command = Command::new("/usr/bin/findmnt");
         if host {
             command.args(["--task", "1"]);
@@ -83,26 +83,28 @@ fn verify_mount(root: &Dir, path: &std::path::Path, uuid: &str) -> Result<()> {
             .output()?;
         ensure!(result.status.success(), "Drive mount missing");
         let mounts: Mounts = serde_json::from_slice(&result.stdout)?;
-        let [mount]: [Mount; 1] = mounts
-            .filesystems
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("ambiguous Drive mount"))?;
-        Ok(mount)
+        Ok(mounts.filesystems)
     };
 
     // systemd can retain the service's bind mount after the host unmounts the disk.
-    let host = mount_at(true)?;
-    let local = mount_at(false)?;
+    let [host]: [Mount; 1] = mounts_at(true)?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("ambiguous Drive host mount"))?;
     let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", root.as_raw_fd()))?;
     let id = info
         .lines()
         .find_map(|line| line.strip_prefix("mnt_id:"))
         .and_then(|value| value.trim().parse().ok());
+    // Reattachment can leave a covered mount in the namespace. Only the open
+    // directory's mount ID identifies the visible filesystem.
+    let local = mounts_at(false)?
+        .into_iter()
+        .find(|mount| Some(mount.id) == id)
+        .context("Drive directory is not on the verified mount")?;
     ensure!(
         host.uuid.as_deref() == Some(uuid)
             && host.mount_options.split(',').any(|option| option == "rw")
             && local.device == host.device
-            && Some(local.id) == id
             && local.uuid.as_deref() == Some(uuid)
             && local
                 .filesystem_options
