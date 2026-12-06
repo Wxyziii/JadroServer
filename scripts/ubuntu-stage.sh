@@ -37,7 +37,8 @@ openssl rand -hex 32 > /etc/jadro/agent/agent-token
 chgrp jadro-core /etc/jadro/core/admin-token
 chgrp jadro-agent /etc/jadro/agent/agent-token
 chmod 0640 /etc/jadro/core/admin-token /etc/jadro/agent/agent-token
-printf '%s\n' 'JADRO_SAMPLE_SECONDS=5' >> /etc/jadro/agent.env
+printf '%s\n' 'JADRO_SAMPLE_SECONDS=5' 'JADRO_MONITORED_UNITS=jadro-ci-failure.service' >> /etc/jadro/agent.env
+systemd-run --unit=jadro-ci-failure.service /bin/false
 systemctl start jadro-core
 base=https://localhost:8443
 curl_ready=(curl -fsS --retry 12 --retry-delay 1 --retry-connrefused --cacert "$stage/ca.pem")
@@ -56,6 +57,14 @@ for attempt in {1..30}; do
 done
 test -n "$machine"
 rm -- /etc/jadro/agent/enroll-token
+
+for attempt in {1..15}; do
+    failures=$(curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/machines/$machine/notifications" |
+        python3 -c 'import json,sys; print(sum(r["kind"]=="service.failed" and r["target"]=="jadro-ci-failure.service" for r in json.load(sys.stdin)["items"]))')
+    [[ "$failures" == 1 ]] && break
+    sleep 1
+done
+[[ "$failures" == 1 ]]
 
 # Only the temporary file inside this runner is formatted.
 truncate -s 256M "$stage/backup.img"

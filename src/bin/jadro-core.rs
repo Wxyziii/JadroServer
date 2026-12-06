@@ -298,6 +298,15 @@ impl agent_gateway_server::AgentGateway for Core {
         {
             return Err(Status::invalid_argument("invalid telemetry"));
         }
+        let units = report.units;
+        if units.len() > 16
+            || units.iter().any(|unit| {
+                !jadro_server::valid_unit(&unit.name)
+                    || !jadro_server::valid_unit_state(&unit.active_state)
+            })
+        {
+            return Err(Status::invalid_argument("invalid systemd service status"));
+        }
         let hardware = report.hardware.map(|hardware| json!({
             "gpus": hardware.gpus.iter().map(|gpu| json!({
                 "card": gpu.card, "vendor": gpu.vendor, "device": gpu.device,
@@ -312,6 +321,7 @@ impl agent_gateway_server::AgentGateway for Core {
         }));
         let telemetry = json!({
             "hardware": hardware,
+            "units": units.iter().map(|unit| json!({"name":unit.name,"active_state":unit.active_state})).collect::<Vec<_>>(),
             "cpu_percent": report.cpu_percent,
             "memory_used_bytes": report.memory_used_bytes,
             "gpu": null,
@@ -346,6 +356,27 @@ impl agent_gateway_server::AgentGateway for Core {
                     .await
                     .map_err(rpc_error)?,
             );
+        }
+        for unit in units {
+            let previous: Option<String> = sqlx::query_scalar(
+                "SELECT state FROM service_status WHERE machine_id=? AND unit=?",
+            )
+            .bind(&machine)
+            .bind(&unit.name)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(rpc_error)?;
+            sqlx::query("INSERT INTO service_status(machine_id,unit,state) VALUES(?,?,?)
+                ON CONFLICT(machine_id,unit) DO UPDATE SET state=excluded.state,last_seen=unixepoch()")
+                .bind(&machine).bind(&unit.name).bind(&unit.active_state)
+                .execute(&mut *tx).await.map_err(rpc_error)?;
+            if unit.active_state == "failed" && previous.as_deref() != Some("failed") {
+                notifications.push(
+                    notify(&mut tx, &machine, "service.failed", &unit.name)
+                        .await
+                        .map_err(rpc_error)?,
+                );
+            }
         }
         let sample = if let Some(previous) = last_seen {
             sqlx::query_scalar::<_, i64>("SELECT unixepoch()-? >= 5")
@@ -842,6 +873,7 @@ async fn maintain(db: SqlitePool, retention_seconds: i64, audit_seconds: i64) {
             "DELETE FROM enrollment WHERE expires_at<unixepoch()",
             "DELETE FROM grants WHERE expires_at<unixepoch()",
             "DELETE FROM sessions WHERE expires_at<unixepoch()",
+            "DELETE FROM service_status WHERE last_seen < unixepoch()-?",
             "DELETE FROM notifications WHERE id IN (SELECT id FROM notifications WHERE recorded_at < unixepoch()-? LIMIT 10000)",
             "DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE at < unixepoch()-? LIMIT 10000)",
         ] {

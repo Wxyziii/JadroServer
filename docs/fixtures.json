@@ -20,7 +20,13 @@
         "gpus": [],
         "cpu_temperatures": [],
         "disk_io": []
-      }
+      },
+      "units": [
+        {
+          "name": "fixture.service",
+          "active_state": "failed"
+        }
+      ]
     }
   },
   "operator": {
@@ -41,6 +47,16 @@
       "recorded_at": 1796515200,
       "kind": "machine.offline",
       "target": "00000000-0000-4000-8000-000000000001"
+    }
+  },
+  "service_failure_event": {
+    "type": "notification.created",
+    "machine_id": "00000000-0000-4000-8000-000000000001",
+    "data": {
+      "id": 2,
+      "recorded_at": 1796515201,
+      "kind": "service.failed",
+      "target": "fixture.service"
     }
   }
 }

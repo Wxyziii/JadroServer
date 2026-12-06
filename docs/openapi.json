@@ -1473,6 +1473,24 @@
                     "type": "null"
                   }
                 ]
+              },
+              "units": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "active_state"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "active_state": {
+                      "type": "string"
+                    }
+                  }
+                }
               }
             }
           }
@@ -1838,7 +1856,8 @@
             "enum": [
               "machine.offline",
               "machine.online",
-              "job.failed"
+              "job.failed",
+              "service.failed"
             ]
           },
           "target": {

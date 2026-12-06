@@ -31,6 +31,7 @@ message Report {
   repeated Disk disks = 3;
   repeated Interface interfaces = 4;
   HardwareReport hardware = 5;
+  repeated UnitStatus units = 7;
 }
 message Assignment {
   string job_id = 1;
@@ -66,4 +67,9 @@ message HardwareReport {
   repeated Gpu gpus = 1;
   repeated Temperature cpu_temperatures = 2;
   repeated DiskIo disk_io = 3;
+}
+
+message UnitStatus {
+  string name = 1;
+  string active_state = 2;
 }
