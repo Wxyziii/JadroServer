@@ -66,7 +66,19 @@ JADRO_BACKUP_PATHS=$stage/paths
 RESTIC_REPOSITORY=$RESTIC_REPOSITORY
 RESTIC_PASSWORD_FILE=$RESTIC_PASSWORD_FILE
 EOF
+# Reject a mismatched mount identity before exercising Restic.
+cp /etc/jadro/backup.env "$stage/backup.env"
+sed -i 's/^JADRO_BACKUP_UUID=.*/JADRO_BACKUP_UUID=wrong-test-uuid/' /etc/jadro/backup.env
+if systemctl start jadro-backup; then
+    echo "Backup unexpectedly passed with a mismatched destination UUID" >&2
+    exit 1
+fi
+curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups/status" |
+    python3 -c 'import json,sys; x=json.load(sys.stdin); assert x["state"]=="failed" and x["phase"]=="destination" and x["destination"]=="unverified"'
+install -m 0600 "$stage/backup.env" /etc/jadro/backup.env
 systemctl start jadro-backup
+curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups/status" |
+    python3 -c 'import json,sys; x=json.load(sys.stdin); assert x["state"]=="succeeded" and x["phase"]=="complete" and x["destination"]=="verified" and x["exit_code"]==0'
 restic restore latest --target "$stage/restored"
 cmp -- "$stage/example.txt" "$stage/restored$stage/example.txt"
 restored_db="$stage/restored/var/lib/jadro-backup/core.db"

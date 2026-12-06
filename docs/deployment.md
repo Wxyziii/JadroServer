@@ -43,3 +43,5 @@ sudo python3 deploy/provision-backup.py /srv/backups FILESYSTEM_UUID --init-empt
 ```
 
 The backup defaults to Core SQLite and `/etc/jadro`. Review the root-owned selection file at `/etc/jadro/backup-paths.txt` before adding personal or workload data. The verification command writes a backup and restores the Core database and configuration to an isolated temporary directory on the backup mount. It checks SQLite integrity and configuration bytes. Successful verification enables the timer. Export a recovery copy of `/etc/jadro-backup-password` to a separate secure destination. A connected USB backup does not provide off-site recovery.
+
+The backup wrapper records the latest run in /var/lib/jadro-backup-status/latest.json on the system volume. It remains available when the external backup volume is absent. The directory is root-owned and Core's group can read the file. Only the wrapper updates it. Use the admin-only /v1/backups/status endpoint for the recorded phase and result, and inspect systemd logs locally for diagnostics.

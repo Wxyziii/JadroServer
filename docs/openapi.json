@@ -2009,6 +2009,54 @@
           }
         }
       }
+    },
+    "/v1/backups/status": {
+      "get": {
+        "operationId": "getBackupStatus",
+        "description": "Read the latest local backup run. Requires administrator access.",
+        "responses": {
+          "200": {
+            "description": "Latest backup status, or never_run when the backup wrapper has not published a record.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or malformed credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Backup status is unreadable or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3233,6 +3281,69 @@
           "updated_at": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "BackupStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "state",
+          "phase",
+          "destination",
+          "started_at",
+          "finished_at",
+          "exit_code"
+        ],
+        "properties": {
+          "state": {
+            "enum": [
+              "never_run",
+              "running",
+              "succeeded",
+              "failed"
+            ]
+          },
+          "phase": {
+            "enum": [
+              null,
+              "destination",
+              "database",
+              "backup",
+              "repository_check",
+              "retention",
+              "complete"
+            ]
+          },
+          "destination": {
+            "enum": [
+              "unverified",
+              "verified"
+            ]
+          },
+          "started_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "UTC Unix seconds."
+          },
+          "finished_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "UTC Unix seconds."
+          },
+          "exit_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 255
           }
         }
       }

@@ -155,6 +155,8 @@ def smoke(directory, binaries, stack):
     core = launch("jadro-core")
     wait(lambda: request("/readyz"))
     request("/v1/machines", status=401)
+    request("/v1/backups/status", status=401)
+    assert request("/v1/backups/status", admin)["state"] == "never_run"
     proof = request("/v1/enrollment", admin, {}, status=200)["token"]
     (directory / "enrollment").write_text(proof)
     agent = launch("jadro-agent")
@@ -177,6 +179,8 @@ def smoke(directory, binaries, stack):
     request("/v1/session", body=credentials | {"password": secrets.token_urlsafe(24)}, status=401)
     native = request("/v1/session", body=credentials)["token"]
     assert request("/v1/machines", native)["items"] == []
+    request("/v1/backups/status", native, status=403)
+    request("/v1/backups/status", operator["token"], status=403)
     scope = f"/v1/operators/{member['id']}/machines/{machine['id']}"
     request(scope, admin, {"capability": "monitor"}, method="PUT", status=204)
     assert request("/v1/machines", native)["items"][0]["id"] == machine["id"]

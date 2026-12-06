@@ -113,5 +113,13 @@
     "attempts": 1,
     "output": "{\"Running\":true}",
     "updated_at": 1796515200
+  },
+  "backup_status": {
+    "state": "succeeded",
+    "phase": "complete",
+    "destination": "verified",
+    "started_at": 1796515180,
+    "finished_at": 1796515200,
+    "exit_code": 0
   }
 }

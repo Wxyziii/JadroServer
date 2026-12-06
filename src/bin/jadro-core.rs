@@ -1,3 +1,6 @@
+#[path = "../backup.rs"]
+mod backup;
+
 #[path = "../drive.rs"]
 mod drive;
 
@@ -1075,6 +1078,7 @@ async fn main() -> Result<()> {
         .route("/v1/enrollment", post(enrollment))
         .route("/v1/machines", get(machines))
         .route("/v1/audit", get(history))
+        .route("/v1/backups/status", get(backup::status))
         .route("/v1/grants/{id}", delete(revoke))
         .route("/v1/machines/{machine}/grants", post(grant))
         .route("/v1/machines/{machine}/capabilities", get(capabilities))
