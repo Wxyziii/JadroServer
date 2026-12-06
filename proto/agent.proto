@@ -1,0 +1,45 @@
+syntax = "proto3";
+package jadro.agent.v1;
+
+service AgentGateway {
+  rpc Enroll(Enrollment) returns (Identity);
+  rpc Poll(Report) returns (Assignment);
+  rpc Complete(Completion) returns (Acknowledgement);
+}
+message Enrollment {
+  string name = 1;
+  string platform = 2;
+  string cpu_model = 3;
+  uint32 logical_cores = 4;
+  uint64 memory_bytes = 5;
+  string credential_sha256 = 6;
+}
+message Identity { string machine_id = 1; }
+message Disk {
+  string mount = 1;
+  uint64 total_bytes = 2;
+  uint64 available_bytes = 3;
+}
+message Interface {
+  string name = 1;
+  uint64 received_bytes = 2;
+  uint64 transmitted_bytes = 3;
+}
+message Report {
+  double cpu_percent = 1;
+  uint64 memory_used_bytes = 2;
+  repeated Disk disks = 3;
+  repeated Interface interfaces = 4;
+}
+message Assignment {
+  string job_id = 1;
+  string lease_id = 2;
+  string action = 3;
+}
+message Completion {
+  string job_id = 1;
+  string lease_id = 2;
+  string output = 3;
+  bool success = 4;
+}
+message Acknowledgement {}

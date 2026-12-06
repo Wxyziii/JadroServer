@@ -1,0 +1,10 @@
+/target/
+/.local/
+*.db
+*.db-shm
+*.db-wal
+*.pem
+*.key
+/aqtinstall.log
+/JadroGlass/
+.jadro-*.log
