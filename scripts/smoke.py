@@ -173,6 +173,19 @@ def smoke(directory, binaries, stack):
     request(path + "/jobs", operator["token"], {"action": "other"}, status=400)
     request("/v1/grants/" + monitor["grant_id"], admin, method="DELETE", status=204)
     request(path + "/telemetry", monitor["token"], status=403)
+    sample_page = request(path + "/telemetry?order=desc&limit=1", admin)
+    sample = sample_page["items"][0]
+    assert sample_page["next_before"] == sample["id"]
+    at = sample["recorded_at"]
+    filtered = request(path + f"/telemetry?since={at}&until={at}", admin)
+    assert sample["id"] in [record["id"] for record in filtered["items"]]
+    assert "next_after" in filtered
+    request(path + "/telemetry?order=desc&after=1", admin, status=400)
+    request("/v1/audit?since=20&until=10", admin, status=400)
+    audit_page = request("/v1/audit?order=desc&limit=1", admin)
+    newest = audit_page["items"][0]
+    older = request(f'/v1/audit?order=desc&before={audit_page["next_before"]}&limit=1', admin)
+    assert older["items"][0]["id"] < newest["id"]
 
     password = secrets.token_urlsafe(24)
     member = request("/v1/operators", admin, {"username": "smoke-member", "password": password, "role": "member"}, status=201)
@@ -306,6 +319,10 @@ def smoke(directory, binaries, stack):
     wait(offline)
     agent = launch("jadro-agent")
     wait(lambda: any(record["kind"] == "machine.online" for record in request(path + "/notifications", admin)["items"]))
+    latest = request(path + "/notifications?order=desc&limit=1", admin)
+    event = latest["items"][0]
+    assert latest["next_before"] == event["id"]
+    assert event["kind"] == "machine.online"
     if docker_image:
         workloads = path + "/workloads"
         def advertised():

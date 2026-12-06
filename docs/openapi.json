@@ -173,7 +173,8 @@
             "schema": {
               "type": "integer",
               "minimum": 0
-            }
+            },
+            "description": "Exclusive record ID cursor for order=asc."
           },
           {
             "name": "limit",
@@ -184,6 +185,47 @@
               "maximum": 100,
               "default": 50
             }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "Page direction by record ID.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "asc"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Exclusive record ID cursor for order=desc.",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Inclusive lower Unix time in seconds.",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "description": "Inclusive upper Unix time in seconds.",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
           }
         ],
         "responses": {
@@ -192,7 +234,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationPage"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/OperationPage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/OperationPageDescending"
+                    }
+                  ]
                 }
               }
             }
@@ -219,6 +268,9 @@
           },
           "default": {
             "description": "Request failed. Handler failures include an error object. Framework-level routing and extraction may return plain text."
+          },
+          "400": {
+            "description": "Invalid cursor direction, timestamp range or query syntax."
           }
         }
       }
@@ -426,7 +478,8 @@
             "schema": {
               "type": "integer",
               "minimum": 0
-            }
+            },
+            "description": "Exclusive record ID cursor for order=asc."
           },
           {
             "name": "limit",
@@ -437,6 +490,47 @@
               "maximum": 100,
               "default": 50
             }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "Page direction by record ID.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "asc"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Exclusive record ID cursor for order=desc.",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Inclusive lower Unix time in seconds.",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "description": "Inclusive upper Unix time in seconds.",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
           }
         ],
         "responses": {
@@ -445,7 +539,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SamplePage"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/SamplePage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SamplePageDescending"
+                    }
+                  ]
                 }
               }
             }
@@ -472,6 +573,9 @@
           },
           "default": {
             "description": "Request failed. Handler failures include an error object. Framework-level routing and extraction may return plain text."
+          },
+          "400": {
+            "description": "Invalid cursor direction, timestamp range or query syntax."
           }
         }
       }
@@ -1156,7 +1260,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/NotificationPage"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/NotificationPage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NotificationPageDescending"
+                    }
+                  ]
                 }
               }
             }
@@ -1180,6 +1291,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Invalid cursor direction, timestamp range or query syntax."
           }
         },
         "parameters": [
@@ -1197,7 +1311,8 @@
             "schema": {
               "type": "integer",
               "minimum": 0
-            }
+            },
+            "description": "Exclusive record ID cursor for order=asc."
           },
           {
             "name": "limit",
@@ -1207,6 +1322,47 @@
               "minimum": 1,
               "maximum": 100,
               "default": 50
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "Page direction by record ID.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "asc"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Exclusive record ID cursor for order=desc.",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Inclusive lower Unix time in seconds.",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "description": "Inclusive upper Unix time in seconds.",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
             }
           }
         ]
@@ -4462,6 +4618,84 @@
             "description": "Reserved at publication for moves; confirmed in the source recycle bin after success."
           }
         }
+      },
+      "OperationPageDescending": {
+        "type": "object",
+        "required": [
+          "items",
+          "next_before"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Operation"
+            }
+          },
+          "next_before": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "SamplePageDescending": {
+        "type": "object",
+        "required": [
+          "items",
+          "next_before"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Sample"
+            }
+          },
+          "next_before": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "NotificationPageDescending": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Notification"
+            }
+          },
+          "next_before": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "next_before"
+        ]
       }
     },
     "parameters": {
