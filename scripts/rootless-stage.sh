@@ -39,10 +39,7 @@ cleanup() {
     sudo loginctl disable-linger "$account" || true
 }
 trap cleanup EXIT
-(
-    cd "$account_home"
-    "${rootless[@]}" /usr/bin/dockerd-rootless-setuptool.sh install --force
-)
+"${rootless[@]}" bash -c 'cd -- "$HOME"; exec /usr/bin/dockerd-rootless-setuptool.sh install --force'
 socket="$runtime/docker.sock"
 docker=( "${rootless[@]}" /usr/bin/docker --host "unix://$socket" )
 for attempt in {1..15}; do
