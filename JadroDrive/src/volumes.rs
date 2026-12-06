@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
+use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -209,6 +209,7 @@ impl Drives {
         let mut paths = std::collections::BTreeSet::new();
         let mut uuids = std::collections::BTreeSet::new();
         let mut configured = BTreeMap::new();
+        let writes = Arc::new(tokio::sync::Semaphore::new(1));
         for (id, entry) in volumes {
             ensure!(
                 !id.is_empty()
@@ -230,7 +231,7 @@ impl Drives {
                     "invalid or duplicate Drive filesystem UUID"
                 );
             }
-            let drive = Drive::new(entry.root.clone())?;
+            let drive = Drive::new(entry.root.clone(), writes.clone())?;
             configured.insert(id, (entry, drive));
         }
         Ok(Self {

@@ -28,7 +28,7 @@ pub struct Drive {
 }
 
 impl Drive {
-    pub(crate) fn new(root: Root) -> Result<Self> {
+    pub(crate) fn new(root: Root, writes: Arc<Semaphore>) -> Result<Self> {
         let quota = std::env::var("JADRO_DRIVE_QUOTA_BYTES")
             .ok()
             .map(|value| value.parse::<u64>())
@@ -37,7 +37,7 @@ impl Drive {
         ensure!(quota > 0, "Drive quota must be positive");
         Ok(Self {
             root,
-            writes: Arc::new(Semaphore::new(1)),
+            writes,
             operations: Arc::new(Semaphore::new(8)),
             transfers: broadcast::channel(128).0,
             quota,
@@ -68,19 +68,23 @@ impl Drive {
         };
         tokio::task::spawn_blocking(move || {
             let _slots = (operation_slot, write_slot);
-            let users = self.root.users().map_err(|error| {
-                tracing::warn!(%error, "Drive storage unavailable");
-                ApiError(StatusCode::SERVICE_UNAVAILABLE)
-            })?;
-            users.create_dir_all(&actor).map_err(fs_error)?;
-            let home = users.open_dir_nofollow(actor).map_err(fs_error)?;
-            home.create_dir_all("files").map_err(fs_error)?;
-            home.create_dir_all("uploads").map_err(fs_error)?;
-            home.create_dir_all("trash").map_err(fs_error)?;
-            operation(Workspace { home })
+            operation(self.workspace(&actor)?)
         })
         .await
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
+    }
+
+    pub(crate) fn workspace(&self, actor: &str) -> Api<Workspace> {
+        let users = self.root.users().map_err(|error| {
+            tracing::warn!(%error, "Drive storage unavailable");
+            ApiError(StatusCode::SERVICE_UNAVAILABLE)
+        })?;
+        users.create_dir_all(actor).map_err(fs_error)?;
+        let home = users.open_dir_nofollow(actor).map_err(fs_error)?;
+        home.create_dir_all("files").map_err(fs_error)?;
+        home.create_dir_all("uploads").map_err(fs_error)?;
+        home.create_dir_all("trash").map_err(fs_error)?;
+        Ok(Workspace { home })
     }
 }
 
