@@ -167,7 +167,8 @@ def smoke(directory, binaries, stack):
     wait(lambda: request(path + "/telemetry?limit=1", admin)["items"])
 
     monitor = request(path + "/grants", admin, {"capability": "monitor", "ttl_seconds": 120})
-    operator = request(path + "/grants", admin, {"capability": "diagnostics", "ttl_seconds": 120})
+    # The diagnostic grant is reused after restarting both processes later in the smoke test.
+    operator = request(path + "/grants", admin, {"capability": "diagnostics", "ttl_seconds": 300})
     request(path + "/jobs", monitor["token"], {"action": "system-summary"}, status=403)
     request("/v1/machines/other/telemetry", operator["token"], status=403)
     request(path + "/jobs", operator["token"], {"action": "other"}, status=400)
