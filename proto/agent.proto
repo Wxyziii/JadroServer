@@ -33,6 +33,7 @@ message Report {
   repeated Interface interfaces = 4;
   HardwareReport hardware = 5;
   repeated UnitStatus units = 7;
+  repeated SmartDisk smart_disks = 8;
 }
 message Assignment {
   string job_id = 1;
@@ -73,4 +74,13 @@ message HardwareReport {
 message UnitStatus {
   string name = 1;
   string active_state = 2;
+}
+
+message SmartDisk {
+  string label = 1;
+  bool passed = 2;
+  uint64 observed_at = 3;
+  optional int32 temperature_celsius = 4;
+  optional uint64 power_on_hours = 5;
+  optional uint64 media_errors = 6;
 }

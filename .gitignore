@@ -8,3 +8,4 @@
 /aqtinstall.log
 /JadroGlass/
 .jadro-*.log
+__pycache__/

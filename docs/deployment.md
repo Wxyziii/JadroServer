@@ -19,3 +19,5 @@ Use `deploy/activate.sh RELEASE_ID HTTPS_READINESS_URL CA_FILE` for a stopped-se
 Configure JADRO_BROWSER_ORIGIN only when hosting the browser client on that HTTPS origin. JADRO_AUDIT_RETENTION_DAYS defaults to 180. JADRO_OFFLINE_SECONDS defaults to 360 and should exceed the longest Agent polling interval plus expected network delay. Configure a new Agent credential atomically on disk and restart the Agent after rotation.
 
 Set JADRO_MONITORED_UNITS to a comma-separated list of up to 16 Linux systemd service names for failure notifications. The Agent reads these states with systemctl show.
+
+Optional SMART monitoring runs as a separate local collector. Install smartmontools and put a JSON object of friendly labels to stable /dev/disk/by-id paths in root-owned /etc/jadro/smart-devices.json. Give it mode 0600. Start jadro-smart.service and inspect its root-controlled snapshot before enabling jadro-smart.timer. The collector only reads health and attributes and skips unsupported or standby devices. Agent reads the filtered snapshot without access to raw disks. [smartctl reference](https://manpages.ubuntu.com/manpages/noble/man8/smartctl.8.html)

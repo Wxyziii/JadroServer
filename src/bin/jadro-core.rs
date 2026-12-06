@@ -323,8 +323,24 @@ impl agent_gateway_server::AgentGateway for Core {
                 "busy_millis": disk.busy_millis
             })).collect::<Vec<_>>()
         }));
+        if report.smart_disks.len() > 8
+            || report.smart_disks.iter().any(|disk| {
+                !(1..=32).contains(&disk.label.len())
+                    || !disk
+                        .label
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            })
+        {
+            return Err(Status::invalid_argument("invalid SMART disk labels"));
+        }
         let telemetry = json!({
             "hardware": hardware,
+            "smart_disks": report.smart_disks.iter().map(|disk| json!({
+                "label":disk.label, "passed":disk.passed, "observed_at":disk.observed_at,
+                "temperature_celsius":disk.temperature_celsius, "power_on_hours":disk.power_on_hours,
+                "media_errors":disk.media_errors
+            })).collect::<Vec<_>>(),
             "units": units.iter().map(|unit| json!({"name":unit.name,"active_state":unit.active_state})).collect::<Vec<_>>(),
             "cpu_percent": report.cpu_percent,
             "memory_used_bytes": report.memory_used_bytes,
