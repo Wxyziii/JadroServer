@@ -143,5 +143,22 @@
         "shares_backup_device": true
       }
     ]
+  },
+  "backup_inventory": {
+    "observed_at": 1796515200,
+    "capacity_bytes": 1000000000000,
+    "available_bytes": 700000000000,
+    "low_capacity": false,
+    "retention": {
+      "daily": 7,
+      "weekly": 4,
+      "monthly": 6
+    },
+    "snapshots": [
+      {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "created_at": 1796515100
+      }
+    ]
   }
 }

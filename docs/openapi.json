@@ -2206,6 +2206,35 @@
           }
         }
       }
+    },
+    "/v1/backups/inventory": {
+      "get": {
+        "summary": "Read the latest verified local backup inventory",
+        "responses": {
+          "200": {
+            "description": "Inventory as of observed_at",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupInventory"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing credentials"
+          },
+          "403": {
+            "description": "Administrator required"
+          },
+          "404": {
+            "description": "No verified inventory has been published"
+          },
+          "503": {
+            "description": "Inventory cannot be read or validated"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3550,6 +3579,80 @@
                 "shares_backup_device": {
                   "type": "boolean",
                   "description": "Same physical failure domain as the backup repository."
+                }
+              }
+            }
+          }
+        }
+      },
+      "BackupInventory": {
+        "type": "object",
+        "required": [
+          "observed_at",
+          "capacity_bytes",
+          "available_bytes",
+          "low_capacity",
+          "retention",
+          "snapshots"
+        ],
+        "properties": {
+          "observed_at": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "capacity_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "available_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "low_capacity": {
+            "type": "boolean"
+          },
+          "retention": {
+            "type": "object",
+            "required": [
+              "daily",
+              "weekly",
+              "monthly"
+            ],
+            "properties": {
+              "daily": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 99
+              },
+              "weekly": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 99
+              },
+              "monthly": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 99
+              }
+            }
+          },
+          "snapshots": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "created_at"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "created_at": {
+                  "type": "integer",
+                  "minimum": 0
                 }
               }
             }
