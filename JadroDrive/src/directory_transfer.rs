@@ -165,8 +165,8 @@ pub(crate) async fn execute(
     if !cfg!(target_os = "linux") {
         return Err(ApiError(StatusCode::NOT_IMPLEMENTED));
     }
-    let origin = volumes.select(Some(&request.source.volume))?;
-    let target = volumes.select(Some(&request.destination.volume))?;
+    let origin = volumes.select(&actor, Some(&request.source.volume))?;
+    let target = volumes.select(&actor, Some(&request.destination.volume))?;
     let source_path = checked_path(&request.source.path, false)?;
     let destination_path = checked_path(&request.destination.path, false)?;
     let job_id = control

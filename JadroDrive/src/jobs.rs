@@ -108,8 +108,8 @@ async fn submit<A: DriveAuth>(
         .as_ref()
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let actor = state.operator(&headers).await?;
-    drive.select(Some(&data.source.volume))?;
-    drive.select(Some(&data.destination.volume))?;
+    drive.select(&actor, Some(&data.source.volume))?;
+    drive.select(&actor, Some(&data.destination.volume))?;
     let source = checked_path(&data.source.path, false)?;
     let destination = checked_path(&data.destination.path, false)?;
     let kind = match data.kind {

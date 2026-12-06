@@ -371,6 +371,40 @@ request("/v1/drive/uploads", {"path": "cleanup-trigger", "size": 10}, status=201
 request("/v1/drive/uploads/" + old_upload["id"], status=404)
 assert not (staged / (old_upload["id"] + ".data")).exists()
 assert request("/v1/drive/uploads/" + active_upload["id"])["size"] == 10
+
+# Apply a restrictive registry after completing unrestricted compatibility checks.
+primary_actor = session["operator_id"]
+token = Path("/etc/jadro/core/admin-token").read_text().strip()
+denied = {"username": "volume-denied", "password": __import__("secrets").token_urlsafe(24)}
+request("/v1/operators", denied | {"role": "member"}, status=201)
+config_path = Path("/etc/jadro/drive-volumes.json")
+registry = json.loads(config_path.read_text())
+cap = 1024**3
+registry["volumes"]["test-secondary"]["operators"] = [primary_actor]
+registry["volumes"]["test-secondary"]["quota_bytes"] = cap
+registry["operator_defaults"] = {primary_actor: "test-secondary"}
+config_path.write_text(json.dumps(registry))
+subprocess.run(["systemctl", "restart", "jadro-core"], check=True)
+for _ in range(20):
+    try:
+        if request("/readyz")["status"] == "ready":
+            break
+    except urllib.error.URLError:
+        time.sleep(.25)
+else:
+    raise AssertionError("Core did not restart")
+token = session["token"]
+views = request("/v1/drive/volumes")
+assert views["default"] == "test-secondary"
+assert next(v for v in views["items"] if v["id"] == "test-secondary")["quota_bytes"] == cap
+assert request("/v1/drive/usage")["quota_bytes"] == cap
+request("/v1/drive/uploads", {"path": "over-volume-quota", "size": cap}, status=507)
+token = None
+token = request("/v1/session", denied)["token"]
+views = request("/v1/drive/volumes")
+assert views["default"] == "primary" and [v["id"] for v in views["items"]] == ["primary"]
+request("/v1/drive/entries", volume="test-secondary", status=403)
+request("/v1/drive/transfer-jobs", copy_spec, status=403)
 PY
 
 core_pid=$(systemctl show --property MainPID --value jadro-core)
