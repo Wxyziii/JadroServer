@@ -200,5 +200,10 @@
     "cancel_requested": false,
     "created_at": 1796515180,
     "updated_at": 1796515190
+  },
+  "backup_destination": {
+    "state": "available",
+    "capacity_bytes": 1000000000000,
+    "available_bytes": 700000000000
   }
 }

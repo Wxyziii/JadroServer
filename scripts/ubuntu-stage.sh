@@ -88,11 +88,16 @@ curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups
     python3 -c 'import json,sys; x=json.load(sys.stdin)["items"]; assert [run["state"] for run in x[:3]]==["succeeded","failed","succeeded"] and x[1]["destination"]=="unverified"'
 printf '[Service]\nEnvironment=JADRO_BACKUP_MANUAL=1\nReadWritePaths=/var/lib/jadro-backup-requests\n' > /etc/systemd/system/jadro-core.service.d/70-jadro-backup-requests.conf
 systemctl daemon-reload
+printf '[Service]\nEnvironment=JADRO_BACKUP_STATUS_MOUNT=%s\nEnvironment=JADRO_BACKUP_STATUS_UUID=%s\n' \
+    "$mount_dir" "$uuid" > /etc/systemd/system/jadro-core.service.d/71-jadro-backup-destination.conf
+systemctl daemon-reload
 systemctl enable --now jadro-backup-request.path
 systemctl restart jadro-core
 curl -fsS --retry 10 --retry-connrefused --retry-delay 1 --cacert "$stage/ca.pem" "$base/readyz"
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$stage/ca.pem" -X POST "$base/v1/backups/runs")" == 401 ]]
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' --config "$stage/curl.conf" --cacert "$stage/ca.pem" -X POST "$base/v1/backups/runs")" == 202 ]]
+curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups/destination" |
+    python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["state"]=="available" and d["capacity_bytes"]>=d["available_bytes"]>0'
 echo "Manual backup request accepted by Core"
 recorded=0
 for attempt in {1..15}; do
@@ -245,6 +250,12 @@ source = subprocess.check_output(["findmnt", "--mountpoint", secondary, "-no", "
 with open(source, "rb", buffering=0):
     subprocess.run(["umount", secondary], check=True)
     assert request("/readyz")["status"] == "ready"
+    with urllib.request.urlopen(urllib.request.Request(base + "/v1/backups/destination", headers={
+            "Authorization": "Bearer " + Path("/etc/jadro/core/admin-token").read_text().strip()}),
+            context=tls, timeout=5) as response:
+        destination = json.load(response)
+    assert destination["state"] == "unavailable" and destination["capacity_bytes"] is None
+
     assert core_pid() == pid
     request("/v1/drive/directories", {"path": "fallback"}, volume="test-secondary", status=503)
     assert not (Path(secondary) / "users").exists()

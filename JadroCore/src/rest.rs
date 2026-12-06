@@ -32,6 +32,7 @@ pub(super) fn router(core: Core) -> Router {
             cfg!(target_os = "linux") && std::env::var("JADRO_BACKUP_MANUAL").as_deref() == Ok("1"),
         ))
         .merge(core.identity.clone().routes())
+        .merge(jadro_backup::destination_routes(core.identity.clone()))
         .merge(jadro_backup::routes(
             core.identity.clone(),
             "/var/lib/jadro-backup-status/latest.json".into(),
