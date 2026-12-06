@@ -10,6 +10,11 @@ exec 9>"$stage/.lock"
 flock -n 9
 install -d -o root -g jadro-core -m 0750 "$status_dir"
 
+retention_count() {
+    [[ "$1" =~ ^[1-9][0-9]?$ ]] || { echo "Invalid backup retention value" >&2; return 1; }
+    printf '%s\n' "$1"
+}
+
 started_at=$(date +%s)
 phase=destination
 destination=unverified
@@ -88,5 +93,9 @@ publish_status running null null
 restic check
 phase=retention
 publish_status running null null
-restic forget --tag jadro --keep-daily 7 --keep-weekly 4 --keep-monthly 6
+daily=$(retention_count "${JADRO_BACKUP_KEEP_DAILY:-7}")
+weekly=$(retention_count "${JADRO_BACKUP_KEEP_WEEKLY:-4}")
+monthly=$(retention_count "${JADRO_BACKUP_KEEP_MONTHLY:-6}")
+restic forget --tag jadro --keep-daily "$daily" --keep-weekly "$weekly" --keep-monthly "$monthly"
+python3 "$(dirname -- "$0")/backup-inventory.py" "$mount_handle" "$status_dir" "$daily" "$weekly" "$monthly"
 phase=complete

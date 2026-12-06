@@ -80,6 +80,8 @@ install -m 0600 "$stage/backup.env" /etc/jadro/backup.env
 systemctl start jadro-backup
 curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups/status" |
     python3 -c 'import json,sys; x=json.load(sys.stdin); assert x["state"]=="succeeded" and x["phase"]=="complete" and x["destination"]=="verified" and x["exit_code"]==0'
+curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups/inventory" |
+    python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["available_bytes"]>0 and d["retention"]=={"daily":7,"weekly":4,"monthly":6} and d["snapshots"]'
 restic restore latest --target "$stage/restored"
 cmp -- "$stage/example.txt" "$stage/restored$stage/example.txt"
 restored_db="$stage/restored/var/lib/jadro-backup/core.db"

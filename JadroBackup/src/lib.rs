@@ -9,7 +9,9 @@ use axum::{
 use jadro_common::http::{Api, ApiError};
 use jadro_identity::Identity;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+mod inventory;
 use tokio::io::AsyncReadExt;
 
 const MAX_STATUS_BYTES: u64 = 4096;
@@ -98,13 +100,14 @@ impl BackupStatus {
     }
 }
 
-/// Mounts the administrator-only backup status route at the supplied status file.
+/// Mounts administrator-only backup status and inventory routes.
 pub fn routes<S: Clone + Send + Sync + 'static>(
     identity: Identity,
     status_file: PathBuf,
 ) -> Router<S> {
     Router::new()
         .route("/v1/backups/status", get(status))
+        .route("/v1/backups/inventory", get(inventory::inventory))
         .with_state((identity, status_file))
 }
 
@@ -113,11 +116,16 @@ async fn status(
     headers: HeaderMap,
 ) -> Api<Json<BackupStatus>> {
     identity.admin(&headers).await?;
-    let file_type = match tokio::fs::symlink_metadata(&path).await {
+    match read_record(&path, MAX_STATUS_BYTES).await? {
+        Some(bytes) => BackupStatus::read(&bytes).map(Json),
+        None => Ok(Json(BackupStatus::never_run())),
+    }
+}
+
+async fn read_record(path: &Path, limit: u64) -> Api<Option<Vec<u8>>> {
+    let file_type = match tokio::fs::symlink_metadata(path).await {
         Ok(metadata) => metadata.file_type(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Json(BackupStatus::never_run()));
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE)),
     };
     if !file_type.is_file() {
@@ -127,14 +135,14 @@ async fn status(
         .await
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
     let mut bytes = Vec::new();
-    file.take(MAX_STATUS_BYTES + 1)
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
         .await
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
-    if bytes.len() as u64 > MAX_STATUS_BYTES {
+    if bytes.len() as u64 > limit {
         return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE));
     }
-    BackupStatus::read(&bytes).map(Json)
+    Ok(Some(bytes))
 }
 
 #[cfg(test)]
