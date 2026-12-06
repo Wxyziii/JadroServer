@@ -37,5 +37,10 @@ jobs:
           bash -n scripts/ubuntu-stage.sh
       - if: runner.os == 'Linux' && github.event_name == 'push'
         run: sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash scripts/ubuntu-stage.sh
-      - if: runner.os == 'Linux' && github.event_name == 'push'
-        run: bash -n scripts/rootless-stage.sh && bash scripts/rootless-stage.sh
+  rootless:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: bash -n scripts/rootless-stage.sh && bash scripts/rootless-stage.sh

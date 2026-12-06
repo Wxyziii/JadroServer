@@ -17,7 +17,7 @@ EOF
     sudo apt-get update -qq
     sudo apt-get install -y -qq docker-ce-rootless-extras
 fi
-sudo apt-get install -y -qq uidmap dbus-user-session
+sudo apt-get install -y -qq uidmap dbus-user-session slirp4netns fuse-overlayfs
 account=jadro-docker-ci
 sudo useradd --create-home --shell /bin/bash "$account"
 uid=$(id -u "$account")
@@ -39,7 +39,10 @@ cleanup() {
     sudo loginctl disable-linger "$account" || true
 }
 trap cleanup EXIT
-"${rootless[@]}" bash -c 'cd -- "$HOME"; exec /usr/bin/dockerd-rootless-setuptool.sh install --force'
+if ! "${rootless[@]}" bash -c 'cd -- "$HOME"; exec /usr/bin/dockerd-rootless-setuptool.sh install --force'; then
+    sudo journalctl "_UID=$uid" _SYSTEMD_USER_UNIT=docker.service --no-pager -n 60
+    exit 1
+fi
 socket="$runtime/docker.sock"
 docker=( "${rootless[@]}" /usr/bin/docker --host "unix://$socket" )
 for attempt in {1..15}; do
@@ -49,9 +52,10 @@ done
 "${docker[@]}" info --format '{{json .SecurityOptions}}'
 "${docker[@]}" pull registry.k8s.io/pause:3.10
 image=$("${docker[@]}" image inspect --format '{{index .RepoDigests 0}}' registry.k8s.io/pause:3.10)
+cargo build --locked
 test_dir="$account_home/jadro-ci"
 sudo install -d -m 0700 -o "$account" -g "$account" "$test_dir"
-sudo install -m 0755 target/release/jadro-core target/release/jadro-agent "$test_dir/"
+sudo install -m 0755 target/debug/jadro-core target/debug/jadro-agent "$test_dir/"
 sudo install -m 0644 scripts/smoke.py "$test_dir/"
 "${rootless[@]}" "JADRO_DOCKER_SOCKET=$socket" "JADRO_TEST_DOCKER_IMAGE=$image" \
     python3 "$test_dir/smoke.py" "$test_dir"
