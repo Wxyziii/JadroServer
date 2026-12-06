@@ -2425,6 +2425,62 @@
           }
         }
       }
+    },
+    "/v1/backups/destination": {
+      "get": {
+        "summary": "Check the current configured backup filesystem",
+        "responses": {
+          "200": {
+            "description": "Current host mount state and verified capacity when known",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "state",
+                    "capacity_bytes",
+                    "available_bytes"
+                  ],
+                  "properties": {
+                    "state": {
+                      "enum": [
+                        "unconfigured",
+                        "unavailable",
+                        "wrong_filesystem",
+                        "read_only",
+                        "available"
+                      ]
+                    },
+                    "capacity_bytes": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    },
+                    "available_bytes": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing credentials"
+          },
+          "403": {
+            "description": "Administrator required"
+          },
+          "503": {
+            "description": "Mount inspection failed"
+          }
+        }
+      }
     }
   },
   "components": {
