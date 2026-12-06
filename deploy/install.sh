@@ -13,7 +13,7 @@ for component in core agent; do
     test -f "$bin_dir/jadro-$component" && test -x "$bin_dir/jadro-$component"
 done
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-install -d -m 0755 /opt/jadro/releases
+install -d -m 0755 /opt/jadro /opt/jadro/releases
 install -d -m 0755 /etc/jadro
 exec 9>/opt/jadro/.install.lock
 flock -x 9
