@@ -1,4 +1,4 @@
-//! Durable, single-worker regular-file copies.
+//! Durable, single-worker regular-file transfers.
 
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,8 @@ const MAX_BACKGROUND_COPY: u64 = 64 * 1024 * 1024 * 1024;
 struct NewCopy {
     source: FileLocation,
     destination: FileLocation,
+    #[serde(default)]
+    operation: Operation,
 }
 
 #[derive(Serialize, FromRow)]
@@ -37,6 +39,8 @@ struct Job {
     source_path: String,
     destination_volume: String,
     destination_path: String,
+    operation: String,
+    source_recycle_id: Option<String>,
     state: String,
     bytes_copied: i64,
     total_bytes: Option<i64>,
@@ -58,6 +62,7 @@ where
 {
     Router::new()
         .route("/v1/drive/copy-jobs", get(list::<A>).post(submit::<A>))
+        .route("/v1/drive/transfer-jobs", post(submit::<A>))
         .route(
             "/v1/drive/copy-jobs/{id}",
             get(status::<A>).delete(cancel::<A>),
@@ -98,16 +103,26 @@ async fn submit<A: DriveAuth>(
     if data.source.volume == data.destination.volume && source == destination {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
+    let operation = match data.operation {
+        Operation::Copy => "copy",
+        Operation::Move if !cfg!(target_os = "linux") => {
+            return Err(ApiError(StatusCode::NOT_IMPLEMENTED));
+        }
+        Operation::Move if data.source.volume == data.destination.volume => {
+            return Err(ApiError(StatusCode::BAD_REQUEST));
+        }
+        Operation::Move => "move",
+    };
     let id = Uuid::new_v4().to_string();
     let job = sqlx::query_as(
-        "INSERT INTO drive_copy_jobs(id,actor,source_volume,source_path,destination_volume,destination_path)
-         SELECT ?,?,?,?,?,?
+        "INSERT INTO drive_copy_jobs(id,actor,source_volume,source_path,destination_volume,destination_path,operation)
+         SELECT ?,?,?,?,?,?,?
          WHERE (SELECT count(*) FROM drive_copy_jobs WHERE state IN ('queued','running','publishing'))<32
          AND (SELECT count(*) FROM drive_copy_jobs WHERE actor=? AND state IN ('queued','running','publishing'))<4
          RETURNING *",
     )
         .bind(&id).bind(&actor).bind(data.source.volume).bind(data.source.path)
-        .bind(data.destination.volume).bind(data.destination.path).bind(&actor)
+        .bind(data.destination.volume).bind(data.destination.path).bind(operation).bind(&actor)
         .fetch_optional(&db).await.map_err(sql_error)?
         .ok_or(ApiError(StatusCode::TOO_MANY_REQUESTS))?;
     Ok((StatusCode::ACCEPTED, Json(job)))
@@ -240,7 +255,11 @@ async fn run(drive: &Drives, db: &SqlitePool, job: Job) -> Result<(), sqlx::Erro
             volume: job.destination_volume,
             path: job.destination_path,
         },
-        operation: Operation::Copy,
+        operation: if job.operation == "move" {
+            Operation::Move
+        } else {
+            Operation::Copy
+        },
     };
     let worker_db = db.clone();
     let id = job.id.clone();
@@ -296,21 +315,31 @@ async fn checkpoint_job(
     checkpoint: Checkpoint,
     rate: Option<i64>,
 ) -> Api<()> {
-    let (bytes, total, checksum, phase) = match checkpoint {
-        Checkpoint::Copying { bytes, total } => {
-            (Some(bytes as i64), Some(total as i64), None, "running")
-        }
-        Checkpoint::Verifying => (None, None, None, "running"),
-        Checkpoint::Publishing { bytes, sha256 } => (
+    let (bytes, total, checksum, source_recycle_id, phase) = match checkpoint {
+        Checkpoint::Copying { bytes, total } => (
+            Some(bytes as i64),
+            Some(total as i64),
+            None,
+            None,
+            "running",
+        ),
+        Checkpoint::Verifying => (None, None, None, None, "running"),
+        Checkpoint::Publishing {
+            bytes,
+            sha256,
+            source_recycle_id,
+        } => (
             Some(bytes as i64),
             Some(bytes as i64),
             Some(sha256),
+            source_recycle_id,
             "publishing",
         ),
     };
     let result = sqlx::query(
         "UPDATE drive_copy_jobs SET state=?,bytes_copied=coalesce(?,bytes_copied),
-         total_bytes=coalesce(?,total_bytes),sha256=coalesce(?,sha256),bytes_per_second=?,updated_at=unixepoch()
+         total_bytes=coalesce(?,total_bytes),sha256=coalesce(?,sha256),
+         source_recycle_id=coalesce(?,source_recycle_id),bytes_per_second=?,updated_at=unixepoch()
          WHERE id=? AND state='running' AND NOT cancel_requested
          AND EXISTS(SELECT 1 FROM operators WHERE id=actor AND disabled_at IS NULL)",
     )
@@ -318,6 +347,7 @@ async fn checkpoint_job(
     .bind(bytes)
     .bind(total)
     .bind(checksum)
+    .bind(source_recycle_id)
     .bind(rate)
     .bind(id)
     .execute(db)
@@ -348,6 +378,10 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0007_drive_move_jobs.sql"))
+            .execute(&db)
+            .await
+            .unwrap();
         for (id, state, cancel) in [
             ("before", "running", false),
             ("during", "publishing", false),
@@ -365,6 +399,7 @@ mod tests {
             Checkpoint::Publishing {
                 bytes: 1,
                 sha256: "digest".into(),
+                source_recycle_id: Some("cancel".into()),
             },
             None,
         )

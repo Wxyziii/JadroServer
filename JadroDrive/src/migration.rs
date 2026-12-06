@@ -27,9 +27,10 @@ pub(crate) struct FileLocation {
     pub(crate) path: String,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Operation {
+    #[default]
     Copy,
     Move,
 }
@@ -67,9 +68,16 @@ fn compare_source(before: &Metadata, after: &Metadata) -> Api<()> {
 }
 
 pub(crate) enum Checkpoint {
-    Copying { bytes: u64, total: u64 },
+    Copying {
+        bytes: u64,
+        total: u64,
+    },
     Verifying,
-    Publishing { bytes: u64, sha256: String },
+    Publishing {
+        bytes: u64,
+        sha256: String,
+        source_recycle_id: Option<String>,
+    },
 }
 
 pub(crate) struct Control {
@@ -163,7 +171,7 @@ pub(crate) async fn execute(
                 return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
             }
             let staging = destination.uploads()?;
-            let temporary = if let Some(job) = control.job {
+            let temporary = if let Some(job) = control.job.as_deref() {
                 let temporary = format!("copy-{job}");
                 if let Err(error) = staging.remove_file(&temporary)
                     && error.kind() != std::io::ErrorKind::NotFound
@@ -223,9 +231,14 @@ pub(crate) async fn execute(
                     .root
                     .users()
                     .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+                let source_recycle_id = match request.operation {
+                    Operation::Copy => None,
+                    Operation::Move => control.job.clone(),
+                };
                 (control.check)(Checkpoint::Publishing {
                     bytes: size,
                     sha256: expected.clone(),
+                    source_recycle_id: source_recycle_id.clone(),
                 })?;
                 drop(file);
                 publish(
@@ -249,8 +262,14 @@ pub(crate) async fn execute(
                                 .map_err(fs_error)?,
                         )?;
                         Some(
-                            recycle_file(&source, &source_dir, &source_name, request.source.path)?
-                                .id,
+                            recycle_file(
+                                &source,
+                                &source_dir,
+                                &source_name,
+                                request.source.path,
+                                source_recycle_id,
+                            )?
+                            .id,
                         )
                     }
                 };

@@ -296,6 +296,16 @@ assert result_path.stat().st_size == size
 result_path.rename(result_path.with_name("preserved-target"))
 retry = request("/v1/drive/copy-jobs/" + conflict["id"] + "/retry", {}, status=202)
 assert wait_copy(retry, "succeeded")["sha256"] == completed["sha256"]
+result_path.unlink()
+move_spec = copy_spec | {"operation": "move", "destination": {"volume": "test-secondary", "path": "background-moved"}}
+moved = wait_copy(request("/v1/drive/transfer-jobs", move_spec, status=202), "succeeded")
+assert moved["sha256"] == completed["sha256"] and moved["operation"] == "move"
+assert moved["source_recycle_id"] == moved["id"]
+assert not large_source.exists()
+recycled = request("/v1/drive/trash")["items"]
+assert any(item["id"] == moved["source_recycle_id"] and item["path"] == large_source.name for item in recycled)
+with (destination / "background-moved").open("rb") as file:
+    assert hashlib.file_digest(file, "sha256").hexdigest() == moved["sha256"]
 PY
 
 core_pid=$(systemctl show --property MainPID --value jadro-core)

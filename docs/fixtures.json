@@ -199,11 +199,31 @@
     "error_status": null,
     "cancel_requested": false,
     "created_at": 1796515180,
-    "updated_at": 1796515190
+    "updated_at": 1796515190,
+    "operation": "copy",
+    "source_recycle_id": null
   },
   "backup_destination": {
     "state": "available",
     "capacity_bytes": 1000000000000,
     "available_bytes": 700000000000
+  },
+  "drive_move_job": {
+    "id": "00000000-0000-4000-8000-000000000022",
+    "source_volume": "primary",
+    "source_path": "Media/input.bin",
+    "destination_volume": "usb",
+    "destination_path": "input.bin",
+    "state": "running",
+    "bytes_copied": 1073741824,
+    "total_bytes": 2147483648,
+    "bytes_per_second": 104857600,
+    "sha256": null,
+    "error_status": null,
+    "cancel_requested": false,
+    "created_at": 1796515180,
+    "updated_at": 1796515190,
+    "operation": "move",
+    "source_recycle_id": "00000000-0000-4000-8000-000000000022"
   }
 }

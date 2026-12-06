@@ -134,7 +134,7 @@ pub(crate) async fn recycle<A: DriveAuth>(
     drive
         .work(actor, true, move |workspace| {
             let (source, name) = parent(&workspace.files()?, &path)?;
-            let item = recycle_file(&workspace, &source, &name, location.path)?;
+            let item = recycle_file(&workspace, &source, &name, location.path, None)?;
             Ok((StatusCode::CREATED, Json(item)))
         })
         .await
@@ -145,8 +145,11 @@ pub(crate) fn recycle_file(
     source: &Dir,
     name: &OsStr,
     path: String,
+    id: Option<String>,
 ) -> Api<Trash> {
-    let id = Uuid::new_v4().to_string();
+    #[cfg(target_os = "linux")]
+    let durable = id.is_some();
+    let id = id.unwrap_or_else(|| Uuid::new_v4().to_string());
     let trash = workspace.trash()?;
     let item = Trash {
         id: id.clone(),
@@ -156,6 +159,17 @@ pub(crate) fn recycle_file(
     if let Err(error) = publish(source, name, &trash, OsStr::new(&data_name(&id))) {
         let _ = trash.remove_file(meta_name(&id));
         return Err(error);
+    }
+    #[cfg(target_os = "linux")]
+    if durable {
+        trash
+            .open(".")
+            .and_then(|dir| dir.sync_all())
+            .map_err(fs_error)?;
+        source
+            .open(".")
+            .and_then(|dir| dir.sync_all())
+            .map_err(fs_error)?;
     }
     Ok(item)
 }
