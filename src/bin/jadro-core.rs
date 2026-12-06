@@ -1,3 +1,6 @@
+#[path = "../connection.rs"]
+mod connection;
+
 use anyhow::{Result, ensure};
 use axum::{
     Json, Router,
@@ -22,11 +25,15 @@ use tonic::{
 };
 use uuid::Uuid;
 
+#[path = "../operator.rs"]
+mod operator;
+
 #[derive(Clone)]
 struct Core {
     db: SqlitePool,
     admin_hash: String,
     events: broadcast::Sender<Event>,
+    login: operator::LoginState,
 }
 
 #[derive(Clone)]
@@ -63,7 +70,11 @@ impl From<sqlx::Error> for ApiError {
 
 impl Core {
     fn header_hash(headers: &HeaderMap) -> Api<String> {
-        bearer(headers.get("authorization").and_then(|v| v.to_str().ok()))
+        let credential = match headers.get("authorization") {
+            Some(value) => bearer(value.to_str().ok()),
+            None => operator::cookie_token(headers),
+        };
+        credential
             .map(digest)
             .ok_or(ApiError(StatusCode::UNAUTHORIZED))
     }
@@ -72,17 +83,48 @@ impl Core {
         bool::from(self.admin_hash.as_bytes().ct_eq(hash.as_bytes()))
     }
 
-    fn admin(&self, headers: &HeaderMap) -> Api<()> {
-        if self.is_admin(&Self::header_hash(headers)?) {
-            return Ok(());
+    async fn session(&self, hash: &str) -> Api<Option<(String, String)>> {
+        Ok(sqlx::query_as(
+            "SELECT o.id,o.role FROM sessions s JOIN operators o ON o.id=s.operator_id
+            WHERE s.token_hash=? AND s.expires_at>unixepoch() AND o.disabled_at IS NULL",
+        )
+        .bind(hash)
+        .fetch_optional(&self.db)
+        .await?)
+    }
+
+    async fn admin(&self, headers: &HeaderMap) -> Api<String> {
+        let hash = Self::header_hash(headers)?;
+        if self.is_admin(&hash) {
+            return Ok("bootstrap-admin".into());
         }
-        Err(ApiError(StatusCode::FORBIDDEN))
+        match self.session(&hash).await? {
+            Some((id, role)) if role == "admin" => Ok(id),
+            _ => Err(ApiError(StatusCode::FORBIDDEN)),
+        }
     }
 
     async fn authorize(&self, headers: &HeaderMap, machine: &str, write: bool) -> Api<String> {
         let hash = Self::header_hash(headers)?;
         if self.is_admin(&hash) {
             return Ok("bootstrap-admin".into());
+        }
+        if let Some((id, role)) = self.session(&hash).await? {
+            if role == "admin" {
+                return Ok(id);
+            }
+            let capability = sqlx::query_scalar::<_, String>(
+                "SELECT capability FROM operator_machines WHERE operator_id=? AND machine_id=?",
+            )
+            .bind(&id)
+            .bind(machine)
+            .fetch_optional(&self.db)
+            .await?;
+            return match capability.as_deref() {
+                Some("diagnostics") => Ok(id),
+                Some("monitor") if !write => Ok(id),
+                _ => Err(ApiError(StatusCode::FORBIDDEN)),
+            };
         }
         let grant = sqlx::query_scalar::<_, String>(
             "SELECT capability FROM grants WHERE token_hash=? AND machine_id=? AND expires_at>unixepoch()"
@@ -123,6 +165,30 @@ fn rpc_error(error: sqlx::Error) -> Status {
     Status::internal("database operation failed")
 }
 
+fn temperature_payload(values: &[Temperature]) -> Vec<Value> {
+    values
+        .iter()
+        .map(|value| json!({"label":value.label,"milli_celsius":value.milli_celsius}))
+        .collect()
+}
+
+async fn notify(
+    db: &mut sqlx::SqliteConnection,
+    machine: &str,
+    kind: &str,
+    target: &str,
+) -> Result<Value, sqlx::Error> {
+    let (id, recorded_at): (i64, i64) = sqlx::query_as(
+        "INSERT INTO notifications(machine_id,kind,target) VALUES(?,?,?) RETURNING id,recorded_at",
+    )
+    .bind(machine)
+    .bind(kind)
+    .bind(target)
+    .fetch_one(db)
+    .await?;
+    Ok(json!({"id":id,"recorded_at":recorded_at,"kind":kind,"target":target}))
+}
+
 impl Core {
     async fn authenticate_agent<T>(&self, request: &Request<T>) -> Result<String, Status> {
         let credential = bearer(
@@ -132,7 +198,7 @@ impl Core {
                 .and_then(|v| v.to_str().ok()),
         )
         .ok_or_else(|| Status::unauthenticated("agent bearer token required"))?;
-        sqlx::query_scalar("SELECT id FROM machines WHERE credential_hash=?")
+        sqlx::query_scalar("SELECT id FROM machines WHERE credential_hash=? AND revoked_at IS NULL")
             .bind(digest(credential))
             .fetch_optional(&self.db)
             .await
@@ -232,7 +298,46 @@ impl agent_gateway_server::AgentGateway for Core {
         {
             return Err(Status::invalid_argument("invalid telemetry"));
         }
+        let units = report.units;
+        if units.len() > 16
+            || units.iter().any(|unit| {
+                !jadro_server::valid_unit(&unit.name)
+                    || !jadro_server::valid_unit_state(&unit.active_state)
+            })
+        {
+            return Err(Status::invalid_argument("invalid systemd service status"));
+        }
+        let hardware = report.hardware.map(|hardware| json!({
+            "gpus": hardware.gpus.iter().map(|gpu| json!({
+                "card": gpu.card, "vendor": gpu.vendor, "device": gpu.device,
+                "utilization_percent": gpu.utilization_percent,
+                "temperatures": temperature_payload(&gpu.temperatures)
+            })).collect::<Vec<_>>(),
+            "cpu_temperatures": temperature_payload(&hardware.cpu_temperatures),
+            "disk_io": hardware.disk_io.iter().map(|disk| json!({
+                "name": disk.name, "read_bytes": disk.read_bytes, "written_bytes": disk.written_bytes,
+                "busy_millis": disk.busy_millis
+            })).collect::<Vec<_>>()
+        }));
+        if report.smart_disks.len() > 8
+            || report.smart_disks.iter().any(|disk| {
+                !(1..=32).contains(&disk.label.len())
+                    || !disk
+                        .label
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            })
+        {
+            return Err(Status::invalid_argument("invalid SMART disk labels"));
+        }
         let telemetry = json!({
+            "hardware": hardware,
+            "smart_disks": report.smart_disks.iter().map(|disk| json!({
+                "label":disk.label, "passed":disk.passed, "observed_at":disk.observed_at,
+                "temperature_celsius":disk.temperature_celsius, "power_on_hours":disk.power_on_hours,
+                "media_errors":disk.media_errors
+            })).collect::<Vec<_>>(),
+            "units": units.iter().map(|unit| json!({"name":unit.name,"active_state":unit.active_state})).collect::<Vec<_>>(),
             "cpu_percent": report.cpu_percent,
             "memory_used_bytes": report.memory_used_bytes,
             "gpu": null,
@@ -249,12 +354,46 @@ impl agent_gateway_server::AgentGateway for Core {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(rpc_error)?;
-        let last_seen: Option<i64> =
-            sqlx::query_scalar("SELECT last_seen FROM machines WHERE id=?")
+        let (last_seen, offline_at): (Option<i64>, Option<i64>) =
+            sqlx::query_as("SELECT last_seen,offline_at FROM machines WHERE id=?")
                 .bind(&machine)
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(rpc_error)?;
+        let mut notifications = Vec::new();
+        if offline_at.is_some() {
+            sqlx::query("UPDATE machines SET offline_at=NULL WHERE id=?")
+                .bind(&machine)
+                .execute(&mut *tx)
+                .await
+                .map_err(rpc_error)?;
+            notifications.push(
+                notify(&mut tx, &machine, "machine.online", &machine)
+                    .await
+                    .map_err(rpc_error)?,
+            );
+        }
+        for unit in units {
+            let previous: Option<String> = sqlx::query_scalar(
+                "SELECT state FROM service_status WHERE machine_id=? AND unit=?",
+            )
+            .bind(&machine)
+            .bind(&unit.name)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(rpc_error)?;
+            sqlx::query("INSERT INTO service_status(machine_id,unit,state) VALUES(?,?,?)
+                ON CONFLICT(machine_id,unit) DO UPDATE SET state=excluded.state,last_seen=unixepoch()")
+                .bind(&machine).bind(&unit.name).bind(&unit.active_state)
+                .execute(&mut *tx).await.map_err(rpc_error)?;
+            if unit.active_state == "failed" && previous.as_deref() != Some("failed") {
+                notifications.push(
+                    notify(&mut tx, &machine, "service.failed", &unit.name)
+                        .await
+                        .map_err(rpc_error)?,
+                );
+            }
+        }
         let sample = if let Some(previous) = last_seen {
             sqlx::query_scalar::<_, i64>("SELECT unixepoch()-? >= 5")
                 .bind(previous)
@@ -287,6 +426,11 @@ impl agent_gateway_server::AgentGateway for Core {
             audit(&mut tx, &machine, "job.lease_exhausted", id)
                 .await
                 .map_err(rpc_error)?;
+            notifications.push(
+                notify(&mut tx, &machine, "job.failed", id)
+                    .await
+                    .map_err(rpc_error)?,
+            );
         }
         let lease = Uuid::new_v4().to_string();
         let job = sqlx::query_as::<_, (String, String)>(
@@ -305,6 +449,9 @@ impl agent_gateway_server::AgentGateway for Core {
                 .map_err(rpc_error)?;
         }
         tx.commit().await.map_err(rpc_error)?;
+        for notification in notifications {
+            self.emit(&machine, "notification.created", notification);
+        }
         if sample {
             self.emit(&machine, "telemetry.sample", telemetry);
         }
@@ -370,7 +517,19 @@ impl agent_gateway_server::AgentGateway for Core {
         audit(&mut tx, &machine, &format!("job.{state}"), &data.job_id)
             .await
             .map_err(rpc_error)?;
+        let notification = if data.success {
+            None
+        } else {
+            Some(
+                notify(&mut tx, &machine, "job.failed", &data.job_id)
+                    .await
+                    .map_err(rpc_error)?,
+            )
+        };
         tx.commit().await.map_err(rpc_error)?;
+        if let Some(notification) = notification {
+            self.emit(&machine, "notification.created", notification);
+        }
         self.emit(
             &machine,
             "job.updated",
@@ -381,20 +540,14 @@ impl agent_gateway_server::AgentGateway for Core {
 }
 
 async fn enrollment(State(core): State<Core>, headers: HeaderMap) -> Api<Json<Value>> {
-    core.admin(&headers)?;
+    let actor = core.admin(&headers).await?;
     let token = token();
     let mut tx = core.db.begin().await?;
     sqlx::query("INSERT INTO enrollment(token_hash,expires_at) VALUES(?,unixepoch()+900)")
         .bind(digest(&token))
         .execute(&mut *tx)
         .await?;
-    audit(
-        &mut tx,
-        "bootstrap-admin",
-        "enrollment.issued",
-        "enrollment",
-    )
-    .await?;
+    audit(&mut tx, &actor, "enrollment.issued", "enrollment").await?;
     tx.commit().await?;
     Ok(Json(json!({"token":token,"expires_in_seconds":900})))
 }
@@ -411,7 +564,7 @@ async fn grant(
     headers: HeaderMap,
     Json(grant): Json<Grant>,
 ) -> Api<Json<Value>> {
-    core.admin(&headers)?;
+    let actor = core.admin(&headers).await?;
     if !matches!(grant.capability.as_str(), "monitor" | "diagnostics")
         || !(1..=86400).contains(&grant.ttl_seconds)
     {
@@ -433,7 +586,7 @@ async fn grant(
     if inserted.rows_affected() == 0 {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
-    audit(&mut tx, "bootstrap-admin", "grant.issued", &machine).await?;
+    audit(&mut tx, &actor, "grant.issued", &machine).await?;
     tx.commit().await?;
     Ok(Json(
         json!({"token":token,"grant_id":hash,"expires_in_seconds":grant.ttl_seconds}),
@@ -445,7 +598,7 @@ async fn revoke(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Api<StatusCode> {
-    core.admin(&headers)?;
+    let actor = core.admin(&headers).await?;
     let mut tx = core.db.begin().await?;
     let machine: Option<String> =
         sqlx::query_scalar("DELETE FROM grants WHERE token_hash=? RETURNING machine_id")
@@ -453,7 +606,7 @@ async fn revoke(
             .fetch_optional(&mut *tx)
             .await?;
     let machine = machine.ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    audit(&mut tx, "bootstrap-admin", "grant.revoked", &machine).await?;
+    audit(&mut tx, &actor, "grant.revoked", &machine).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -477,18 +630,34 @@ async fn machines(
     headers: HeaderMap,
     Query(page): Query<Page>,
 ) -> Api<Json<Value>> {
-    core.admin(&headers)?;
-    let rows = sqlx::query("SELECT rowid,* FROM machines WHERE rowid>? ORDER BY rowid LIMIT ?")
-        .bind(page.after())
-        .bind(page.limit())
-        .fetch_all(&core.db)
-        .await?;
+    let hash = Core::header_hash(&headers)?;
+    let (allow_all, actor) = if core.is_admin(&hash) {
+        (true, String::new())
+    } else {
+        let (id, role) = core
+            .session(&hash)
+            .await?
+            .ok_or(ApiError(StatusCode::FORBIDDEN))?;
+        (role == "admin", id)
+    };
+    let rows = sqlx::query(
+        "SELECT rowid,* FROM machines WHERE rowid>? AND
+        (? OR id IN (SELECT machine_id FROM operator_machines WHERE operator_id=?))
+        ORDER BY rowid LIMIT ?",
+    )
+    .bind(page.after())
+    .bind(allow_all)
+    .bind(actor)
+    .bind(page.limit())
+    .fetch_all(&core.db)
+    .await?;
     Ok(Json(
         json!({"next_after":rows.last().map(|row| row.get::<i64,_>("rowid")),
         "items":rows.iter().map(|row| json!({
             "id":row.get::<String,_>("id"), "name":row.get::<String,_>("name"),
             "platform":row.get::<String,_>("platform"),"cpu_model":row.get::<String,_>("cpu_model"),
             "logical_cores":row.get::<i64,_>("logical_cores"), "memory_bytes":row.get::<i64,_>("memory_bytes"),
+            "offline_at":row.get::<Option<i64>,_>("offline_at"),
             "last_seen":row.get::<Option<i64>,_>("last_seen")
         })).collect::<Vec<_>>()}),
     ))
@@ -522,7 +691,7 @@ async fn history(
     headers: HeaderMap,
     Query(page): Query<Page>,
 ) -> Api<Json<Value>> {
-    core.admin(&headers)?;
+    core.admin(&headers).await?;
     let rows = sqlx::query_as::<_, (i64, i64, String, String, String)>(
         "SELECT id,at,actor,action,target FROM audit WHERE id>? ORDER BY id LIMIT ?",
     )
@@ -663,7 +832,55 @@ async fn ready(State(core): State<Core>) -> Api<Json<Value>> {
     Ok(Json(json!({"status":"ready"})))
 }
 
-async fn maintain(db: SqlitePool, retention_seconds: i64) {
+async fn notifications(
+    State(core): State<Core>,
+    Path(machine): Path<String>,
+    headers: HeaderMap,
+    Query(page): Query<Page>,
+) -> Api<Json<Value>> {
+    core.authorize(&headers, &machine, false).await?;
+    let rows = sqlx::query_as::<_, (i64,i64,String,String)>(
+        "SELECT id,recorded_at,kind,target FROM notifications WHERE machine_id=? AND id>? ORDER BY id LIMIT ?"
+    ).bind(machine).bind(page.after()).bind(page.limit()).fetch_all(&core.db).await?;
+    Ok(Json(json!({"items": rows.iter().map(|(id,at,kind,target)|
+        json!({"id":id,"recorded_at":at,"kind":kind,"target":target})).collect::<Vec<_>>(),
+        "next_after":rows.last().map(|row|row.0)})))
+}
+
+async fn check_connections(core: &Core, timeout: i64) -> Result<(), sqlx::Error> {
+    let mut tx = core.db.begin_with("BEGIN IMMEDIATE").await?;
+    let machines: Vec<String> = sqlx::query_scalar(
+        "UPDATE machines SET offline_at=unixepoch()
+        WHERE id IN (SELECT id FROM machines WHERE revoked_at IS NULL AND offline_at IS NULL
+            AND last_seen < unixepoch()-? LIMIT 100) RETURNING id",
+    )
+    .bind(timeout)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut pending = Vec::new();
+    for machine in machines {
+        let event = notify(&mut tx, &machine, "machine.offline", &machine).await?;
+        pending.push((machine, event));
+    }
+    tx.commit().await?;
+    for (machine, event) in pending {
+        core.emit(&machine, "notification.created", event);
+    }
+    Ok(())
+}
+
+async fn watch_connections(core: Core, timeout: i64) {
+    let mut interval = tokio::time::interval(Duration::from_secs(15));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        if let Err(error) = check_connections(&core, timeout).await {
+            tracing::error!(%error, "connectivity check failed");
+        }
+    }
+}
+
+async fn maintain(db: SqlitePool, retention_seconds: i64, audit_seconds: i64) {
     let mut interval = tokio::time::interval(Duration::from_secs(300));
     loop {
         interval.tick().await;
@@ -671,10 +888,18 @@ async fn maintain(db: SqlitePool, retention_seconds: i64) {
             "DELETE FROM samples WHERE id IN (SELECT id FROM samples WHERE recorded_at < unixepoch()-? LIMIT 10000)",
             "DELETE FROM enrollment WHERE expires_at<unixepoch()",
             "DELETE FROM grants WHERE expires_at<unixepoch()",
+            "DELETE FROM sessions WHERE expires_at<unixepoch()",
+            "DELETE FROM service_status WHERE last_seen < unixepoch()-?",
+            "DELETE FROM notifications WHERE id IN (SELECT id FROM notifications WHERE recorded_at < unixepoch()-? LIMIT 10000)",
+            "DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE at < unixepoch()-? LIMIT 10000)",
         ] {
             let query = sqlx::query(statement);
             let query = if statement.contains('?') {
-                query.bind(retention_seconds)
+                query.bind(if statement.starts_with("DELETE FROM audit") {
+                    audit_seconds
+                } else {
+                    retention_seconds
+                })
             } else {
                 query
             };
@@ -704,7 +929,12 @@ async fn main() -> Result<()> {
     )
     .await?;
     sqlx::migrate!().run(&db).await?;
+    let audit_days: i64 = std::env::var("JADRO_AUDIT_RETENTION_DAYS")
+        .unwrap_or_else(|_| "180".into())
+        .parse()?;
+    ensure!((1..=3650).contains(&audit_days), "invalid audit retention");
     let core = Core {
+        login: operator::LoginState::new(std::env::var("JADRO_BROWSER_ORIGIN").ok())?,
         db,
         admin_hash: digest(&secret_file("JADRO_ADMIN_TOKEN_FILE")?),
         events: broadcast::channel(256).0,
@@ -716,6 +946,20 @@ async fn main() -> Result<()> {
     let http: SocketAddr = setting("JADRO_HTTP_BIND")?.parse()?;
     let grpc: SocketAddr = setting("JADRO_GRPC_BIND")?.parse()?;
     let router = Router::new()
+        .route("/v1/operators", post(operator::create))
+        .route("/v1/operators/{id}", delete(operator::disable))
+        .route(
+            "/v1/operators/{id}/machines/{machine}",
+            axum::routing::put(operator::assign).delete(operator::unassign),
+        )
+        .route(
+            "/v1/session",
+            post(operator::login).delete(operator::logout),
+        )
+        .route(
+            "/v1/machines/{machine}/credential",
+            post(operator::credential).delete(operator::revoke_agent),
+        )
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route("/v1/enrollment", post(enrollment))
@@ -727,10 +971,16 @@ async fn main() -> Result<()> {
         .route("/v1/machines/{machine}/telemetry", get(telemetry))
         .route("/v1/machines/{machine}/jobs", post(queue))
         .route("/v1/machines/{machine}/jobs/{id}", get(job))
+        .route("/v1/machines/{machine}/notifications", get(notifications))
         .route("/v1/machines/{machine}/events", get(events))
         .layer(DefaultBodyLimit::max(8192))
+        .layer(axum::middleware::from_fn_with_state(
+            core.clone(),
+            operator::protect_browser,
+        ))
         .with_state(core.clone());
     let grpc_server = Server::builder()
+        .concurrency_limit_per_connection(16)
         .tls_config(ServerTlsConfig::new().identity(identity))?
         .add_service(
             agent_gateway_server::AgentGatewayServer::new(core.clone())
@@ -739,11 +989,32 @@ async fn main() -> Result<()> {
     let http_listener = std::net::TcpListener::bind(http)?;
     http_listener.set_nonblocking(true)?;
     let grpc_listener = tokio::net::TcpListener::bind(grpc).await?;
-    tokio::spawn(maintain(core.db, retention_days * 86400));
+    let offline_seconds: i64 = std::env::var("JADRO_OFFLINE_SECONDS")
+        .unwrap_or_else(|_| "360".into())
+        .parse()?;
+    ensure!(
+        (15..=86400).contains(&offline_seconds),
+        "invalid offline timeout"
+    );
+    tokio::spawn(watch_connections(core.clone(), offline_seconds));
+    tokio::spawn(maintain(
+        core.db,
+        retention_days * 86400,
+        audit_days * 86400,
+    ));
     tracing::info!(%http,%grpc,"core listening");
+    use tokio_stream::StreamExt;
+    let limits = connection::Limits::new();
+    let incoming =
+        tokio_stream::wrappers::TcpListenerStream::new(grpc_listener).filter_map(move |stream| {
+            match stream {
+                Ok(stream) => limits.admit(stream).ok().map(Ok),
+                Err(error) => Some(Err(error)),
+            }
+        });
     tokio::select! {
-        result = axum_server::from_tcp_rustls(http_listener,tls)?.serve(router.into_make_service()) => result?,
-        result = grpc_server.serve_with_incoming(tonic::transport::server::TcpIncoming::from(grpc_listener)) => result?,
+        result = axum_server::from_tcp_rustls(http_listener,tls)?.map(|acceptor| acceptor.acceptor(connection::Limits::new())).serve(router.into_make_service()) => result?,
+        result = grpc_server.serve_with_incoming(incoming) => result?,
         result = tokio::signal::ctrl_c() => result?,
     }
     Ok(())

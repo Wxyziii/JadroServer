@@ -30,6 +30,9 @@ message Report {
   uint64 memory_used_bytes = 2;
   repeated Disk disks = 3;
   repeated Interface interfaces = 4;
+  HardwareReport hardware = 5;
+  repeated UnitStatus units = 7;
+  repeated SmartDisk smart_disks = 8;
 }
 message Assignment {
   string job_id = 1;
@@ -43,3 +46,40 @@ message Completion {
   bool success = 4;
 }
 message Acknowledgement {}
+
+message Temperature {
+  string label = 1;
+  int32 milli_celsius = 2;
+}
+message Gpu {
+  string card = 1;
+  string vendor = 2;
+  string device = 3;
+  optional uint32 utilization_percent = 4;
+  repeated Temperature temperatures = 5;
+}
+message DiskIo {
+  string name = 1;
+  uint64 read_bytes = 2;
+  uint64 written_bytes = 3;
+  uint64 busy_millis = 4;
+}
+message HardwareReport {
+  repeated Gpu gpus = 1;
+  repeated Temperature cpu_temperatures = 2;
+  repeated DiskIo disk_io = 3;
+}
+
+message UnitStatus {
+  string name = 1;
+  string active_state = 2;
+}
+
+message SmartDisk {
+  string label = 1;
+  bool passed = 2;
+  uint64 observed_at = 3;
+  optional int32 temperature_celsius = 4;
+  optional uint64 power_on_hours = 5;
+  optional uint64 media_errors = 6;
+}

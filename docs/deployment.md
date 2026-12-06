@@ -13,3 +13,11 @@ Use a fresh Noble staging host. Install ca-certificates, curl, openssl, sqlite3 
 Back up the database, stage the new release and stop both services. Atomically replace the /opt/jadro/current symlink, start Core and verify readiness, then start Agent. Roll back with the previous link and restore the verified pre-upgrade database if schema compatibility changed. Move the stopped DB, WAL and SHM aside together before restoring.
 
 Disable and stop Core, Agent and the backup timer for uninstall. Wait for any running backup, remove the service files, then reload systemd. Retain the database, credentials and backup repository under the operator's retention policy.
+
+Use `deploy/activate.sh RELEASE_ID HTTPS_READINESS_URL CA_FILE` for a stopped-service release switch and readiness check after taking a verified backup. The script leaves both services stopped when Core readiness fails. Restore the compatible database before switching back if the newer release applied migrations.
+
+Configure JADRO_BROWSER_ORIGIN only when hosting the browser client on that HTTPS origin. JADRO_AUDIT_RETENTION_DAYS defaults to 180. JADRO_OFFLINE_SECONDS defaults to 360 and should exceed the longest Agent polling interval plus expected network delay. Configure a new Agent credential atomically on disk and restart the Agent after rotation.
+
+Set JADRO_MONITORED_UNITS to a comma-separated list of up to 16 Linux systemd service names for failure notifications. The Agent reads these states with systemctl show.
+
+Optional SMART monitoring runs as a separate local collector. Install smartmontools and put a JSON object of friendly labels to stable /dev/disk/by-id paths in root-owned /etc/jadro/smart-devices.json. Give it mode 0600. Start jadro-smart.service and inspect its root-controlled snapshot before enabling jadro-smart.timer. The collector only reads health and attributes and skips unsupported or standby devices. Agent reads the filtered snapshot without access to raw disks. [smartctl reference](https://manpages.ubuntu.com/manpages/noble/man8/smartctl.8.html)

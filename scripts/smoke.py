@@ -1,6 +1,6 @@
 """Run both real binaries with a temporary SQLite database and local TLS."""
-import contextlib
 import base64
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -36,14 +36,17 @@ def wait(check, timeout=30):
     raise AssertionError(f"timed out waiting for {check.__name__}: {last_error}")
 
 
-def connect_events(stack, port, path, token, tls):
+def connect_events(stack, port, path, token, tls, cookie=None):
     raw = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=10))
     sock = stack.enter_context(tls.wrap_socket(raw, server_hostname="localhost"))
     key = base64.b64encode(secrets.token_bytes(16)).decode()
+    auth = f"Authorization: Bearer {token}" if cookie is None else (
+        f"Cookie: {cookie}\r\nOrigin: https://localhost:{port}"
+    )
     sock.sendall((
         f"GET {path}/events HTTP/1.1\r\nHost: localhost:{port}\r\n"
         "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
-        f"Sec-WebSocket-Key: {key}\r\nAuthorization: Bearer {token}\r\n\r\n"
+        f"Sec-WebSocket-Key: {key}\r\n{auth}\r\n\r\n"
     ).encode())
     incoming = stack.enter_context(sock.makefile("rb"))
     assert incoming.readline().startswith(b"HTTP/1.1 101 ")
@@ -69,8 +72,14 @@ def stop(process):
         process.wait(timeout=10)
 
 
-def smoke(directory, binaries, stack):
-    http, grpc = local_port(), local_port()
+def start(stack, binaries, name, env, log=None):
+    suffix = ".exe" if os.name == "nt" else ""
+    process = subprocess.Popen([str(binaries / (name + suffix))], env=env, stdout=log, stderr=log)
+    stack.callback(stop, process)
+    return process
+
+
+def make_tls(directory):
     cert, key = directory / "test.pem", directory / "test.key"
     openssl = os.environ.get("JADRO_TEST_OPENSSL", "openssl")
     ca = directory / "ca.pem"
@@ -88,6 +97,12 @@ def smoke(directory, binaries, stack):
     ]
     for command in commands:
         subprocess.run([openssl, *command], check=True, capture_output=True)
+    return cert, key, ca
+
+
+def smoke(directory, binaries, stack):
+    http, grpc = local_port(), local_port()
+    cert, key, ca = make_tls(directory)
     admin = secrets.token_hex(32)
     (directory / "admin").write_text(admin)
     (directory / "agent").write_text(secrets.token_hex(32))
@@ -99,12 +114,13 @@ def smoke(directory, binaries, stack):
         "JADRO_GRPC_BIND": f"127.0.0.1:{grpc}", "JADRO_GRPC_URL": f"https://localhost:{grpc}",
         "JADRO_TLS_CA": str(ca), "JADRO_AGENT_TOKEN_FILE": str(directory / "agent"),
         "JADRO_ENROLL_TOKEN_FILE": str(directory / "enrollment"),
+        "JADRO_BROWSER_ORIGIN": f"https://localhost:{http}",
         "RUST_LOG": "info", "JADRO_MACHINE_NAME": "smoke-agent", "JADRO_SAMPLE_SECONDS": "5",
     }
     tls = ssl.create_default_context(cafile=str(ca))
 
-    def request(path, token=None, body=None, method=None, status=200):
-        headers = {"Content-Type": "application/json"}
+    def request(path, token=None, body=None, method=None, status=200, extra=None, with_headers=False):
+        headers = {"Content-Type": "application/json"} | (extra or {})
         if token:
             headers["Authorization"] = "Bearer " + token
         data = json.dumps(body).encode() if body is not None else None
@@ -116,14 +132,12 @@ def smoke(directory, binaries, stack):
         with result:
             assert result.status == status, (path, result.status, status, result.read())
             payload = result.read()
-            return json.loads(payload) if payload else None
+            data = json.loads(payload) if payload else None
+            return (data, result.headers) if with_headers else data
 
     def launch(name):
         log = stack.enter_context((directory / (name + ".log")).open("ab"))
-        suffix = ".exe" if os.name == "nt" else ""
-        process = subprocess.Popen([str(binaries / (name + suffix))], env=env, stdout=log, stderr=log)
-        stack.callback(stop, process)
-        return process
+        return start(stack, binaries, name, env, log)
 
     core = launch("jadro-core")
     wait(lambda: request("/readyz"))
@@ -144,11 +158,40 @@ def smoke(directory, binaries, stack):
     request("/v1/grants/" + monitor["grant_id"], admin, method="DELETE", status=204)
     request(path + "/telemetry", monitor["token"], status=403)
 
+    password = secrets.token_urlsafe(24)
+    member = request("/v1/operators", admin, {"username": "smoke-member", "password": password, "role": "member"}, status=201)
+    credentials = {"username": member["username"], "password": password}
+    request("/v1/session", body=credentials | {"password": secrets.token_urlsafe(24)}, status=401)
+    native = request("/v1/session", body=credentials)["token"]
+    assert request("/v1/machines", native)["items"] == []
+    scope = f"/v1/operators/{member['id']}/machines/{machine['id']}"
+    request(scope, admin, {"capability": "monitor"}, method="PUT", status=204)
+    assert request("/v1/machines", native)["items"][0]["id"] == machine["id"]
+    assert request(path + "/telemetry", native)["items"]
+    request(path + "/jobs", native, {"action": "system-summary"}, status=403)
+    request("/v1/session", body=credentials | {"browser": True}, status=403)
+    origin = f"https://localhost:{http}"
+    signed_in, headers = request("/v1/session", body=credentials | {"browser": True},
+                                 extra={"Origin": origin}, with_headers=True)
+    assert "token" not in signed_in
+    cookie = headers["Set-Cookie"].split(";")[0]
+    assert all(flag in headers["Set-Cookie"] for flag in ("__Host-", "Secure", "HttpOnly", "SameSite=Strict"))
+    request(path + "/telemetry", extra={"Cookie": cookie})
+    request("/v1/session", extra={"Cookie": cookie, "Origin": "https://other.example"}, method="DELETE", status=403)
+
     stop(agent)
+    browser_events = connect_events(stack, http, path, None, tls, cookie=cookie)
     incoming = connect_events(stack, http, path, operator["token"], tls)
     queued = request(path + "/jobs", operator["token"], {"action": "system-summary"}, status=202)
     event = read_event(incoming)
     assert event == {"type": "job.updated", "machine_id": machine["id"], "data": queued}
+    assert read_event(browser_events) == event
+    request("/v1/session", extra={"Cookie": cookie, "Origin": origin}, method="DELETE", status=204)
+    request(path + "/telemetry", extra={"Cookie": cookie}, status=403)
+    request(scope, admin, method="DELETE", status=204)
+    request(path + "/telemetry", native, status=403)
+    request(f"/v1/operators/{member['id']}", admin, method="DELETE", status=204)
+    request("/v1/session", body=credentials, status=401)
     job_path = path + "/jobs/" + queued["id"]
     stop(core)
     core = launch("jadro-core")
@@ -167,7 +210,25 @@ def smoke(directory, binaries, stack):
     with contextlib.closing(sqlite3.connect(database)) as db:
         assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
         assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-    print("TLS, enrollment, telemetry, authorization, revocation, restart persistence, execution, audit and SQLite passed")
+    request(path + "/credential", admin, method="DELETE", status=204)
+    wait(lambda: agent.poll() is not None)
+    rotation = request(path + "/credential", admin, {}, method="POST")
+    (directory / "agent").write_text(rotation["token"])
+    latest = request(path + "/telemetry", admin)["next_after"]
+    agent = launch("jadro-agent")
+    wait(lambda: request(path + f"/telemetry?after={latest}", admin)["items"])
+    with contextlib.closing(sqlite3.connect(database)) as db:
+        db.execute("UPDATE machines SET last_seen=unixepoch()-720 WHERE id=?", (machine["id"],))
+        db.commit()
+    stop(agent)
+    def offline():
+        records = request(path + "/notifications", admin)["items"]
+        return any(record["kind"] == "machine.offline" for record in records)
+
+    wait(offline)
+    agent = launch("jadro-agent")
+    wait(lambda: any(record["kind"] == "machine.online" for record in request(path + "/notifications", admin)["items"]))
+    print("Enrollment, bearer and browser sessions, WebSocket delivery, scoped jobs, restart persistence, credential rotation, connectivity notifications and SQLite passed")
     if os.name == "nt":
         ids = f"@({core.pid},{agent.pid})"
         sample = f"Get-Process -Id {ids}"

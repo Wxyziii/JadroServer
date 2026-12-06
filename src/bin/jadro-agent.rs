@@ -1,3 +1,12 @@
+#[path = "../smart.rs"]
+mod smart;
+
+#[path = "../service_monitor.rs"]
+mod service_monitor;
+
+#[path = "../hardware.rs"]
+mod hardware;
+
 use anyhow::{Result, ensure};
 use jadro_server::{digest, secret_file, setting, wire::*};
 use std::time::Duration;
@@ -55,6 +64,7 @@ async fn main() -> Result<()> {
         .tls_config(ClientTlsConfig::new().ca_certificate(Certificate::from_pem(ca)))?;
     let mut client = agent_gateway_client::AgentGatewayClient::new(endpoint.connect_lazy());
     let credential = secret_file("JADRO_AGENT_TOKEN_FILE")?;
+    let units = service_monitor::configure()?;
     let name = setting("JADRO_MACHINE_NAME")?;
     let seconds: u64 = std::env::var("JADRO_SAMPLE_SECONDS")
         .unwrap_or_else(|_| "10".into())
@@ -105,6 +115,9 @@ async fn main() -> Result<()> {
         disks.refresh(true);
         networks.refresh(true);
         let report = Report {
+            hardware: Some(hardware::report()),
+            units: service_monitor::sample(&units).await,
+            smart_disks: smart::sample(),
             cpu_percent: f64::from(system.global_cpu_usage()),
             memory_used_bytes: system.used_memory(),
             disks: disks
