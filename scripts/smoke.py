@@ -120,7 +120,7 @@ def smoke(directory, binaries, stack):
     docker_image = os.environ.get("JADRO_TEST_DOCKER_IMAGE")
     if docker_image:
         templates = directory / "docker-templates.json"
-        templates.write_text(json.dumps({"test-pause": {"image": docker_image, "memory_mb": 64, "milli_cpus": 200}}))
+        templates.write_text(json.dumps({"test-pause": {"image": docker_image, "memory_mb": 64, "milli_cpus": 200, "persistent_data": True}}))
         env["JADRO_DOCKER_TEMPLATES"] = str(templates)
     tls = ssl.create_default_context(cafile=str(ca))
 
@@ -262,6 +262,10 @@ def smoke(directory, binaries, stack):
         docker_job("stop")
         assert not json.loads(docker_job("inspect"))["Running"]
         docker_job("remove")
+        host = "unix://" + os.environ["JADRO_DOCKER_SOCKET"]
+        volume = subprocess.check_output(["/usr/bin/docker", "--host", host, "volume", "inspect",
+                                          "jadro-test-pause-data"])
+        assert json.loads(volume)[0]["Labels"]["org.jadro.template"] == "test-pause"
         print("Rootless Docker create, start, inspect, stats, logs, restart, stop and remove passed")
     print("Enrollment, bearer and browser sessions, WebSocket delivery, scoped jobs, restart persistence, credential rotation, connectivity notifications and SQLite passed")
     if os.name == "nt":

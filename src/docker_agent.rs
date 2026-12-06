@@ -19,6 +19,8 @@ struct Template {
     milli_cpus: u64,
     #[serde(default)]
     restart_unless_stopped: bool,
+    #[serde(default)]
+    persistent_data: bool,
 }
 
 pub struct Docker {
@@ -162,42 +164,47 @@ impl Docker {
             } else {
                 "no"
             };
-            return self
-                .command(
-                    &[
-                        "container",
-                        "create",
-                        "--pull=never",
-                        "--name",
-                        &name,
-                        "--label",
-                        &label,
-                        "--label",
-                        &fingerprint_label,
-                        "--network=none",
-                        "--cap-drop=ALL",
-                        "--security-opt=no-new-privileges",
-                        "--memory",
-                        &memory,
-                        "--memory-swap",
-                        &memory,
-                        "--cpus",
-                        &cpus,
-                        "--pids-limit=128",
-                        "--read-only",
-                        "--tmpfs=/tmp:rw,noexec,nosuid,size=32m",
-                        "--user=65532:65532",
-                        "--log-driver=json-file",
-                        "--log-opt=max-size=2m",
-                        "--log-opt=max-file=2",
-                        "--restart",
-                        restart,
-                        "--",
-                        &template.image,
-                    ],
-                    Duration::from_secs(15),
-                )
-                .await;
+            let mut create = vec![
+                "container",
+                "create",
+                "--pull=never",
+                "--name",
+                &name,
+                "--label",
+                &label,
+                "--label",
+                &fingerprint_label,
+                "--network=none",
+                "--cap-drop=ALL",
+                "--security-opt=no-new-privileges",
+                "--memory",
+                &memory,
+                "--memory-swap",
+                &memory,
+                "--cpus",
+                &cpus,
+                "--pids-limit=128",
+                "--read-only",
+                "--tmpfs=/tmp:rw,noexec,nosuid,size=32m",
+                "--user=65532:65532",
+                "--log-driver=json-file",
+                "--log-opt=max-size=2m",
+                "--log-opt=max-file=2",
+                "--restart",
+                restart,
+            ];
+            let mount = if template.persistent_data {
+                let volume = format!("{name}-data");
+                self.ensure_volume(&volume, template_id).await?;
+                Some(format!("type=volume,src={volume},dst=/data"))
+            } else {
+                None
+            };
+            if let Some(mount) = &mount {
+                create.extend(["--mount", mount]);
+            }
+            create.extend(["--", &template.image]);
+            return self.command(&create, Duration::from_secs(15)).await;
         }
         if id.is_none() && matches!(operation, Operation::Remove | Operation::Stop) {
             return Ok("Container already absent".into());
@@ -221,6 +228,33 @@ impl Docker {
             ],
         };
         self.command(arguments, Duration::from_secs(18)).await
+    }
+
+    async fn ensure_volume(&self, volume: &str, template: &str) -> Result<()> {
+        let label = format!("org.jadro.template={template}");
+        self.command(
+            &[
+                "volume", "create", "--driver", "local", "--label", &label, volume,
+            ],
+            Duration::from_secs(5),
+        )
+        .await?;
+        let metadata = self.command(&["volume","inspect","--format",
+            "{{json .Driver}} {{json .Options}} {{json (index .Labels \"org.jadro.template\")}}",volume],
+            Duration::from_secs(5)).await?;
+        let mut values =
+            serde_json::Deserializer::from_str(&metadata).into_iter::<serde_json::Value>();
+        let driver = values.next().transpose()?;
+        let options = values.next().transpose()?;
+        let owner = values.next().transpose()?;
+        ensure!(
+            driver.as_ref().and_then(serde_json::Value::as_str) == Some("local")
+                && options.is_some_and(|options| options.is_null()
+                    || options.as_object().is_some_and(|map| map.is_empty()))
+                && owner.as_ref().and_then(serde_json::Value::as_str) == Some(template),
+            "the named volume is not managed by this template"
+        );
+        Ok(())
     }
 
     async fn command(&self, arguments: &[&str], max_duration: Duration) -> Result<String> {

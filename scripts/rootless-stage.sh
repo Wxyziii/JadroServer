@@ -22,19 +22,27 @@ account=jadro-docker-ci
 sudo useradd --create-home --shell /bin/bash "$account"
 uid=$(id -u "$account")
 runtime=/run/user/$uid
+account_home=$(getent passwd "$account" | cut -d: -f6)
 delegate="/etc/systemd/system/user@$uid.service.d"
 sudo install -d "$delegate"
 printf '[Service]\nDelegate=cpu cpuset io memory pids\n' | sudo tee "$delegate/jadro.conf" >/dev/null
 sudo systemctl daemon-reload
 sudo loginctl enable-linger "$account"
 sudo systemctl start "user@$uid.service"
-rootless=(sudo -u "$account" -H env "XDG_RUNTIME_DIR=$runtime" "DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus")
+rootless=(sudo -u "$account" -H env -i
+    "HOME=$account_home" "USER=$account" "LOGNAME=$account"
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    "XDG_CONFIG_HOME=$account_home/.config" "XDG_DATA_HOME=$account_home/.local/share"
+    "XDG_RUNTIME_DIR=$runtime" "DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus")
 cleanup() {
     "${rootless[@]}" systemctl --user stop docker.service || true
     sudo loginctl disable-linger "$account" || true
 }
 trap cleanup EXIT
-"${rootless[@]}" /usr/bin/dockerd-rootless-setuptool.sh install --force
+(
+    cd "$account_home"
+    "${rootless[@]}" /usr/bin/dockerd-rootless-setuptool.sh install --force
+)
 socket="$runtime/docker.sock"
 docker=( "${rootless[@]}" /usr/bin/docker --host "unix://$socket" )
 for attempt in {1..15}; do
@@ -44,5 +52,9 @@ done
 "${docker[@]}" info --format '{{json .SecurityOptions}}'
 "${docker[@]}" pull registry.k8s.io/pause:3.10
 image=$("${docker[@]}" image inspect --format '{{index .RepoDigests 0}}' registry.k8s.io/pause:3.10)
-sudo env "JADRO_DOCKER_SOCKET=$socket" "JADRO_TEST_DOCKER_IMAGE=$image" \
-    python3 scripts/smoke.py "$(pwd)/target/release"
+test_dir="$account_home/jadro-ci"
+sudo install -d -m 0700 -o "$account" -g "$account" "$test_dir"
+sudo install -m 0755 target/release/jadro-core target/release/jadro-agent "$test_dir/"
+sudo install -m 0644 scripts/smoke.py "$test_dir/"
+"${rootless[@]}" "JADRO_DOCKER_SOCKET=$socket" "JADRO_TEST_DOCKER_IMAGE=$image" \
+    python3 "$test_dir/smoke.py" "$test_dir"
