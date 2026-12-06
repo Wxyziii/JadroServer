@@ -45,6 +45,8 @@ printf 'header = "Authorization: Bearer %s"\n' "$(cat /etc/jadro/core/admin-toke
 machine=$(curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/machines" |
     python3 -c 'import json,sys; items=json.load(sys.stdin)["items"]; assert len(items)==1; print(items[0]["id"])')
 test -n "$machine"
+curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/machines/$machine/telemetry?limit=1" |
+    python3 -c 'import json,sys; x=json.load(sys.stdin)["items"][0]["sample"]; m=x["hardware"]["memory"]; assert m["total_bytes"]>=x["memory_used_bytes"] and m["swap"]["total_bytes"]>=m["swap"]["used_bytes"]'
 test ! -e /etc/jadro/agent/enroll-token
 
 for attempt in {1..15}; do

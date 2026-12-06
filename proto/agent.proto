@@ -70,6 +70,17 @@ message HardwareReport {
   repeated Gpu gpus = 1;
   repeated Temperature cpu_temperatures = 2;
   repeated DiskIo disk_io = 3;
+  MemoryMetrics memory = 4;
+}
+
+message MemoryMetrics {
+  uint64 total_bytes = 1;
+  SwapMetrics swap = 2;
+}
+
+message SwapMetrics {
+  uint64 total_bytes = 1;
+  uint64 used_bytes = 2;
 }
 
 message UnitStatus {

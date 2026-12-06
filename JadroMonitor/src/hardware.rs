@@ -9,6 +9,7 @@ pub fn report() -> HardwareReport {
         gpus: gpus(Path::new("/sys/class/drm")),
         cpu_temperatures: cpu_temperatures(Path::new("/sys/class/hwmon")),
         disk_io: disk_io(Path::new("/proc/diskstats")),
+        memory: None,
     }
 }
 

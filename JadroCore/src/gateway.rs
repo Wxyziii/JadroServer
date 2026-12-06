@@ -146,6 +146,21 @@ impl agent_gateway_server::AgentGateway for Core {
         {
             return Err(Status::invalid_argument("invalid systemd service status"));
         }
+        if report
+            .hardware
+            .as_ref()
+            .and_then(|hardware| hardware.memory.as_ref())
+            .is_some_and(|memory| {
+                memory.total_bytes == 0
+                    || report.memory_used_bytes > memory.total_bytes
+                    || memory
+                        .swap
+                        .as_ref()
+                        .is_some_and(|swap| swap.used_bytes > swap.total_bytes)
+            })
+        {
+            return Err(Status::invalid_argument("invalid memory metrics"));
+        }
         let hardware = report.hardware.map(|hardware| json!({
             "gpus": hardware.gpus.iter().map(|gpu| json!({
                 "card": gpu.card, "vendor": gpu.vendor, "device": gpu.device,
@@ -153,6 +168,12 @@ impl agent_gateway_server::AgentGateway for Core {
                 "temperatures": temperature_payload(&gpu.temperatures)
             })).collect::<Vec<_>>(),
             "cpu_temperatures": temperature_payload(&hardware.cpu_temperatures),
+            "memory": hardware.memory.as_ref().map(|memory| json!({
+                "total_bytes": memory.total_bytes,
+                "swap": memory.swap.as_ref().map(|swap| json!({
+                    "total_bytes": swap.total_bytes, "used_bytes": swap.used_bytes,
+                }))
+            })),
             "disk_io": hardware.disk_io.iter().map(|disk| json!({
                 "name": disk.name, "read_bytes": disk.read_bytes, "written_bytes": disk.written_bytes,
                 "busy_millis": disk.busy_millis

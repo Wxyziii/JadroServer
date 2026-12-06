@@ -60,8 +60,18 @@ impl Sampler {
         self.disks.refresh(true);
         self.networks.refresh(true);
 
+        let mut hardware = hardware::report();
+        let total_bytes = self.system.total_memory();
+        hardware.memory = (total_bytes > 0).then_some(jadro_protocol::wire::MemoryMetrics {
+            total_bytes,
+            swap: cfg!(target_os = "linux").then_some(jadro_protocol::wire::SwapMetrics {
+                total_bytes: self.system.total_swap(),
+                used_bytes: self.system.used_swap(),
+            }),
+        });
+
         Report {
-            hardware: Some(hardware::report()),
+            hardware: Some(hardware),
             docker_templates: Vec::new(),
             units: service_monitor::sample(&self.units).await,
             smart_disks: smart::sample(),
