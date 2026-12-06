@@ -1792,6 +1792,78 @@
             }
           }
         }
+      },
+      "get": {
+        "summary": "List staged uploads in the operator’s selected volume",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DriveVolume"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Resumable uploads, newest activity first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "path",
+                          "size",
+                          "offset",
+                          "updated_at"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "path": {
+                            "type": "string"
+                          },
+                          "size": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "offset": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "updated_at": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "minimum": 0,
+                            "description": "Last update in Unix seconds"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Operator session required"
+          },
+          "403": {
+            "description": "Operator access denied"
+          },
+          "503": {
+            "description": "Storage unavailable"
+          }
+        }
       }
     },
     "/v1/drive/uploads/{id}": {

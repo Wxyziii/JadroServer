@@ -289,5 +289,16 @@
         }
       ]
     }
+  },
+  "drive_staged_uploads": {
+    "items": [
+      {
+        "id": "00000000-0000-4000-8000-000000000024",
+        "path": "docs/report.txt",
+        "size": 12,
+        "offset": 4,
+        "updated_at": 1796515180
+      }
+    ]
   }
 }

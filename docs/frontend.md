@@ -50,3 +50,5 @@ On Linux, POST /v1/drive/transfer-jobs accepts kind=directory for recursive copi
 Telemetry, notifications and audit history accept inclusive since and until filters in Unix seconds. The default asc mode keeps after and next_after. To read newest first by record ID, request order=desc and use next_before as the exclusive before cursor on the next request. Keep the same time filters while paging.
 
 New Agents provide sampled_at in Unix seconds from the Agent clock, uptime_seconds, and up to 256 logical CPU readings in cpu_cores. frequency_mhz is null where the platform does not report a value. Older samples may omit these fields. An empty CPU array or null uptime indicates missing measurement on that sample. In telemetry.sample WebSocket messages, data.recorded_at is the server timestamp of the same stored sample. Use it to match the REST record even when clocks differ.
+
+GET /v1/drive/uploads discovers resumable uploads for the selected volume and operator, ordered by newest activity. It includes the destination path, declared size, current offset, and last update in Unix seconds. Use the existing upload status and cancellation routes with the returned ID.
