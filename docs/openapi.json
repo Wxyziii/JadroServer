@@ -2426,6 +2426,242 @@
         }
       }
     },
+    "/v1/drive/copy-jobs": {
+      "post": {
+        "summary": "Queue a durable regular-file copy",
+        "responses": {
+          "202": {
+            "description": "Operator-scoped job data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveCopyJob"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Operator authentication required"
+          },
+          "403": {
+            "description": "Active operator session required"
+          },
+          "404": {
+            "description": "Unknown, inaccessible or unavailable job or volume"
+          },
+          "503": {
+            "description": "Job database unavailable"
+          },
+          "400": {
+            "description": "Invalid path or identical source and destination"
+          },
+          "429": {
+            "description": "Copy queue is full"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "source",
+                  "destination"
+                ],
+                "properties": {
+                  "source": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "volume",
+                      "path"
+                    ],
+                    "properties": {
+                      "volume": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 48
+                      },
+                      "path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      }
+                    }
+                  },
+                  "destination": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "volume",
+                      "path"
+                    ],
+                    "properties": {
+                      "volume": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 48
+                      },
+                      "path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "List the 50 most recent copies for this operator",
+        "responses": {
+          "200": {
+            "description": "Operator-scoped job data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "maxItems": 50,
+                  "items": {
+                    "$ref": "#/components/schemas/DriveCopyJob"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Operator authentication required"
+          },
+          "403": {
+            "description": "Active operator session required"
+          },
+          "404": {
+            "description": "Unknown, inaccessible or unavailable job or volume"
+          },
+          "503": {
+            "description": "Job database unavailable"
+          }
+        }
+      }
+    },
+    "/v1/drive/copy-jobs/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read a copy job",
+        "responses": {
+          "200": {
+            "description": "Operator-scoped job data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveCopyJob"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Operator authentication required"
+          },
+          "403": {
+            "description": "Active operator session required"
+          },
+          "404": {
+            "description": "Unknown, inaccessible or unavailable job or volume"
+          },
+          "503": {
+            "description": "Job database unavailable"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Request cancellation before publication",
+        "responses": {
+          "200": {
+            "description": "Operator-scoped job data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveCopyJob"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Operator authentication required"
+          },
+          "403": {
+            "description": "Active operator session required"
+          },
+          "404": {
+            "description": "Unknown, inaccessible or unavailable job or volume"
+          },
+          "503": {
+            "description": "Job database unavailable"
+          },
+          "409": {
+            "description": "Publication started or the job already completed"
+          }
+        }
+      }
+    },
+    "/v1/drive/copy-jobs/{id}/retry": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Requeue a failed copy that did not enter publication",
+        "responses": {
+          "202": {
+            "description": "Operator-scoped job data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveCopyJob"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Operator authentication required"
+          },
+          "403": {
+            "description": "Active operator session required"
+          },
+          "404": {
+            "description": "Unknown, inaccessible or unavailable job or volume"
+          },
+          "503": {
+            "description": "Job database unavailable"
+          },
+          "409": {
+            "description": "Job cannot be retried or the queue is full"
+          }
+        }
+      }
+    },
     "/v1/backups/destination": {
       "get": {
         "summary": "Check the current configured backup filesystem",
@@ -3947,6 +4183,96 @@
                 }
               }
             }
+          }
+        }
+      },
+      "DriveCopyJob": {
+        "type": "object",
+        "required": [
+          "id",
+          "source_volume",
+          "source_path",
+          "destination_volume",
+          "destination_path",
+          "state",
+          "bytes_copied",
+          "total_bytes",
+          "bytes_per_second",
+          "sha256",
+          "error_status",
+          "cancel_requested",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "source_volume": {
+            "type": "string"
+          },
+          "source_path": {
+            "type": "string"
+          },
+          "destination_volume": {
+            "type": "string"
+          },
+          "destination_path": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "running",
+              "publishing",
+              "succeeded",
+              "failed",
+              "cancelled",
+              "interrupted"
+            ]
+          },
+          "bytes_copied": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "bytes_per_second": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "cancel_requested": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "updated_at": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       }
