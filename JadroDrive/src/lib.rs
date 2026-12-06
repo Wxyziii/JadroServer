@@ -114,5 +114,6 @@ where
             "/v1/drive/trash/{id}/restore",
             post(operations::restore::<A>),
         )
+        .route("/v1/drive/trash/purge", post(operations::purge::<A>))
         .with_state(DriveState { drive, auth })
 }

@@ -337,6 +337,22 @@ moved_tree = wait_copy(request("/v1/drive/transfer-jobs", move_tree_spec, status
 assert moved_tree["sha256"] == copy_tree["sha256"] and not tree.exists()
 request("/v1/drive/trash/" + moved_tree["source_recycle_id"] + "/restore", {}, status=204)
 assert (tree / "nested/payload").read_bytes() == payload
+
+request("/v1/drive/directories", {"path": "purge-fixture"}, status=201)
+purge_path = source_file.parent / "purge-fixture" / "data"
+purge_path.write_bytes(payload)
+os.chown(purge_path, owner.pw_uid, owner.pw_gid)
+discarded = request("/v1/drive/trash", {"path": "purge-fixture"}, status=201)
+discarded_id = discarded["id"]
+details = next(item for item in request("/v1/drive/trash")["items"] if item["id"] == discarded_id)
+assert details["size_bytes"] == len(payload) and details["deleted_at"] > 0
+request("/v1/drive/trash/purge", {"ids": [discarded_id], "confirm": False}, status=400)
+wrong_volume = request("/v1/drive/trash/purge", {"ids": [discarded_id], "confirm": True}, volume="test-secondary")
+assert wrong_volume["items"] == [{"id": discarded_id, "status": 404}]
+purged = request("/v1/drive/trash/purge", {"ids": [discarded_id], "confirm": True})
+assert purged["items"] == [{"id": discarded_id, "status": 204}]
+request("/v1/drive/trash/" + discarded_id + "/restore", {}, status=404)
+assert all(item["id"] != discarded_id for item in request("/v1/drive/trash")["items"])
 (tree / "alias").symlink_to(tree / "nested/payload")
 bad_tree_spec = tree_spec | {"destination": {"volume": "test-secondary", "path": "tree-rejected"}}
 assert wait_copy(request("/v1/drive/transfer-jobs", bad_tree_spec, status=202), "failed")["error_status"] == 403
