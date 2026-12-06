@@ -19,4 +19,6 @@ WSS /v1/drive/events uses the same authentication and origin rules as machine ev
 
 ## Limits
 
-This experimental branch provides direct file operations. Dedicated privileged integration for Samba shares, Syncthing and optional WebDAV, recursive search, quotas, retention of abandoned uploads and background operation jobs are pending. External writers must have access only to their approved files directory. Drive rejects symlink leaves and symlinked parent directories. Linux also rejects multiply linked files on read. An open file can still change while an authorized external writer edits it. Mount and file-level policy should be validated before enabling shares.
+This experimental branch provides direct file operations. Dedicated privileged integration for Samba shares, Syncthing and optional WebDAV, recursive search, retention of abandoned uploads and background operation jobs are pending. External writers must have access only to their approved files directory. Drive rejects symlink leaves and symlinked parent directories. Linux also rejects multiply linked files on read. An open file can still change while an authorized external writer edits it. Mount and file-level policy should be validated before enabling shares.
+
+Set JADRO_DRIVE_QUOTA_BYTES to override the default 50 GiB logical per-operator ceiling. Upload creation reserves the declared byte count. Copy and upload requests consider files, trash, staged bytes and remaining reservations. This is an application quota. Enforce separate filesystem quotas for external writers.

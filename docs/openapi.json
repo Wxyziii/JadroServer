@@ -2711,12 +2711,22 @@
           "trash_bytes": {
             "type": "integer",
             "format": "int64"
+          },
+          "reserved_upload_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "quota_bytes": {
+            "type": "integer",
+            "format": "int64"
           }
         },
         "required": [
           "files_bytes",
           "uploads_bytes",
-          "trash_bytes"
+          "trash_bytes",
+          "reserved_upload_bytes",
+          "quota_bytes"
         ]
       },
       "DriveEntryPage": {

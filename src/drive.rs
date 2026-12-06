@@ -19,6 +19,7 @@ use std::{
 };
 use tokio_util::io::ReaderStream;
 
+const DEFAULT_QUOTA_BYTES: u64 = 50 * 1024 * 1024 * 1024;
 const CHUNK: usize = 4 * 1024 * 1024;
 const MAX_UPLOAD: u64 = 10 * 1024 * 1024 * 1024;
 const MAX_LIST_ENTRIES: usize = 50_000;
@@ -30,6 +31,7 @@ pub(super) struct Drive {
     writes: Arc<tokio::sync::Semaphore>,
     operations: Arc<tokio::sync::Semaphore>,
     transfers: broadcast::Sender<(String, Value)>,
+    quota: u64,
 }
 
 impl Drive {
@@ -66,6 +68,12 @@ impl Drive {
             }
             _ => anyhow::bail!("configure one Drive root"),
         };
+        let quota = std::env::var("JADRO_DRIVE_QUOTA_BYTES")
+            .ok()
+            .map(|value| value.parse::<u64>())
+            .transpose()?
+            .unwrap_or(DEFAULT_QUOTA_BYTES);
+        ensure!(quota > 0, "Drive quota must be positive");
         let root = Dir::open_ambient_dir(path, ambient_authority())?;
         root.create_dir_all("users")?;
         let users = root.open_dir_nofollow("users")?;
@@ -74,6 +82,7 @@ impl Drive {
             writes: Arc::new(tokio::sync::Semaphore::new(1)),
             operations: Arc::new(tokio::sync::Semaphore::new(8)),
             transfers: broadcast::channel(128).0,
+            quota,
         }))
     }
 
@@ -412,17 +421,66 @@ async fn entries(
 
 async fn usage(State(core): State<Core>, headers: HeaderMap) -> Api<Json<Value>> {
     let (drive, actor) = context(&core, &headers).await?;
+    let quota = drive.quota;
     drive
         .work(actor, false, move |workspace| {
-            let mut remaining = 50_000;
-            let files = tree_bytes(&workspace.files()?, &mut remaining, 0)?;
-            let staged = tree_bytes(&workspace.uploads()?, &mut remaining, 0)?;
-            let trashed = tree_bytes(&workspace.trash()?, &mut remaining, 0)?;
+            let usage = storage_usage(&workspace)?;
             Ok(Json(
-                json!({"files_bytes":files,"uploads_bytes":staged,"trash_bytes":trashed}),
+                json!({"files_bytes":usage.files,"uploads_bytes":usage.staged,
+            "trash_bytes":usage.trash,"reserved_upload_bytes":usage.remaining,"quota_bytes":quota}),
             ))
         })
         .await
+}
+
+struct Usage {
+    files: u64,
+    staged: u64,
+    trash: u64,
+    remaining: u64,
+}
+
+impl Usage {
+    fn total(&self) -> u64 {
+        self.files
+            .saturating_add(self.staged)
+            .saturating_add(self.trash)
+            .saturating_add(self.remaining)
+    }
+}
+
+fn storage_usage(workspace: &Workspace) -> Api<Usage> {
+    let mut budget = MAX_LIST_ENTRIES;
+    let uploads = workspace.uploads()?;
+    let mut remaining = 0_u64;
+    for entry in uploads.entries().map_err(fs_error)? {
+        let entry = entry.map_err(fs_error)?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Some(id) = name.strip_suffix(".json") else {
+            continue;
+        };
+        let declared: Upload = read_json(&uploads, &name)?;
+        let actual = uploads
+            .symlink_metadata(data_name(id))
+            .ok()
+            .map_or(declared.size, |meta| meta.len());
+        remaining = remaining.saturating_add(declared.size.saturating_sub(actual));
+    }
+    Ok(Usage {
+        files: tree_bytes(&workspace.files()?, &mut budget, 0)?,
+        staged: tree_bytes(&uploads, &mut budget, 0)?,
+        trash: tree_bytes(&workspace.trash()?, &mut budget, 0)?,
+        remaining,
+    })
+}
+
+fn ensure_quota(workspace: &Workspace, quota: u64, additional: u64) -> Api<()> {
+    if storage_usage(workspace)?.total().saturating_add(additional) > quota {
+        return Err(ApiError(StatusCode::INSUFFICIENT_STORAGE));
+    }
+    Ok(())
 }
 
 fn tree_bytes(root: &Dir, remaining: &mut usize, depth: u32) -> Api<u64> {
@@ -590,8 +648,10 @@ async fn begin_upload(
     if upload.size > MAX_UPLOAD {
         return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
     }
+    let quota = drive.quota;
     drive
         .work(actor, true, move |workspace| {
+            ensure_quota(&workspace, quota, upload.size)?;
             let uploads = workspace.uploads()?;
             if uploads.entries().map_err(fs_error)?.take(64).count() >= 64 {
                 return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
@@ -763,6 +823,7 @@ async fn copy(
     let (drive, actor) = context(&core, &headers).await?;
     let source = checked_path(&transfer.source, false)?;
     let target = checked_path(&transfer.destination, false)?;
+    let quota = drive.quota;
     drive
         .work(actor, true, move |workspace| {
             let user_files = workspace.files()?;
@@ -770,12 +831,19 @@ async fn copy(
             let uploads = workspace.uploads()?;
             let staging = Uuid::new_v4().to_string();
             let (source_dir, source_name) = parent(&user_files, &source)?;
-            let mut readable = open_file(&source_dir, source_name)?.take(MAX_COPY + 1);
+            let readable = open_file(&source_dir, source_name)?;
+            let size = readable.metadata().map_err(fs_error)?.len();
+            if size > MAX_COPY {
+                return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
+            }
+            ensure_quota(&workspace, quota, size)?;
+            let mut readable = readable.take(size + 1);
+
             let mut file = uploads
                 .open_with(&staging, OpenOptions::new().write(true).create_new(true))
                 .map_err(fs_error)?;
             let result = (|| {
-                if io::copy(&mut readable, &mut file).map_err(fs_error)? > MAX_COPY {
+                if io::copy(&mut readable, &mut file).map_err(fs_error)? > size {
                     return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
                 }
                 file.sync_all().map_err(fs_error)?;

@@ -118,6 +118,7 @@ def smoke(directory, binaries, stack):
         "JADRO_TLS_CA": str(ca), "JADRO_AGENT_TOKEN_FILE": str(directory / "agent"),
         "JADRO_ENROLL_TOKEN_FILE": str(directory / "enrollment"),
         "JADRO_DRIVE_DEV_ROOT": str(drive_root),
+        "JADRO_DRIVE_QUOTA_BYTES": "32768",
         "JADRO_BROWSER_ORIGIN": f"https://localhost:{http}",
         "RUST_LOG": "info", "JADRO_MACHINE_NAME": "smoke-agent", "JADRO_SAMPLE_SECONDS": "5",
     }
@@ -193,6 +194,7 @@ def smoke(directory, binaries, stack):
     request(drive + "/directories", drive_token, {"path": "docs"}, status=201)
     request(drive + "/directories", drive_token, {"path": "../outside"}, status=400)
     transfer_events = connect_events(stack, http, drive, drive_token, tls)
+    request(drive + "/uploads", drive_token, {"path":"oversized.bin","size":32769}, status=507)
     upload = request(drive + "/uploads", drive_token, {"path": "docs/report.txt", "size": 12}, status=201)
     upload_path = drive + "/uploads/" + upload["id"]
     request(upload_path, native, status=404)
