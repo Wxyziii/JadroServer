@@ -38,7 +38,15 @@ impl Root {
         if self.uuid.is_none() {
             root.create_dir_all("users")?;
         }
-        Ok(root.open_dir_nofollow("users")?)
+        let users = root.open_dir_nofollow("users")?;
+        #[cfg(target_os = "linux")]
+        if self.uuid.is_some() {
+            ensure!(
+                rustix::fs::fstat(&root)?.st_dev == rustix::fs::fstat(&users)?.st_dev,
+                "Drive workspace is mounted on the wrong filesystem"
+            );
+        }
+        Ok(users)
     }
 }
 
@@ -55,29 +63,51 @@ fn verify_mount(root: &Dir, path: &std::path::Path, uuid: &str) -> Result<()> {
     struct Mount {
         id: u64,
         uuid: Option<String>,
+        #[serde(rename = "maj:min")]
+        device: String,
         #[serde(rename = "fs-options")]
-        options: String,
+        filesystem_options: String,
+        #[serde(rename = "vfs-options")]
+        mount_options: String,
     }
 
-    let result = Command::new("/usr/bin/findmnt")
-        .args(["--json", "--mountpoint"])
-        .arg(path)
-        .args(["--output", "ID,UUID,FS-OPTIONS"])
-        .output()?;
-    ensure!(result.status.success(), "Drive mount missing");
-    let mounts: Mounts = serde_json::from_slice(&result.stdout)?;
-    let [mount] = mounts.filesystems.as_slice() else {
-        anyhow::bail!("ambiguous Drive mount");
+    let mount_at = |host: bool| -> Result<Mount> {
+        let mut command = Command::new("/usr/bin/findmnt");
+        if host {
+            command.args(["--task", "1"]);
+        }
+        let result = command
+            .args(["--json", "--mountpoint"])
+            .arg(path)
+            .args(["--output", "ID,UUID,MAJ:MIN,FS-OPTIONS,VFS-OPTIONS"])
+            .output()?;
+        ensure!(result.status.success(), "Drive mount missing");
+        let mounts: Mounts = serde_json::from_slice(&result.stdout)?;
+        let [mount]: [Mount; 1] = mounts
+            .filesystems
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("ambiguous Drive mount"))?;
+        Ok(mount)
     };
+
+    // systemd can retain the service's bind mount after the host unmounts the disk.
+    let host = mount_at(true)?;
+    let local = mount_at(false)?;
     let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", root.as_raw_fd()))?;
     let id = info
         .lines()
         .find_map(|line| line.strip_prefix("mnt_id:"))
         .and_then(|value| value.trim().parse().ok());
     ensure!(
-        Some(mount.id) == id
-            && mount.uuid.as_deref() == Some(uuid)
-            && mount.options.split(',').any(|option| option == "rw"),
+        host.uuid.as_deref() == Some(uuid)
+            && host.mount_options.split(',').any(|option| option == "rw")
+            && local.device == host.device
+            && Some(local.id) == id
+            && local.uuid.as_deref() == Some(uuid)
+            && local
+                .filesystem_options
+                .split(',')
+                .any(|option| option == "rw"),
         "Drive mount changed or is read-only"
     );
     Ok(())
