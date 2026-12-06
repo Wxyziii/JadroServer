@@ -5,7 +5,7 @@ if [[ "$EUID" != 0 || $# != 3 ]]; then
     exit 2
 fi
 source /etc/os-release
-[[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]] || exit 2
+[[ "$ID" == ubuntu && ( "$VERSION_ID" == 24.04 || "$VERSION_ID" == 26.04 ) ]] || exit 2
 release=$1
 [[ "$release" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ ]] || exit 2
 [[ "$2" == https://* ]] || exit 2

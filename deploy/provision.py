@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Provision and verify a Jadro Core/Agent pair on an Ubuntu Noble host."""
+"""Provision and verify a Jadro Core/Agent pair on a supported Ubuntu LTS host."""
 import argparse
 import ipaddress
 import json
@@ -158,8 +158,8 @@ def assert_ubuntu():
     operating_system = Path("/etc/os-release").read_text()
     if not re.search(r"^ID=ubuntu$", operating_system, re.M):
         raise RuntimeError("requires Ubuntu")
-    if not re.search(r'^VERSION_ID="?24\.04"?$', operating_system, re.M):
-        raise RuntimeError("requires Ubuntu 24.04 LTS")
+    if not re.search(r'^VERSION_ID="?(?:24|26)\.04"?$', operating_system, re.M):
+        raise RuntimeError("requires Ubuntu 24.04 or 26.04 LTS")
 
 
 def provision(args):
