@@ -25,16 +25,29 @@ def ensure_file(path, expected):
 
 
 def prepare(args):
-    assert_ubuntu()
     if not re.fullmatch(r"/srv/[A-Za-z0-9._/-]+", args.mount):
         raise RuntimeError("invalid mount path")
     if not re.fullmatch(r"[0-9a-fA-F-]+", args.uuid):
         raise RuntimeError("invalid mount UUID")
     mount = Path(args.mount)
     verified_mount(mount, args.uuid)
-    repo = mount / "restic"
+    directory = os.open(mount, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        verified_mount(mount, args.uuid)
+        current, pinned = mount.stat(), os.fstat(directory)
+        if (current.st_dev, current.st_ino) != (pinned.st_dev, pinned.st_ino):
+            raise RuntimeError("backup mount changed during verification")
+        prepare_repository(args, mount, Path(f"/proc/{os.getpid()}/fd/{directory}"))
+    finally:
+        os.close(directory)
+
+
+def prepare_repository(args, mount, handle):
+    repo = handle / "restic"
     if repo.is_symlink() or (repo.exists() and not repo.is_dir()):
         raise RuntimeError("backup repository path is not a regular directory")
+    if repo.exists() and (repo.stat().st_uid != 0 or repo.stat().st_mode & 0o022):
+        raise RuntimeError("Restic repository must be root-owned and protected from writes by other users")
     exists = (repo / "config").is_file()
     if repo.exists() and not exists and any(repo.iterdir()):
         raise RuntimeError("non-empty Restic directory found without a repository config")
@@ -52,7 +65,7 @@ def prepare(args):
         "JADRO_BACKUP_MOUNT": str(mount),
         "JADRO_BACKUP_UUID": args.uuid,
         "JADRO_BACKUP_PATHS": str(INCLUDES),
-        "RESTIC_REPOSITORY": str(repo),
+        "RESTIC_REPOSITORY": str(mount / "restic"),
         "RESTIC_PASSWORD_FILE": str(PASSWORD),
     }
     ensure_file(CONFIG, "".join(f"{key}={value}\n" for key, value in config.items()).encode())
@@ -60,8 +73,7 @@ def prepare(args):
         atomic(INCLUDES, b"/etc/jadro\n")
     if INCLUDES.is_symlink() or not INCLUDES.is_file() or INCLUDES.stat().st_uid != 0 or INCLUDES.stat().st_mode & 0o022:
         raise RuntimeError("backup selection must be a root-owned regular file protected from writes")
-    env = os.environ | config
-    verified_mount(mount, args.uuid)
+    env = os.environ | config | {"RESTIC_REPOSITORY": str(repo)}
     if not exists:
         repo.mkdir(mode=0o700, exist_ok=True)
         run("restic", "init", env=env)
@@ -69,8 +81,7 @@ def prepare(args):
         run("restic", "cat", "config", env=env, stdout=subprocess.DEVNULL)
     if args.verify:
         run("systemctl", "start", "jadro-backup.service")
-        verified_mount(mount, args.uuid)
-        with tempfile.TemporaryDirectory(prefix=".jadro-restore-", dir=mount) as directory:
+        with tempfile.TemporaryDirectory(prefix=".jadro-restore-", dir=handle) as directory:
             target = Path(directory)
             run("restic", "restore", "latest", "--tag", "jadro", "--target", str(target),
                 "--include", "/var/lib/jadro-backup/core.db", "--include", "/etc/jadro/core.env", env=env)
