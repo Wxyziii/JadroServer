@@ -9,7 +9,12 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
-use jadro_server::{bearer, digest, secret_file, setting, token, valid_token, wire::*};
+use jadro_server::{
+    bearer, digest,
+    docker_contract::{Operation, valid_template},
+    secret_file, setting, token, valid_token,
+    wire::*,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{
@@ -45,6 +50,7 @@ struct Event {
 
 type Api<T> = Result<T, ApiError>;
 
+#[derive(Debug)]
 struct ApiError(StatusCode);
 
 impl IntoResponse for ApiError {
@@ -298,6 +304,15 @@ impl agent_gateway_server::AgentGateway for Core {
         {
             return Err(Status::invalid_argument("invalid telemetry"));
         }
+        let mut docker_templates = report.docker_templates;
+        if docker_templates.len() > 32 || docker_templates.iter().any(|name| !valid_template(name))
+        {
+            return Err(Status::invalid_argument("invalid Docker templates"));
+        }
+        docker_templates.sort_unstable();
+        docker_templates.dedup();
+        let template_json = serde_json::to_string(&docker_templates)
+            .map_err(|_| Status::internal("invalid Docker templates"))?;
         let hardware = report.hardware.map(|hardware| json!({
             "gpus": hardware.gpus.iter().map(|gpu| json!({
                 "card": gpu.card, "vendor": gpu.vendor, "device": gpu.device,
@@ -334,6 +349,13 @@ impl agent_gateway_server::AgentGateway for Core {
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(rpc_error)?;
+        sqlx::query("UPDATE machines SET docker_templates=? WHERE id=? AND docker_templates!=?")
+            .bind(&template_json)
+            .bind(&machine)
+            .bind(&template_json)
+            .execute(&mut *tx)
+            .await
+            .map_err(rpc_error)?;
         let mut notifications = Vec::new();
         if offline_at.is_some() {
             sqlx::query("UPDATE machines SET offline_at=NULL WHERE id=?")
@@ -373,7 +395,7 @@ impl agent_gateway_server::AgentGateway for Core {
 
         let expired: Vec<String> = sqlx::query_scalar(
             "UPDATE jobs SET state='failed',output='Agent lease expired',updated_at=unixepoch()
-             WHERE machine_id=? AND state='running' AND lease_until<=unixepoch() AND attempts>=3 RETURNING id"
+             WHERE machine_id=? AND state='running' AND lease_until<=unixepoch() AND (attempts>=3 OR workload_action LIKE 'docker:restart:%') RETURNING id"
         ).bind(&machine).fetch_all(&mut *tx).await.map_err(rpc_error)?;
         for id in &expired {
             audit(&mut tx, &machine, "job.lease_exhausted", id)
@@ -391,11 +413,14 @@ impl agent_gateway_server::AgentGateway for Core {
              attempts=attempts+1,updated_at=unixepoch() WHERE id=(
                 SELECT id FROM jobs WHERE machine_id=? AND
                 (state='queued' OR (state='running' AND lease_until<=unixepoch()))
+                AND (workload_action IS NULL OR EXISTS (
+                    SELECT 1 FROM json_each(?) WHERE workload_template=value
+                ))
                 ORDER BY created_at,id LIMIT 1
              ) AND NOT EXISTS (
                 SELECT 1 FROM jobs WHERE machine_id=? AND state='running' AND lease_until>unixepoch()
-             ) RETURNING id, action"
-        ).bind(&lease).bind(&machine).bind(&machine).fetch_optional(&mut *tx).await.map_err(rpc_error)?;
+             ) RETURNING id, coalesce(workload_action,action)"
+        ).bind(&lease).bind(&machine).bind(&template_json).bind(&machine).fetch_optional(&mut *tx).await.map_err(rpc_error)?;
         if let Some((id, _)) = &job {
             audit(&mut tx, &machine, "job.leased", id)
                 .await
@@ -674,36 +699,115 @@ async fn queue(
     if input.action != "system-summary" {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
+    enqueue(&core, &machine, &actor, None).await
+}
+
+async fn enqueue(
+    core: &Core,
+    machine: &str,
+    actor: &str,
+    workload: Option<(Operation, &str)>,
+) -> Api<(StatusCode, Json<Value>)> {
     let id = Uuid::new_v4().to_string();
     let mut tx = core.db.begin_with("BEGIN IMMEDIATE").await?;
-    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM machines WHERE id=?")
-        .bind(&machine)
+    let templates: String = sqlx::query_scalar("SELECT docker_templates FROM machines WHERE id=?")
+        .bind(machine)
         .fetch_optional(&mut *tx)
-        .await?;
-    if exists.is_none() {
-        return Err(ApiError(StatusCode::NOT_FOUND));
-    }
+        .await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let workload_action = if let Some((operation, template)) = workload {
+        let templates: Vec<String> = serde_json::from_str(&templates)
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+        if !templates.iter().any(|candidate| candidate == template) {
+            return Err(ApiError(StatusCode::NOT_FOUND));
+        }
+        Some(format!("docker:{}:{template}", operation.name()))
+    } else {
+        None
+    };
     let pending: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM jobs WHERE machine_id=? AND state IN ('queued','running')",
     )
-    .bind(&machine)
+    .bind(machine)
     .fetch_one(&mut *tx)
     .await?;
     if pending >= 100 {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
     }
-    sqlx::query("INSERT INTO jobs(id,machine_id,action,state) VALUES(?,?,?,'queued')")
+    sqlx::query("INSERT INTO jobs(id,machine_id,workload_action,workload_template,action,state) VALUES(?,?,?,?,'system-summary','queued')")
         .bind(&id)
-        .bind(&machine)
-        .bind(input.action)
+        .bind(machine)
+        .bind(workload_action.as_deref())
+        .bind(workload.map(|(_,template)|template))
         .execute(&mut *tx)
         .await?;
-    audit(&mut tx, &actor, "job.queued", &id).await?;
+    audit(
+        &mut tx,
+        actor,
+        if workload_action.is_some() {
+            "docker.job_queued"
+        } else {
+            "job.queued"
+        },
+        &id,
+    )
+    .await?;
     tx.commit().await?;
-    core.emit(&machine, "job.updated", json!({"id":id,"state":"queued"}));
+    core.emit(machine, "job.updated", json!({"id":id,"state":"queued"}));
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({"id":id,"state":"queued"})),
+    ))
+}
+
+async fn list_workloads(
+    State(core): State<Core>,
+    Path(machine): Path<String>,
+    headers: HeaderMap,
+) -> Api<Json<Value>> {
+    core.admin(&headers).await?;
+    let templates: String = sqlx::query_scalar("SELECT docker_templates FROM machines WHERE id=?")
+        .bind(&machine)
+        .fetch_optional(&core.db)
+        .await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let templates: Vec<String> = serde_json::from_str(&templates)
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+    Ok(Json(
+        json!({"templates":templates,"operations":Operation::ALL}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkloadInput {
+    operation: Operation,
+}
+
+async fn queue_workload(
+    State(core): State<Core>,
+    Path((machine, template)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<WorkloadInput>,
+) -> Api<(StatusCode, Json<Value>)> {
+    let actor = core.admin(&headers).await?;
+    if !valid_template(&template) {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    enqueue(&core, &machine, &actor, Some((input.operation, &template))).await
+}
+
+async fn workload_job(
+    State(core): State<Core>,
+    Path((machine, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Api<Json<Value>> {
+    core.admin(&headers).await?;
+    let (action,state,attempts,output,updated_at): (String,String,i64,Option<String>,i64) = sqlx::query_as(
+        "SELECT workload_action,state,attempts,output,updated_at FROM jobs WHERE id=? AND machine_id=? AND workload_action IS NOT NULL"
+    ).bind(&id).bind(&machine).fetch_optional(&core.db).await?.ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    Ok(Json(
+        json!({"id":id,"action":action,"state":state,"attempts":attempts,"output":output,"updated_at":updated_at}),
     ))
 }
 
@@ -715,7 +819,7 @@ async fn job(
     core.authorize(&headers, &machine, false).await?;
     let (action, state, attempts, output, updated_at): (String, String, i64, Option<String>, i64) =
         sqlx::query_as(
-            "SELECT action,state,attempts,output,updated_at FROM jobs WHERE id=? AND machine_id=?",
+            "SELECT action,state,attempts,output,updated_at FROM jobs WHERE id=? AND machine_id=? AND workload_action IS NULL",
         )
         .bind(&id)
         .bind(&machine)
@@ -924,6 +1028,15 @@ async fn main() -> Result<()> {
         .route("/v1/machines/{machine}/jobs", post(queue))
         .route("/v1/machines/{machine}/jobs/{id}", get(job))
         .route("/v1/machines/{machine}/notifications", get(notifications))
+        .route("/v1/machines/{machine}/workloads", get(list_workloads))
+        .route(
+            "/v1/machines/{machine}/workloads/{template}/jobs",
+            post(queue_workload),
+        )
+        .route(
+            "/v1/machines/{machine}/workload-jobs/{id}",
+            get(workload_job),
+        )
         .route("/v1/machines/{machine}/events", get(events))
         .layer(DefaultBodyLimit::max(8192))
         .layer(axum::middleware::from_fn_with_state(
@@ -970,4 +1083,90 @@ async fn main() -> Result<()> {
         result = tokio::signal::ctrl_c() => result?,
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_gateway_server::AgentGateway;
+
+    #[tokio::test]
+    async fn workload_round_trip_respects_placement() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&db).await.unwrap();
+        let core = Core {
+            db,
+            admin_hash: digest(&token()),
+            events: broadcast::channel(8).0,
+            login: operator::LoginState::new(None).unwrap(),
+        };
+        let first = token();
+        let second = token();
+        for (id, key) in [("node-a", &first), ("node-b", &second)] {
+            sqlx::query("INSERT INTO machines(id,name,platform,cpu_model,logical_cores,memory_bytes,credential_hash)
+                VALUES(?,?, 'test','test',1,512,?)")
+                .bind(id).bind(id).bind(digest(key)).execute(&core.db).await.unwrap();
+        }
+        fn request(key: &str) -> Request<Report> {
+            let mut report = Request::new(Report {
+                docker_templates: vec!["example".to_owned()],
+                ..Default::default()
+            });
+            report
+                .metadata_mut()
+                .insert("authorization", format!("Bearer {key}").parse().unwrap());
+            report
+        }
+        core.poll(request(&first)).await.unwrap();
+        core.poll(request(&second)).await.unwrap();
+        assert!(
+            enqueue(
+                &core,
+                "node-a",
+                "operator",
+                Some((Operation::Create, "other"))
+            )
+            .await
+            .is_err()
+        );
+        let (_, queued) = enqueue(
+            &core,
+            "node-a",
+            "operator",
+            Some((Operation::Create, "example")),
+        )
+        .await
+        .unwrap();
+        assert!(
+            core.poll(request(&second))
+                .await
+                .unwrap()
+                .into_inner()
+                .job_id
+                .is_empty()
+        );
+        let assignment = core.poll(request(&first)).await.unwrap().into_inner();
+        assert_eq!(assignment.action, "docker:create:example");
+        assert_eq!(assignment.job_id, queued["id"]);
+        let mut completion = Request::new(Completion {
+            job_id: assignment.job_id,
+            lease_id: assignment.lease_id,
+            success: true,
+            output: "managed-test".into(),
+        });
+        completion
+            .metadata_mut()
+            .insert("authorization", format!("Bearer {first}").parse().unwrap());
+        core.complete(completion).await.unwrap();
+        let state: String =
+            sqlx::query_scalar("SELECT state FROM jobs WHERE workload_action IS NOT NULL")
+                .fetch_one(&core.db)
+                .await
+                .unwrap();
+        assert_eq!(state, "succeeded");
+    }
 }

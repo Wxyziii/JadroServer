@@ -42,5 +42,28 @@
       "kind": "machine.offline",
       "target": "00000000-0000-4000-8000-000000000001"
     }
+  },
+  "docker_templates": {
+    "templates": [
+      "fixture-app"
+    ],
+    "operations": [
+      "create",
+      "start",
+      "stop",
+      "restart",
+      "remove",
+      "inspect",
+      "logs",
+      "stats"
+    ]
+  },
+  "docker_job": {
+    "id": "00000000-0000-4000-8000-000000000006",
+    "action": "docker:inspect:fixture-app",
+    "state": "succeeded",
+    "attempts": 1,
+    "output": "{\"Running\":true}",
+    "updated_at": 1796515200
   }
 }

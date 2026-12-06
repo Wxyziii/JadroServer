@@ -1,7 +1,11 @@
+#[path = "../docker_agent.rs"]
+mod docker_agent;
+
 #[path = "../hardware.rs"]
 mod hardware;
 
 use anyhow::{Result, ensure};
+use jadro_server::docker_contract;
 use jadro_server::{digest, secret_file, setting, wire::*};
 use std::time::Duration;
 use sysinfo::{Disks, Networks, System};
@@ -20,7 +24,11 @@ fn authenticated<T>(value: T, token: &str) -> Request<T> {
     request
 }
 
-fn diagnostic(job: Assignment, system: &System) -> Completion {
+async fn execute(
+    job: Assignment,
+    system: &System,
+    docker: Option<&docker_agent::Docker>,
+) -> Completion {
     let (success, output) = match job.action.as_str() {
         "system-summary" => (
             true,
@@ -33,7 +41,15 @@ fn diagnostic(job: Assignment, system: &System) -> Completion {
             })
             .to_string(),
         ),
-        _ => (false, "Action not supported by this agent".into()),
+        action => match (docker, docker_contract::decode(action)) {
+            (Some(docker), Some((operation, template))) => {
+                match docker.execute(operation, template).await {
+                    Ok(output) => (true, output),
+                    Err(error) => (false, error.to_string()),
+                }
+            }
+            _ => (false, "Action not supported by this agent".into()),
+        },
     };
     Completion {
         job_id: job.job_id,
@@ -46,6 +62,13 @@ fn diagnostic(job: Assignment, system: &System) -> Completion {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     jadro_server::initialize()?;
+    let docker = match docker_agent::Docker::configure().await {
+        Ok(docker) => docker,
+        Err(error) => {
+            tracing::warn!(%error,"Docker workload capability disabled");
+            None
+        }
+    };
     let address = setting("JADRO_GRPC_URL")?;
     ensure!(
         address.starts_with("https://"),
@@ -109,6 +132,10 @@ async fn main() -> Result<()> {
         networks.refresh(true);
         let report = Report {
             hardware: Some(hardware::report()),
+            docker_templates: docker
+                .as_ref()
+                .map(docker_agent::Docker::names)
+                .unwrap_or_default(),
             cpu_percent: f64::from(system.global_cpu_usage()),
             memory_used_bytes: system.used_memory(),
             disks: disks
@@ -142,7 +169,7 @@ async fn main() -> Result<()> {
                 }
                 let job = response.into_inner();
                 if !job.job_id.is_empty() {
-                    let result = diagnostic(job, &system);
+                    let result = execute(job, &system, docker.as_ref()).await;
                     match client
                         .complete(authenticated(result.clone(), &credential))
                         .await

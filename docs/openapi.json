@@ -1211,6 +1211,155 @@
           }
         ]
       }
+    },
+    "/v1/machines/{machine}/workloads": {
+      "get": {
+        "operationId": "listDockerWorkloads",
+        "description": "Experimental. Administrator only.",
+        "tags": [
+          "Docker workloads"
+        ],
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DockerTemplates"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Authorization, validation, missing template or queue failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/machines/{machine}/workloads/{template}/jobs": {
+      "post": {
+        "operationId": "queueDockerWorkload",
+        "description": "Experimental. Administrator only.",
+        "tags": [
+          "Docker workloads"
+        ],
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "template",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Queued"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Authorization, validation, missing template or queue failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DockerJobInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/machines/{machine}/workload-jobs/{id}": {
+      "get": {
+        "operationId": "getDockerJob",
+        "description": "Experimental. Administrator only.",
+        "tags": [
+          "Docker workloads"
+        ],
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DockerJob"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Authorization, validation, missing template or queue failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1985,6 +2134,98 @@
           "items",
           "next_after"
         ]
+      },
+      "DockerOperation": {
+        "type": "string",
+        "enum": [
+          "create",
+          "start",
+          "stop",
+          "restart",
+          "remove",
+          "inspect",
+          "logs",
+          "stats"
+        ]
+      },
+      "DockerTemplates": {
+        "type": "object",
+        "properties": {
+          "templates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DockerOperation"
+            }
+          }
+        },
+        "required": [
+          "templates",
+          "operations"
+        ]
+      },
+      "DockerJobInput": {
+        "type": "object",
+        "properties": {
+          "operation": {
+            "$ref": "#/components/schemas/DockerOperation"
+          }
+        },
+        "required": [
+          "operation"
+        ]
+      },
+      "DockerJob": {
+        "type": "object",
+        "required": [
+          "id",
+          "action",
+          "state",
+          "attempts",
+          "output",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "pattern": "^docker:(create|start|stop|restart|remove|inspect|logs|stats):[a-z][a-z0-9-]{0,47}$"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed"
+            ]
+          },
+          "attempts": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "output": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
       }
     }
   }
