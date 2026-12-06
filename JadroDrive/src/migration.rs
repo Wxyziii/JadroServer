@@ -148,8 +148,8 @@ pub(crate) async fn execute(
     request: Migration,
     mut control: Control,
 ) -> Api<Outcome> {
-    let origin = volumes.select(Some(&request.source.volume))?;
-    let target = volumes.select(Some(&request.destination.volume))?;
+    let origin = volumes.select(&actor, Some(&request.source.volume))?;
+    let target = volumes.select(&actor, Some(&request.destination.volume))?;
     let source_path = checked_path(&request.source.path, false)?;
     let destination_path = checked_path(&request.destination.path, false)?;
     if matches!(request.operation, Operation::Move) && !cfg!(target_os = "linux") {

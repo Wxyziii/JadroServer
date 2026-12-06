@@ -54,12 +54,17 @@ pub struct Drive {
 }
 
 impl Drive {
-    pub(crate) fn new(root: Root, writes: Arc<WorkspaceWrites>) -> Result<Self> {
+    pub(crate) fn new(
+        root: Root,
+        writes: Arc<WorkspaceWrites>,
+        volume_quota: Option<u64>,
+    ) -> Result<Self> {
         let quota = std::env::var("JADRO_DRIVE_QUOTA_BYTES")
             .ok()
             .map(|value| value.parse::<u64>())
             .transpose()?
             .unwrap_or(DEFAULT_QUOTA_BYTES);
+        let quota = volume_quota.unwrap_or(quota);
         ensure!(quota > 0, "Drive quota must be positive");
         let upload_max_age = std::env::var("JADRO_DRIVE_UPLOAD_EXPIRY_SECONDS")
             .ok()

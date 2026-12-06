@@ -139,7 +139,8 @@
         "available": true,
         "capacity_bytes": 2000000000,
         "available_bytes": 1100000000,
-        "shares_backup_device": false
+        "shares_backup_device": false,
+        "quota_bytes": 53687091200
       },
       {
         "id": "usb",
@@ -147,7 +148,8 @@
         "available": false,
         "capacity_bytes": null,
         "available_bytes": null,
-        "shares_backup_device": true
+        "shares_backup_device": true,
+        "quota_bytes": 53687091200
       }
     ]
   },
@@ -289,6 +291,14 @@
         }
       ]
     }
+  },
+  "drive_trash_purge": {
+    "items": [
+      {
+        "id": "00000000-0000-4000-8000-000000000018",
+        "status": 204
+      }
+    ]
   },
   "drive_staged_uploads": {
     "items": [

@@ -61,7 +61,7 @@ impl<A: DriveAuth> DriveState<A> {
                     .map_err(|_| ApiError(StatusCode::BAD_REQUEST))
             })
             .transpose()?;
-        Ok((drives.select(selected)?, actor))
+        Ok((drives.select(&actor, selected)?, actor))
     }
 
     async fn operator(&self, headers: &HeaderMap) -> Api<String> {
@@ -117,5 +117,6 @@ where
             "/v1/drive/trash/{id}/restore",
             post(operations::restore::<A>),
         )
+        .route("/v1/drive/trash/purge", post(operations::purge::<A>))
         .with_state(DriveState { drive, auth })
 }
