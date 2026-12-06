@@ -61,7 +61,7 @@ impl<A: DriveAuth> DriveState<A> {
                     .map_err(|_| ApiError(StatusCode::BAD_REQUEST))
             })
             .transpose()?;
-        Ok((drives.select(selected)?, actor))
+        Ok((drives.select(&actor, selected)?, actor))
     }
 
     async fn operator(&self, headers: &HeaderMap) -> Api<String> {

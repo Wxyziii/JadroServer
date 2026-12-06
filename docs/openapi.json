@@ -1391,7 +1391,8 @@
           "404": {
             "description": "Drive disabled"
           }
-        }
+        },
+        "description": "Lists allowed volumes and the caller’s default volume. Space totals cover allowed online volumes."
       }
     },
     "/v1/drive/entries": {
@@ -4499,6 +4500,11 @@
                 "shares_backup_device": {
                   "type": "boolean",
                   "description": "Same physical failure domain as the backup repository."
+                },
+                "quota_bytes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Logical workspace quota per operator on this volume."
                 }
               }
             }

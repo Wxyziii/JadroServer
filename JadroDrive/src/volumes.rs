@@ -141,6 +141,16 @@ struct Entry {
     #[serde(default)]
     shares_backup_device: bool,
     root: Root,
+    operators: Option<std::collections::BTreeSet<String>>,
+    quota_bytes: Option<u64>,
+}
+
+impl Entry {
+    fn allows(&self, actor: &str) -> bool {
+        self.operators
+            .as_ref()
+            .is_none_or(|actors| actors.contains(actor))
+    }
 }
 
 #[derive(Deserialize)]
@@ -148,6 +158,8 @@ struct Entry {
 struct Configuration {
     default: String,
     volumes: BTreeMap<String, Entry>,
+    #[serde(default)]
+    operator_defaults: BTreeMap<String, String>,
 }
 
 /// Configured Drive volumes, each with an independent workspace and transfer stream.
@@ -155,6 +167,7 @@ struct Configuration {
 pub struct Drives {
     default: String,
     volumes: BTreeMap<String, (Entry, Drive)>,
+    operator_defaults: BTreeMap<String, String>,
 }
 
 impl Drives {
@@ -201,11 +214,24 @@ impl Drives {
     }
 
     fn from_configuration(configuration: Configuration) -> Result<Self> {
-        let Configuration { default, volumes } = configuration;
+        let Configuration {
+            default,
+            volumes,
+            operator_defaults,
+        } = configuration;
         ensure!(
-            volumes.contains_key(&default) && volumes.len() <= 32,
+            volumes
+                .get(&default)
+                .is_some_and(|entry| entry.operators.is_none())
+                && volumes.len() <= 32,
             "invalid Drive volume registry"
         );
+        for (actor, volume) in &operator_defaults {
+            ensure!(
+                valid_actor(actor) && volumes.get(volume).is_some_and(|entry| entry.allows(actor)),
+                "invalid Drive operator placement"
+            );
+        }
         let mut paths = std::collections::BTreeSet::new();
         let mut uuids = std::collections::BTreeSet::new();
         let mut configured = BTreeMap::new();
@@ -231,32 +257,55 @@ impl Drives {
                     "invalid or duplicate Drive filesystem UUID"
                 );
             }
-            let drive = Drive::new(entry.root.clone(), writes.clone())?;
+            ensure!(
+                entry
+                    .operators
+                    .as_ref()
+                    .is_none_or(|actors| actors.iter().all(|actor| valid_actor(actor))),
+                "invalid Drive volume operator"
+            );
+            let drive = Drive::new(entry.root.clone(), writes.clone(), entry.quota_bytes)?;
             configured.insert(id, (entry, drive));
         }
         Ok(Self {
             default,
             volumes: configured,
+            operator_defaults,
         })
     }
 
-    pub(crate) fn select(&self, id: Option<&str>) -> Api<Drive> {
-        self.volumes
-            .get(id.unwrap_or(&self.default))
-            .map(|(_, drive)| drive.clone())
-            .ok_or(ApiError(StatusCode::NOT_FOUND))
+    fn default_for(&self, actor: &str) -> &str {
+        self.operator_defaults.get(actor).unwrap_or(&self.default)
     }
+
+    pub(crate) fn select(&self, actor: &str, id: Option<&str>) -> Api<Drive> {
+        let (entry, drive) = self
+            .volumes
+            .get(id.unwrap_or_else(|| self.default_for(actor)))
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+        if !entry.allows(actor) {
+            return Err(ApiError(StatusCode::FORBIDDEN));
+        }
+        Ok(drive.clone())
+    }
+}
+
+fn valid_actor(actor: &str) -> bool {
+    !actor.contains('/') && crate::paths::checked_path(actor, false).is_ok()
 }
 
 impl Configuration {
     fn single(root: Root) -> Self {
         Self {
             default: "primary".into(),
+            operator_defaults: BTreeMap::new(),
             volumes: BTreeMap::from([(
                 "primary".into(),
                 Entry {
                     name: "Primary storage".into(),
                     shares_backup_device: false,
+                    operators: None,
+                    quota_bytes: None,
                     root,
                 },
             )]),
@@ -268,14 +317,15 @@ pub(crate) async fn list<A: DriveAuth>(
     State(state): State<DriveState<A>>,
     headers: HeaderMap,
 ) -> Api<Json<Value>> {
+    let actor = state.operator(&headers).await?;
     let drives = state.drive.ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    state.auth.operator_id(&headers).await.map_err(ApiError)?;
     tokio::task::spawn_blocking(move || {
         let mut available_bytes = 0u64;
         let items: Vec<_> = drives
             .volumes
             .iter()
-            .map(|(id, (entry, _))| {
+            .filter(|(_, (entry, _))| entry.allows(&actor))
+            .map(|(id, (entry, drive))| {
                 let root = entry.root.users().ok();
                 let space = root.as_ref().and_then(capacity);
                 if let Some((_, available)) = space {
@@ -284,10 +334,10 @@ pub(crate) async fn list<A: DriveAuth>(
                 json!({"id":id, "name":entry.name, "available":root.is_some(),
                    "capacity_bytes":space.map(|(total, _)| total),
                    "available_bytes":space.map(|(_, available)| available),
-                   "shares_backup_device":entry.shares_backup_device})
+                   "quota_bytes":drive.quota,"shares_backup_device":entry.shares_backup_device})
             })
             .collect();
-        Json(json!({"default":drives.default,"available_bytes":available_bytes,"items":items}))
+        Json(json!({"default":drives.default_for(&actor),"available_bytes":available_bytes,"items":items}))
     })
     .await
     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
