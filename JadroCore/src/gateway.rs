@@ -1,6 +1,8 @@
 use super::{Core, audit};
 use crate::background::notify;
-use jadro_server::{bearer, digest, docker_contract::valid_template, valid_token, wire::*};
+use jadro_common::{bearer, digest, valid_token};
+use jadro_containers::contract::valid_template;
+use jadro_protocol::wire::*;
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 use tonic::{Request, Response as RpcResponse, Status};
@@ -40,7 +42,7 @@ impl agent_gateway_server::AgentGateway for Core {
     async fn enroll(
         &self,
         request: Request<Enrollment>,
-    ) -> Result<RpcResponse<jadro_server::wire::Identity>, Status> {
+    ) -> Result<RpcResponse<jadro_protocol::wire::Identity>, Status> {
         let proof = bearer(
             request
                 .metadata()
@@ -85,7 +87,7 @@ impl agent_gateway_server::AgentGateway for Core {
                     return Err(Status::permission_denied("enrollment already consumed"));
                 }
                 tx.commit().await.map_err(rpc_error)?;
-                return Ok(RpcResponse::new(jadro_server::wire::Identity {
+                return Ok(RpcResponse::new(jadro_protocol::wire::Identity {
                     machine_id: existing,
                 }));
             }
@@ -107,7 +109,7 @@ impl agent_gateway_server::AgentGateway for Core {
             .map_err(rpc_error)?;
         tx.commit().await.map_err(rpc_error)?;
         self.emit(&id, "machine.enrolled", json!({"id": id}));
-        Ok(RpcResponse::new(jadro_server::wire::Identity {
+        Ok(RpcResponse::new(jadro_protocol::wire::Identity {
             machine_id: id,
         }))
     }
@@ -138,8 +140,8 @@ impl agent_gateway_server::AgentGateway for Core {
         let units = report.units;
         if units.len() > 16
             || units.iter().any(|unit| {
-                !jadro_server::valid_unit(&unit.name)
-                    || !jadro_server::valid_unit_state(&unit.active_state)
+                !jadro_common::valid_unit(&unit.name)
+                    || !jadro_common::valid_unit_state(&unit.active_state)
             })
         {
             return Err(Status::invalid_argument("invalid systemd service status"));

@@ -1,11 +1,8 @@
-pub mod docker_contract;
+//! Shared backend configuration, credential primitives, and runtime initialization.
+
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use tracing_subscriber::EnvFilter;
-
-pub mod wire {
-    tonic::include_proto!("jadro.agent.v1");
-}
 
 pub fn initialize() -> Result<()> {
     // The ring-backed provider keeps the transport build portable across both agents.
@@ -56,6 +53,9 @@ pub fn bearer(value: Option<&str>) -> Option<&str> {
         .strip_prefix("Bearer ")
         .filter(|token| valid_token(token))
 }
+
+#[cfg(feature = "http")]
+pub mod http;
 
 pub fn valid_unit(name: &str) -> bool {
     (9..=128).contains(&name.len())

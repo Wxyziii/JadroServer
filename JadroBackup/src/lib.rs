@@ -1,14 +1,17 @@
-use super::{Api, ApiError, Core};
+//! Read-only administration interface for the local backup runner.
+
 use axum::{
-    Json,
+    Json, Router,
     extract::State,
     http::{HeaderMap, StatusCode},
+    routing::get,
 };
+use jadro_common::http::{Api, ApiError};
+use jadro_identity::Identity;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::PathBuf;
 use tokio::io::AsyncReadExt;
 
-const STATUS_FILE: &str = "/var/lib/jadro-backup-status/latest.json";
 const MAX_STATUS_BYTES: u64 = 4096;
 
 #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -40,7 +43,7 @@ enum Destination {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct BackupStatus {
+struct BackupStatus {
     state: RunState,
     phase: Option<Phase>,
     destination: Destination,
@@ -95,13 +98,22 @@ impl BackupStatus {
     }
 }
 
-pub(super) async fn status(
-    State(core): State<Core>,
+/// Mounts the administrator-only backup status route at the supplied status file.
+pub fn routes<S: Clone + Send + Sync + 'static>(
+    identity: Identity,
+    status_file: PathBuf,
+) -> Router<S> {
+    Router::new()
+        .route("/v1/backups/status", get(status))
+        .with_state((identity, status_file))
+}
+
+async fn status(
+    State((identity, path)): State<(Identity, PathBuf)>,
     headers: HeaderMap,
 ) -> Api<Json<BackupStatus>> {
-    core.admin(&headers).await?;
-    let path = Path::new(STATUS_FILE);
-    let file_type = match tokio::fs::symlink_metadata(path).await {
+    identity.admin(&headers).await?;
+    let file_type = match tokio::fs::symlink_metadata(&path).await {
         Ok(metadata) => metadata.file_type(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Json(BackupStatus::never_run()));

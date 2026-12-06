@@ -1,0 +1,27 @@
+[package]
+name = "jadro-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+axum-server.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+tonic.workspace = true
+tokio-stream.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+jadro-backup = { path = "../JadroBackup" }
+jadro-common = { path = "../JadroCommon", features = ["http"] }
+jadro-containers = { path = "../JadroContainers" }
+jadro-database = { path = "../JadroDatabase" }
+jadro-drive = { path = "../JadroDrive" }
+jadro-identity = { path = "../JadroIdentity" }
+jadro-monitor = { path = "../JadroMonitor" }
+jadro-network = { path = "../JadroNetwork" }
+jadro-protocol = { path = "../JadroProtocol" }

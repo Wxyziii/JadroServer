@@ -1,14 +1,137 @@
-use super::*;
+//! Operator sessions, machine-scoped authorization, and identity endpoints.
+
+use anyhow::{Result, ensure};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use axum::http::{HeaderValue, header};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{delete, post, put},
+};
+use jadro_common::{
+    bearer, digest,
+    http::{Api, ApiError},
+    token, valid_token,
+};
+use jadro_database::audit;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::SqlitePool;
+use std::time::Duration;
+use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
+use uuid::Uuid;
+
+/// Operator session and authorization service, shared by Core routes.
+#[derive(Clone)]
+pub struct Identity {
+    db: SqlitePool,
+    admin_hash: String,
+    login: LoginState,
+}
+impl Identity {
+    /// Initializes identity policy with the database, bootstrap digest and exact browser origin.
+    pub fn new(db: SqlitePool, admin_hash: String, origin: Option<String>) -> Result<Self> {
+        Ok(Self {
+            db,
+            admin_hash,
+            login: LoginState::new(origin)?,
+        })
+    }
+
+    /// Operator, session and machine credential HTTP endpoints.
+    pub fn routes<S: Clone + Send + Sync + 'static>(self) -> Router<S> {
+        Router::new()
+            .route("/v1/operators", post(create))
+            .route("/v1/operators/{id}", delete(disable))
+            .route(
+                "/v1/operators/{id}/machines/{machine}",
+                put(assign).delete(unassign),
+            )
+            .route("/v1/session", post(login).delete(logout))
+            .route(
+                "/v1/machines/{machine}/credential",
+                post(credential).delete(revoke_agent),
+            )
+            .with_state(self)
+    }
+
+    pub fn header_hash(headers: &HeaderMap) -> Api<String> {
+        let credential = match headers.get("authorization") {
+            Some(value) => bearer(value.to_str().ok()),
+            None => cookie_token(headers),
+        };
+        credential
+            .map(digest)
+            .ok_or(ApiError(StatusCode::UNAUTHORIZED))
+    }
+
+    pub fn is_admin(&self, hash: &str) -> bool {
+        bool::from(self.admin_hash.as_bytes().ct_eq(hash.as_bytes()))
+    }
+
+    pub async fn session(&self, hash: &str) -> Api<Option<(String, String)>> {
+        Ok(sqlx::query_as(
+            "SELECT o.id,o.role FROM sessions s JOIN operators o ON o.id=s.operator_id
+            WHERE s.token_hash=? AND s.expires_at>unixepoch() AND o.disabled_at IS NULL",
+        )
+        .bind(hash)
+        .fetch_optional(&self.db)
+        .await?)
+    }
+
+    pub async fn admin(&self, headers: &HeaderMap) -> Api<String> {
+        let hash = Self::header_hash(headers)?;
+        if self.is_admin(&hash) {
+            return Ok("bootstrap-admin".into());
+        }
+        match self.session(&hash).await? {
+            Some((id, role)) if role == "admin" => Ok(id),
+            _ => Err(ApiError(StatusCode::FORBIDDEN)),
+        }
+    }
+
+    pub async fn authorize(&self, headers: &HeaderMap, machine: &str, write: bool) -> Api<String> {
+        let hash = Self::header_hash(headers)?;
+        if self.is_admin(&hash) {
+            return Ok("bootstrap-admin".into());
+        }
+        if let Some((id, role)) = self.session(&hash).await? {
+            if role == "admin" {
+                return Ok(id);
+            }
+            let capability = sqlx::query_scalar::<_, String>(
+                "SELECT capability FROM operator_machines WHERE operator_id=? AND machine_id=?",
+            )
+            .bind(&id)
+            .bind(machine)
+            .fetch_optional(&self.db)
+            .await?;
+            return match capability.as_deref() {
+                Some("diagnostics") => Ok(id),
+                Some("monitor") if !write => Ok(id),
+                _ => Err(ApiError(StatusCode::FORBIDDEN)),
+            };
+        }
+        let grant = sqlx::query_scalar::<_, String>(
+            "SELECT capability FROM grants WHERE token_hash=? AND machine_id=? AND expires_at>unixepoch()"
+        ).bind(&hash).bind(machine).fetch_optional(&self.db).await?;
+        match grant.as_deref() {
+            Some("diagnostics") => Ok(format!("grant:{}", &hash[..16])),
+            Some("monitor") if !write => Ok(format!("grant:{}", &hash[..16])),
+            _ => Err(ApiError(StatusCode::FORBIDDEN)),
+        }
+    }
+}
 
 const COOKIE: &str = "__Host-jadro-session";
 const LIFETIME: i64 = 8 * 60 * 60;
 const COOKIE_FLAGS: &str = "Path=/; Secure; HttpOnly; SameSite=Strict";
 
 #[derive(Clone)]
-pub(super) struct LoginState {
+struct LoginState {
     pub origin: Option<String>,
     hashing: std::sync::Arc<Semaphore>,
     unknown_hash: String,
@@ -69,7 +192,7 @@ fn hash_password(password: &str) -> Api<String> {
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
-pub(super) fn cookie_token(headers: &HeaderMap) -> Option<&str> {
+fn cookie_token(headers: &HeaderMap) -> Option<&str> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -81,7 +204,7 @@ pub(super) fn cookie_token(headers: &HeaderMap) -> Option<&str> {
         })
 }
 
-pub(super) fn check_origin(state: &LoginState, headers: &HeaderMap) -> Api<()> {
+fn check_origin(state: &LoginState, headers: &HeaderMap) -> Api<()> {
     match (
         state.origin.as_deref(),
         headers
@@ -93,8 +216,8 @@ pub(super) fn check_origin(state: &LoginState, headers: &HeaderMap) -> Api<()> {
     }
 }
 
-pub(super) async fn protect_browser(
-    State(core): State<Core>,
+pub async fn protect_browser(
+    State(identity): State<Identity>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
@@ -105,7 +228,7 @@ pub(super) async fn protect_browser(
             *request.method(),
             axum::http::Method::GET | axum::http::Method::HEAD
         ) || request.uri().path().ends_with("/events"))
-        && let Err(error) = check_origin(&core.login, headers)
+        && let Err(error) = check_origin(&identity.login, headers)
     {
         return error.into_response();
     }
@@ -117,7 +240,7 @@ pub(super) async fn protect_browser(
 }
 
 #[derive(Deserialize)]
-pub(super) struct NewOperator {
+struct NewOperator {
     username: String,
     password: String,
     role: String,
@@ -134,19 +257,19 @@ fn valid_password(value: &str) -> bool {
     (12..=256).contains(&value.len())
 }
 
-pub(super) async fn create(
-    State(core): State<Core>,
+async fn create(
+    State(identity): State<Identity>,
     headers: HeaderMap,
     Json(input): Json<NewOperator>,
 ) -> Api<(StatusCode, Json<Value>)> {
-    let actor = core.admin(&headers).await?;
+    let actor = identity.admin(&headers).await?;
     if !valid_username(&input.username)
         || !valid_password(&input.password)
         || !matches!(input.role.as_str(), "admin" | "member")
     {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
-    let permit = core
+    let permit = identity
         .login
         .hashing
         .clone()
@@ -160,7 +283,7 @@ pub(super) async fn create(
     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
 
     let id = Uuid::new_v4().to_string();
-    let mut tx = core.db.begin().await?;
+    let mut tx = identity.db.begin().await?;
     let inserted = sqlx::query("INSERT INTO operators(id,username,password_hash,role) VALUES(?,?,?,?) ON CONFLICT(username) DO NOTHING")
         .bind(&id).bind(&input.username).bind(password).bind(&input.role)
         .execute(&mut *tx).await?;
@@ -176,41 +299,41 @@ pub(super) async fn create(
 }
 
 #[derive(Deserialize)]
-pub(super) struct Login {
+struct Login {
     username: String,
     password: String,
     #[serde(default)]
     browser: bool,
 }
 
-pub(super) async fn login(
-    State(core): State<Core>,
+async fn login(
+    State(identity): State<Identity>,
     headers: HeaderMap,
     Json(input): Json<Login>,
 ) -> Api<Response> {
     if input.browser {
-        check_origin(&core.login, &headers)?;
+        check_origin(&identity.login, &headers)?;
     }
     if !valid_username(&input.username) || !valid_password(&input.password) {
         return Err(ApiError(StatusCode::UNAUTHORIZED));
     }
-    let permit = core
+    let permit = identity
         .login
         .hashing
         .clone()
         .try_acquire_owned()
         .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?;
-    core.login.login_attempt().await?;
+    identity.login.login_attempt().await?;
     let record = sqlx::query_as::<_, (String, String, String)>(
         "SELECT id,role,password_hash FROM operators WHERE username=? AND disabled_at IS NULL",
     )
     .bind(&input.username)
-    .fetch_optional(&core.db)
+    .fetch_optional(&identity.db)
     .await?;
     let hash = record
         .as_ref()
         .map(|row| row.2.clone())
-        .unwrap_or_else(|| core.login.unknown_hash.clone());
+        .unwrap_or_else(|| identity.login.unknown_hash.clone());
     let verified = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         PasswordHash::new(&hash).is_ok_and(|hash| {
@@ -225,7 +348,7 @@ pub(super) async fn login(
         .filter(|_| verified)
         .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
     let key = token();
-    let mut tx = core.db.begin().await?;
+    let mut tx = identity.db.begin().await?;
     let issued = sqlx::query(
         "INSERT INTO sessions(token_hash,operator_id,expires_at)
         SELECT ?,id,unixepoch()+? FROM operators WHERE id=? AND disabled_at IS NULL",
@@ -266,9 +389,9 @@ pub(super) async fn login(
     Ok(response)
 }
 
-pub(super) async fn logout(State(core): State<Core>, headers: HeaderMap) -> Api<Response> {
-    let hash = Core::header_hash(&headers)?;
-    let mut tx = core.db.begin().await?;
+async fn logout(State(identity): State<Identity>, headers: HeaderMap) -> Api<Response> {
+    let hash = Identity::header_hash(&headers)?;
+    let mut tx = identity.db.begin().await?;
     if let Some(id) = sqlx::query_scalar::<_, String>(
         "DELETE FROM sessions WHERE token_hash=? RETURNING operator_id",
     )
@@ -290,13 +413,13 @@ pub(super) async fn logout(State(core): State<Core>, headers: HeaderMap) -> Api<
     Ok(response)
 }
 
-pub(super) async fn disable(
-    State(core): State<Core>,
+async fn disable(
+    State(identity): State<Identity>,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Api<StatusCode> {
-    let actor = core.admin(&headers).await?;
-    let mut tx = core.db.begin().await?;
+    let actor = identity.admin(&headers).await?;
+    let mut tx = identity.db.begin().await?;
     let deleted = sqlx::query(
         "UPDATE operators SET disabled_at=unixepoch() WHERE id=? AND disabled_at IS NULL",
     )
@@ -316,21 +439,21 @@ pub(super) async fn disable(
 }
 
 #[derive(Deserialize)]
-pub(super) struct Scope {
+struct Scope {
     capability: String,
 }
 
-pub(super) async fn assign(
-    State(core): State<Core>,
+async fn assign(
+    State(identity): State<Identity>,
     Path((id, machine)): Path<(String, String)>,
     headers: HeaderMap,
     Json(scope): Json<Scope>,
 ) -> Api<StatusCode> {
-    let actor = core.admin(&headers).await?;
+    let actor = identity.admin(&headers).await?;
     if !matches!(scope.capability.as_str(), "monitor" | "diagnostics") {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
-    let mut tx = core.db.begin().await?;
+    let mut tx = identity.db.begin().await?;
     let assigned = sqlx::query(
         "INSERT INTO operator_machines(operator_id,machine_id,capability)
         SELECT o.id,m.id,? FROM operators o CROSS JOIN machines m
@@ -356,13 +479,13 @@ pub(super) async fn assign(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(super) async fn unassign(
-    State(core): State<Core>,
+async fn unassign(
+    State(identity): State<Identity>,
     Path((id, machine)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Api<StatusCode> {
-    let actor = core.admin(&headers).await?;
-    let mut tx = core.db.begin().await?;
+    let actor = identity.admin(&headers).await?;
+    let mut tx = identity.db.begin().await?;
     let deleted = sqlx::query("DELETE FROM operator_machines WHERE operator_id=? AND machine_id=?")
         .bind(&id)
         .bind(&machine)
@@ -382,14 +505,14 @@ pub(super) async fn unassign(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(super) async fn credential(
-    State(core): State<Core>,
+async fn credential(
+    State(identity): State<Identity>,
     Path(machine): Path<String>,
     headers: HeaderMap,
 ) -> Api<Json<Value>> {
-    let actor = core.admin(&headers).await?;
+    let actor = identity.admin(&headers).await?;
     let next = token();
-    let mut tx = core.db.begin().await?;
+    let mut tx = identity.db.begin().await?;
     let updated = sqlx::query("UPDATE machines SET credential_hash=?, revoked_at=NULL WHERE id=?")
         .bind(digest(&next))
         .bind(&machine)
@@ -407,13 +530,13 @@ pub(super) async fn credential(
     Ok(Json(json!({"token":next,"machine_id":machine})))
 }
 
-pub(super) async fn revoke_agent(
-    State(core): State<Core>,
+async fn revoke_agent(
+    State(identity): State<Identity>,
     Path(machine): Path<String>,
     headers: HeaderMap,
 ) -> Api<StatusCode> {
-    let actor = core.admin(&headers).await?;
-    let mut tx = core.db.begin().await?;
+    let actor = identity.admin(&headers).await?;
+    let mut tx = identity.db.begin().await?;
     let updated =
         sqlx::query("UPDATE machines SET revoked_at=unixepoch() WHERE id=? AND revoked_at IS NULL")
             .bind(&machine)

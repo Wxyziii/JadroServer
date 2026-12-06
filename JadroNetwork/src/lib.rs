@@ -1,3 +1,5 @@
+//! Transport connection budgets and adapters for Core listeners.
+
 use std::{
     collections::HashMap,
     future::{Ready, ready},
@@ -25,8 +27,8 @@ struct Window {
     per_peer: HashMap<IpAddr, u16>,
 }
 
-impl Limits {
-    pub fn new() -> Self {
+impl Default for Limits {
+    fn default() -> Self {
         Self {
             slots: Arc::new(Semaphore::new(128)),
             window: Arc::new(Mutex::new(Window {
@@ -35,7 +37,9 @@ impl Limits {
             })),
         }
     }
+}
 
+impl Limits {
     pub fn admit(&self, stream: TcpStream) -> io::Result<Connection> {
         let ip = stream.peer_addr()?.ip().to_canonical();
         let permit = self

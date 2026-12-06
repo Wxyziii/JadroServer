@@ -1,4 +1,4 @@
-use super::{Api, ApiError, Core, audit, backup, drive, operator};
+use super::{Core, audit};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State, WebSocketUpgrade, ws::Message},
@@ -6,11 +6,12 @@ use axum::{
     response::Response,
     routing::{delete, get, post},
 };
-use jadro_server::{
+use jadro_common::{
     digest,
-    docker_contract::{Operation, valid_template},
+    http::{Api, ApiError},
     token,
 };
+use jadro_containers::contract::{Operation, valid_template};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -19,27 +20,17 @@ use uuid::Uuid;
 
 pub(super) fn router(core: Core) -> Router {
     Router::new()
-        .merge(drive::Drive::routes())
-        .route("/v1/operators", post(operator::create))
-        .route("/v1/operators/{id}", delete(operator::disable))
-        .route(
-            "/v1/operators/{id}/machines/{machine}",
-            axum::routing::put(operator::assign).delete(operator::unassign),
-        )
-        .route(
-            "/v1/session",
-            post(operator::login).delete(operator::logout),
-        )
-        .route(
-            "/v1/machines/{machine}/credential",
-            post(operator::credential).delete(operator::revoke_agent),
-        )
+        .merge(jadro_drive::routes(core.drive.clone(), core.clone()))
+        .merge(core.identity.clone().routes())
+        .merge(jadro_backup::routes(
+            core.identity.clone(),
+            "/var/lib/jadro-backup-status/latest.json".into(),
+        ))
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route("/v1/enrollment", post(enrollment))
         .route("/v1/machines", get(machines))
         .route("/v1/audit", get(history))
-        .route("/v1/backups/status", get(backup::status))
         .route("/v1/grants/{id}", delete(revoke))
         .route("/v1/machines/{machine}/grants", post(grant))
         .route("/v1/machines/{machine}/capabilities", get(capabilities))
@@ -59,14 +50,14 @@ pub(super) fn router(core: Core) -> Router {
         .route("/v1/machines/{machine}/events", get(events))
         .layer(DefaultBodyLimit::max(8192))
         .layer(axum::middleware::from_fn_with_state(
-            core.clone(),
-            operator::protect_browser,
+            core.identity.clone(),
+            jadro_identity::protect_browser,
         ))
         .with_state(core.clone())
 }
 
 async fn enrollment(State(core): State<Core>, headers: HeaderMap) -> Api<Json<Value>> {
-    let actor = core.admin(&headers).await?;
+    let actor = core.identity.admin(&headers).await?;
     let token = token();
     let mut tx = core.db.begin().await?;
     sqlx::query("INSERT INTO enrollment(token_hash,expires_at) VALUES(?,unixepoch()+900)")
@@ -90,7 +81,7 @@ async fn grant(
     headers: HeaderMap,
     Json(grant): Json<Grant>,
 ) -> Api<Json<Value>> {
-    let actor = core.admin(&headers).await?;
+    let actor = core.identity.admin(&headers).await?;
     if !matches!(grant.capability.as_str(), "monitor" | "diagnostics")
         || !(1..=86400).contains(&grant.ttl_seconds)
     {
@@ -124,7 +115,7 @@ async fn revoke(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Api<StatusCode> {
-    let actor = core.admin(&headers).await?;
+    let actor = core.identity.admin(&headers).await?;
     let mut tx = core.db.begin().await?;
     let machine: Option<String> =
         sqlx::query_scalar("DELETE FROM grants WHERE token_hash=? RETURNING machine_id")
@@ -156,11 +147,12 @@ async fn machines(
     headers: HeaderMap,
     Query(page): Query<Page>,
 ) -> Api<Json<Value>> {
-    let hash = Core::header_hash(&headers)?;
-    let (allow_all, actor) = if core.is_admin(&hash) {
+    let hash = jadro_identity::Identity::header_hash(&headers)?;
+    let (allow_all, actor) = if core.identity.is_admin(&hash) {
         (true, String::new())
     } else {
         let (id, role) = core
+            .identity
             .session(&hash)
             .await?
             .ok_or(ApiError(StatusCode::FORBIDDEN))?;
@@ -195,7 +187,7 @@ async fn telemetry(
     headers: HeaderMap,
     Query(page): Query<Page>,
 ) -> Api<Json<Value>> {
-    core.authorize(&headers, &machine, false).await?;
+    core.identity.authorize(&headers, &machine, false).await?;
     let rows = sqlx::query_as::<_, (i64,i64,String)>(
         "SELECT id,recorded_at,payload FROM samples WHERE machine_id=? AND id>? ORDER BY id LIMIT ?"
     ).bind(machine).bind(page.after()).bind(page.limit()).fetch_all(&core.db).await?;
@@ -217,7 +209,7 @@ async fn history(
     headers: HeaderMap,
     Query(page): Query<Page>,
 ) -> Api<Json<Value>> {
-    core.admin(&headers).await?;
+    core.identity.admin(&headers).await?;
     let rows = sqlx::query_as::<_, (i64, i64, String, String, String)>(
         "SELECT id,at,actor,action,target FROM audit WHERE id>? ORDER BY id LIMIT ?",
     )
@@ -243,7 +235,7 @@ async fn queue(
     headers: HeaderMap,
     Json(input): Json<JobInput>,
 ) -> Api<(StatusCode, Json<Value>)> {
-    let actor = core.authorize(&headers, &machine, true).await?;
+    let actor = core.identity.authorize(&headers, &machine, true).await?;
     if input.action != "system-summary" {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
@@ -313,7 +305,7 @@ async fn list_workloads(
     Path(machine): Path<String>,
     headers: HeaderMap,
 ) -> Api<Json<Value>> {
-    core.admin(&headers).await?;
+    core.identity.admin(&headers).await?;
     let templates: String = sqlx::query_scalar("SELECT docker_templates FROM machines WHERE id=?")
         .bind(&machine)
         .fetch_optional(&core.db)
@@ -338,7 +330,7 @@ async fn queue_workload(
     headers: HeaderMap,
     Json(input): Json<WorkloadInput>,
 ) -> Api<(StatusCode, Json<Value>)> {
-    let actor = core.admin(&headers).await?;
+    let actor = core.identity.admin(&headers).await?;
     if !valid_template(&template) {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
@@ -350,7 +342,7 @@ async fn workload_job(
     Path((machine, id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Api<Json<Value>> {
-    core.admin(&headers).await?;
+    core.identity.admin(&headers).await?;
     let (action,state,attempts,output,updated_at): (String,String,i64,Option<String>,i64) = sqlx::query_as(
         "SELECT workload_action,state,attempts,output,updated_at FROM jobs WHERE id=? AND machine_id=? AND workload_action IS NOT NULL"
     ).bind(&id).bind(&machine).fetch_optional(&core.db).await?.ok_or(ApiError(StatusCode::NOT_FOUND))?;
@@ -364,7 +356,7 @@ async fn job(
     Path((machine, id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Api<Json<Value>> {
-    core.authorize(&headers, &machine, false).await?;
+    core.identity.authorize(&headers, &machine, false).await?;
     let (action, state, attempts, output, updated_at): (String, String, i64, Option<String>, i64) =
         sqlx::query_as(
             "SELECT action,state,attempts,output,updated_at FROM jobs WHERE id=? AND machine_id=? AND workload_action IS NULL",
@@ -385,7 +377,7 @@ async fn events(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Api<Response> {
-    core.authorize(&headers, &machine, false).await?;
+    core.identity.authorize(&headers, &machine, false).await?;
     let mut receiver = core.events.subscribe();
     Ok(ws.max_message_size(1024).max_frame_size(1024).on_upgrade(move |mut socket| async move {
         let mut permission_check = tokio::time::interval(Duration::from_secs(5));
@@ -396,11 +388,11 @@ async fn events(
                     _ => {}
                 },
                 _ = permission_check.tick() => {
-                    if core.authorize(&headers,&machine,false).await.is_err() { break; }
+                    if core.identity.authorize(&headers,&machine,false).await.is_err() { break; }
                 },
                 event = receiver.recv() => match event {
                     Ok(event) if event.machine == machine => {
-                        if core.authorize(&headers,&machine,false).await.is_err() { break; }
+                        if core.identity.authorize(&headers,&machine,false).await.is_err() { break; }
                         let body = json!({"type":event.kind,"machine_id":event.machine,"data":event.data});
                         if !matches!(tokio::time::timeout(Duration::from_secs(5),
                             socket.send(Message::Text(body.to_string().into()))).await, Ok(Ok(()))) { break; }
@@ -418,8 +410,12 @@ async fn capabilities(
     Path(machine): Path<String>,
     headers: HeaderMap,
 ) -> Api<Json<Value>> {
-    core.authorize(&headers, &machine, false).await?;
-    let can_run = core.authorize(&headers, &machine, true).await.is_ok();
+    core.identity.authorize(&headers, &machine, false).await?;
+    let can_run = core
+        .identity
+        .authorize(&headers, &machine, true)
+        .await
+        .is_ok();
     Ok(Json(
         json!({"telemetry":["cpu","memory","disk","network"],"actions":if can_run { vec!["system-summary"] } else { vec![] }}),
     ))
@@ -443,7 +439,7 @@ async fn notifications(
     headers: HeaderMap,
     Query(page): Query<Page>,
 ) -> Api<Json<Value>> {
-    core.authorize(&headers, &machine, false).await?;
+    core.identity.authorize(&headers, &machine, false).await?;
     let rows = sqlx::query_as::<_, (i64,i64,String,String)>(
         "SELECT id,recorded_at,kind,target FROM notifications WHERE machine_id=? AND id>? ORDER BY id LIMIT ?"
     ).bind(machine).bind(page.after()).bind(page.limit()).fetch_all(&core.db).await?;
@@ -456,10 +452,7 @@ async fn notifications(
 mod tests {
     use super::*;
     use agent_gateway_server::AgentGateway;
-    use jadro_server::{
-        docker_contract::Operation,
-        wire::{Completion, Report, agent_gateway_server},
-    };
+    use jadro_protocol::wire::{Completion, Report, agent_gateway_server};
     use tokio::sync::broadcast;
     use tonic::Request;
 
@@ -470,12 +463,11 @@ mod tests {
             .connect("sqlite::memory:")
             .await
             .unwrap();
-        sqlx::migrate!().run(&db).await.unwrap();
+        jadro_database::MIGRATOR.run(&db).await.unwrap();
         let core = Core {
+            identity: jadro_identity::Identity::new(db.clone(), digest(&token()), None).unwrap(),
             db,
-            admin_hash: digest(&token()),
             events: broadcast::channel(8).0,
-            login: operator::LoginState::new(None).unwrap(),
             drive: None,
         };
         let first = token();

@@ -1,0 +1,18 @@
+[package]
+name = "jadro-identity"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+argon2.workspace = true
+axum.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+jadro-common = { path = "../JadroCommon", features = ["http"] }
+jadro-database = { path = "../JadroDatabase" }
