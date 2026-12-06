@@ -316,6 +316,31 @@ recycled = request("/v1/drive/trash")["items"]
 assert any(item["id"] == moved["source_recycle_id"] and item["path"] == large_source.name for item in recycled)
 with (destination / "background-moved").open("rb") as file:
     assert hashlib.file_digest(file, "sha256").hexdigest() == moved["sha256"]
+
+tree = source_file.with_name("tree-source")
+for suffix in ("", "/nested", "/nested/empty", "/other"):
+    request("/v1/drive/directories", {"path": tree.name + suffix}, status=201)
+(tree / "nested" / "payload").write_bytes(payload)
+os.chown(tree / "nested" / "payload", owner.pw_uid, owner.pw_gid)
+tree_spec = {
+    "kind": "directory",
+    "source": {"volume": "primary", "path": tree.name},
+    "destination": {"volume": "test-secondary", "path": "tree-target"},
+}
+copy_tree = wait_copy(request("/v1/drive/transfer-jobs", tree_spec, status=202), "succeeded")
+assert copy_tree["kind"] == "directory" and copy_tree["bytes_copied"] == len(payload)
+assert (destination / "tree-target/nested/payload").read_bytes() == payload
+assert (destination / "tree-target/nested/empty").is_dir()
+assert wait_copy(request("/v1/drive/transfer-jobs", tree_spec, status=202), "failed")["error_status"] == 409
+move_tree_spec = tree_spec | {"operation": "move", "destination": {"volume": "test-secondary", "path": "tree-moved"}}
+moved_tree = wait_copy(request("/v1/drive/transfer-jobs", move_tree_spec, status=202), "succeeded")
+assert moved_tree["sha256"] == copy_tree["sha256"] and not tree.exists()
+request("/v1/drive/trash/" + moved_tree["source_recycle_id"] + "/restore", {}, status=204)
+assert (tree / "nested/payload").read_bytes() == payload
+(tree / "alias").symlink_to(tree / "nested/payload")
+bad_tree_spec = tree_spec | {"destination": {"volume": "test-secondary", "path": "tree-rejected"}}
+assert wait_copy(request("/v1/drive/transfer-jobs", bad_tree_spec, status=202), "failed")["error_status"] == 403
+assert not (destination / "tree-rejected").exists()
 PY
 
 core_pid=$(systemctl show --property MainPID --value jadro-core)

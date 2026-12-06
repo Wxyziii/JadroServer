@@ -44,3 +44,5 @@ POST /v1/backups/runs queues the existing local backup configuration and require
 GET /v1/backups/destination is administrator-only and checks the configured host filesystem at request time. It reports unconfigured, unavailable, wrong_filesystem, read_only or available. A null capacity means Core could not verify its view of the same filesystem. Use the backup inventory and history for outcomes and repository information.
 
 GET /v1/backups/run-health is administrator-only. It reports never_run, running, stale, unverified, succeeded or failed with the recorded timestamps. Stale means the latest record says the backup was running and systemd confirms the backup service is now inactive or failed. Unverified means Core could not confirm the state of a recorded running backup. Poll this route for current run health and use status and history for the phase and recorded outcome.
+
+On Linux, POST /v1/drive/transfer-jobs accepts kind=directory for recursive copies and cross-volume moves. Existing callers can omit kind for a regular-file transfer. Poll the same Drive job endpoints for progress and outcomes. See the Drive contract for directory checksums and recovery.

@@ -2428,7 +2428,7 @@
     },
     "/v1/drive/copy-jobs": {
       "post": {
-        "summary": "Queue a durable regular-file copy or cross-volume move",
+        "summary": "Queue a durable file or directory copy or cross-volume move",
         "responses": {
           "202": {
             "description": "Operator-scoped job data",
@@ -2459,7 +2459,7 @@
             "description": "Copy queue is full"
           },
           "501": {
-            "description": "Background moves require Linux"
+            "description": "Directory transfers and moves require Linux"
           }
         },
         "requestBody": {
@@ -2521,6 +2521,14 @@
                       "move"
                     ],
                     "default": "copy"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "file",
+                      "directory"
+                    ],
+                    "default": "file"
                   }
                 }
               }
@@ -2731,7 +2739,7 @@
     },
     "/v1/drive/transfer-jobs": {
       "post": {
-        "summary": "Queue a durable regular-file copy or cross-volume move",
+        "summary": "Queue a durable file or directory copy or cross-volume move",
         "responses": {
           "202": {
             "description": "Operator-scoped job data",
@@ -2762,7 +2770,7 @@
             "description": "Copy queue is full"
           },
           "501": {
-            "description": "Background moves require Linux"
+            "description": "Directory transfers and moves require Linux"
           }
         },
         "requestBody": {
@@ -2824,6 +2832,14 @@
                       "move"
                     ],
                     "default": "copy"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "file",
+                      "directory"
+                    ],
+                    "default": "file"
                   }
                 }
               }
@@ -4460,6 +4476,13 @@
             ],
             "format": "uuid",
             "description": "Reserved at publication for moves; confirmed in the source recycle bin after success."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "directory"
+            ]
           }
         }
       }

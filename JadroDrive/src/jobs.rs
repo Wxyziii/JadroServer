@@ -1,4 +1,4 @@
-//! Durable, single-worker regular-file transfers.
+//! Durable, single-worker file and directory transfers.
 
 use std::time::{Duration, Instant};
 
@@ -13,13 +13,21 @@ use sqlx::{FromRow, SqlitePool};
 use uuid::Uuid;
 
 use crate::{
-    DriveAuth, DriveState, Drives,
+    DriveAuth, DriveState, Drives, directory_transfer,
     error::{Api, ApiError},
     migration::{self, Checkpoint, Control, FileLocation, Migration, Operation},
     paths::checked_path,
 };
 
 const MAX_BACKGROUND_COPY: u64 = 64 * 1024 * 1024 * 1024;
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum EntryKind {
+    #[default]
+    File,
+    Directory,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +36,8 @@ struct NewCopy {
     destination: FileLocation,
     #[serde(default)]
     operation: Operation,
+    #[serde(default)]
+    kind: EntryKind,
 }
 
 #[derive(Serialize, FromRow)]
@@ -40,6 +50,7 @@ struct Job {
     destination_volume: String,
     destination_path: String,
     operation: String,
+    kind: String,
     source_recycle_id: Option<String>,
     state: String,
     bytes_copied: i64,
@@ -100,7 +111,16 @@ async fn submit<A: DriveAuth>(
     drive.select(Some(&data.destination.volume))?;
     let source = checked_path(&data.source.path, false)?;
     let destination = checked_path(&data.destination.path, false)?;
-    if data.source.volume == data.destination.volume && source == destination {
+    let kind = match data.kind {
+        EntryKind::File => "file",
+        EntryKind::Directory if !cfg!(target_os = "linux") => {
+            return Err(ApiError(StatusCode::NOT_IMPLEMENTED));
+        }
+        EntryKind::Directory => "directory",
+    };
+    if data.source.volume == data.destination.volume
+        && (source == destination || kind == "directory" && destination.starts_with(&source))
+    {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
     let operation = match data.operation {
@@ -115,14 +135,14 @@ async fn submit<A: DriveAuth>(
     };
     let id = Uuid::new_v4().to_string();
     let job = sqlx::query_as(
-        "INSERT INTO drive_copy_jobs(id,actor,source_volume,source_path,destination_volume,destination_path,operation)
-         SELECT ?,?,?,?,?,?,?
+        "INSERT INTO drive_copy_jobs(id,actor,source_volume,source_path,destination_volume,destination_path,operation,kind)
+         SELECT ?,?,?,?,?,?,?,?
          WHERE (SELECT count(*) FROM drive_copy_jobs WHERE state IN ('queued','running','publishing'))<32
          AND (SELECT count(*) FROM drive_copy_jobs WHERE actor=? AND state IN ('queued','running','publishing'))<4
          RETURNING *",
     )
         .bind(&id).bind(&actor).bind(data.source.volume).bind(data.source.path)
-        .bind(data.destination.volume).bind(data.destination.path).bind(operation).bind(&actor)
+        .bind(data.destination.volume).bind(data.destination.path).bind(operation).bind(kind).bind(&actor)
         .fetch_optional(&db).await.map_err(sql_error)?
         .ok_or(ApiError(StatusCode::TOO_MANY_REQUESTS))?;
     Ok((StatusCode::ACCEPTED, Json(job)))
@@ -288,7 +308,12 @@ async fn run(drive: &Drives, db: &SqlitePool, job: Job) -> Result<(), sqlx::Erro
         }),
     };
 
-    match migration::execute(drive, job.actor, request, control).await {
+    let result = if job.kind == "directory" {
+        directory_transfer::execute(drive, job.actor, request, control).await
+    } else {
+        migration::execute(drive, job.actor, request, control).await
+    };
+    match result {
         Ok(result) => {
             sqlx::query(
                 "UPDATE drive_copy_jobs SET state='succeeded',bytes_copied=?,sha256=?,bytes_per_second=NULL,updated_at=unixepoch()
@@ -382,6 +407,12 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
+        sqlx::raw_sql(include_str!(
+            "../../migrations/0008_drive_directory_jobs.sql"
+        ))
+        .execute(&db)
+        .await
+        .unwrap();
         for (id, state, cancel) in [
             ("before", "running", false),
             ("during", "publishing", false),

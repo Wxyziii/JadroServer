@@ -47,7 +47,7 @@ pub(crate) struct Migration {
 pub(crate) struct Outcome {
     pub(crate) bytes: u64,
     pub(crate) sha256: String,
-    source_recycle_id: Option<String>,
+    pub(crate) source_recycle_id: Option<String>,
 }
 
 fn compare_source(before: &Metadata, after: &Metadata) -> Api<()> {
@@ -86,7 +86,7 @@ pub(crate) struct Control {
     pub check: Box<dyn FnMut(Checkpoint) -> Api<()> + Send>,
 }
 
-fn stream_digest(
+pub(crate) fn stream_digest(
     source: impl Read,
     mut target: impl Write,
     size: u64,
