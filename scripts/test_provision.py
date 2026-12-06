@@ -22,9 +22,9 @@ class ProvisionTest(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     provision.verified_mount(Path("/srv/test"), "aa-bb")
 
-    def test_refuses_non_24_04_system(self):
+    def test_refuses_unqualified_ubuntu_release(self):
         with patch.object(provision.os, "geteuid", return_value=0, create=True), patch.object(
-            Path, "read_text", return_value='ID=ubuntu\nVERSION_ID="26.04"\n'
+            Path, "read_text", return_value='ID=ubuntu\nVERSION_ID="25.10"\n'
         ):
             with self.assertRaisesRegex(RuntimeError, "24.04"):
                 provision.assert_ubuntu()
