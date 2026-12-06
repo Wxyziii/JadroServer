@@ -189,5 +189,10 @@
     "state": "available",
     "capacity_bytes": 1000000000000,
     "available_bytes": 700000000000
+  },
+  "backup_run_health": {
+    "state": "stale",
+    "started_at": 1796515180,
+    "finished_at": null
   }
 }

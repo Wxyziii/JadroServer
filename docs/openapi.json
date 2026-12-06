@@ -2481,6 +2481,64 @@
           }
         }
       }
+    },
+    "/v1/backups/run-health": {
+      "get": {
+        "summary": "Check whether the latest backup record describes an active run",
+        "responses": {
+          "200": {
+            "description": "Administrator-only run health",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "state",
+                    "started_at",
+                    "finished_at"
+                  ],
+                  "properties": {
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "never_run",
+                        "running",
+                        "stale",
+                        "unverified",
+                        "succeeded",
+                        "failed"
+                      ]
+                    },
+                    "started_at": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    },
+                    "finished_at": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing credentials"
+          },
+          "403": {
+            "description": "Administrator authorization required"
+          },
+          "503": {
+            "description": "Latest run record cannot be read or validated"
+          }
+        }
+      }
     }
   },
   "components": {

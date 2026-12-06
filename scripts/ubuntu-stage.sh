@@ -111,6 +111,16 @@ if [[ "$recorded" != 1 ]]; then
     exit 1
 fi
 [[ "$(sqlite3 -readonly /var/lib/jadro-core/core.db "SELECT count(*) FROM audit WHERE action='backup.requested'")" == 1 ]]
+curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups/run-health" |
+    python3 -c 'import json,sys; run=json.load(sys.stdin); assert run["state"]=="succeeded" and run["finished_at"]>=run["started_at"]'
+[[ "$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$stage/ca.pem" "$base/v1/backups/run-health")" == 401 ]]
+status_file=/var/lib/jadro-backup-status/latest.json
+systemctl stop jadro-backup.service
+cp -p "$status_file" "$stage/backup-latest.json"
+echo '{"state":"running","phase":"backup","destination":"verified","started_at":1796515180,"finished_at":null,"exit_code":null}' > "$status_file"
+curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups/run-health" |
+    python3 -c 'import json,sys; assert json.load(sys.stdin)=={"state":"stale","started_at":1796515180,"finished_at":None}'
+cp -p "$stage/backup-latest.json" "$status_file"
 restic restore latest --target "$stage/restored"
 cmp -- "$stage/example.txt" "$stage/restored$stage/example.txt"
 restored_db="$stage/restored/var/lib/jadro-backup/core.db"
