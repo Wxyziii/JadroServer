@@ -8,9 +8,14 @@ test ! -e /var/lib/jadro-core
 workspace=$(pwd)
 stage=$(mktemp -d)
 mount_dir="$stage/backup"
+drive_mount=$(mktemp -d /mnt/jadro-ci-drive.XXXXXX)
 mkdir "$mount_dir"
 cleanup() {
     systemctl stop jadro-agent jadro-core || true
+    if mountpoint -q "$drive_mount"; then
+        umount "$drive_mount"
+    fi
+    rmdir -- "$drive_mount"
     if mountpoint -q "$mount_dir"; then
         umount "$mount_dir"
     fi
@@ -91,11 +96,48 @@ restored_db="$stage/restored/var/lib/jadro-backup/core.db"
 [[ "$(sqlite3 -readonly "$restored_db" 'PRAGMA integrity_check')" == ok ]]
 [[ "$(sqlite3 -readonly "$restored_db" 'SELECT count(*) FROM machines')" == 1 ]]
 
+truncate -s 128M "$stage/drive.img"
+mkfs.ext4 -q "$stage/drive.img"
+mount -o loop "$stage/drive.img" "$drive_mount"
+drive_uuid=$(findmnt --mountpoint "$drive_mount" -no UUID)
+test -n "$drive_uuid"
+install -d -m 0700 -o jadro-core -g jadro-core "$drive_mount/users"
+install -d -m 0755 /etc/systemd/system/jadro-core.service.d
+printf '[Service]\nReadWritePaths=%s/users\n' "$drive_mount" > /etc/systemd/system/jadro-core.service.d/drive.conf
+printf 'JADRO_DRIVE_MOUNT=%s\nJADRO_DRIVE_UUID=%s\n' "$drive_mount" "$drive_uuid" >> /etc/jadro/core.env
+systemctl daemon-reload
+
 for release in stage-b stage-a; do
     bash deploy/activate.sh "$release" "$base/readyz" "$stage/ca.pem"
     [[ "$(readlink /opt/jadro/current)" == "/opt/jadro/releases/$release" ]]
     systemctl is-active --quiet jadro-agent
 done
+
+python3 - "$base" "$stage" <<'PY'
+import json
+import ssl
+import sys
+import urllib.request
+from pathlib import Path
+
+base, stage = sys.argv[1:]
+tls = ssl.create_default_context(cafile=str(Path(stage) / "ca.pem"))
+admin = Path("/etc/jadro/core/admin-token").read_text().strip()
+def request(path, token=None, body=None):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    data = None if body is None else json.dumps(body).encode()
+    with urllib.request.urlopen(urllib.request.Request(base+path,data,headers),context=tls,timeout=5) as response:
+        return json.load(response) if response.status != 201 or path == "/v1/operators" else None
+
+credentials = {"username":"staging-member","password":__import__("secrets").token_urlsafe(24)}
+request("/v1/operators",admin,credentials | {"role":"member"})
+member = request("/v1/session",body=credentials)
+request("/v1/drive/directories",member["token"],{"path":"test"})
+assert request("/v1/drive/entries",member["token"])["items"][0]["name"] == "test"
+print("Drive worked under systemd on the UUID-verified staging mount")
+PY
 
 core_pid=$(systemctl show --property MainPID --value jadro-core)
 agent_pid=$(systemctl show --property MainPID --value jadro-agent)

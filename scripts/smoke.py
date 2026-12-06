@@ -1,6 +1,7 @@
 """Run both real binaries with a temporary SQLite database and local TLS."""
 import base64
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -106,6 +107,8 @@ def smoke(directory, binaries, stack):
     admin = secrets.token_hex(32)
     (directory / "admin").write_text(admin)
     (directory / "agent").write_text(secrets.token_hex(32))
+    drive_root = directory / "drive"
+    drive_root.mkdir()
     database = directory / "test.db"
     env = os.environ | {
         "JADRO_DATABASE_URL": f"sqlite://{database.as_posix()}",
@@ -114,6 +117,8 @@ def smoke(directory, binaries, stack):
         "JADRO_GRPC_BIND": f"127.0.0.1:{grpc}", "JADRO_GRPC_URL": f"https://localhost:{grpc}",
         "JADRO_TLS_CA": str(ca), "JADRO_AGENT_TOKEN_FILE": str(directory / "agent"),
         "JADRO_ENROLL_TOKEN_FILE": str(directory / "enrollment"),
+        "JADRO_DRIVE_DEV_ROOT": str(drive_root),
+        "JADRO_DRIVE_QUOTA_BYTES": "32768",
         "JADRO_BROWSER_ORIGIN": f"https://localhost:{http}",
         "RUST_LOG": "info", "JADRO_MACHINE_NAME": "smoke-agent", "JADRO_SAMPLE_SECONDS": "5",
     }
@@ -124,20 +129,23 @@ def smoke(directory, binaries, stack):
         env["JADRO_DOCKER_TEMPLATES"] = str(templates)
     tls = ssl.create_default_context(cafile=str(ca))
 
-    def request(path, token=None, body=None, method=None, status=200, extra=None, with_headers=False):
+    def request(path, token=None, body=None, method=None, status=200, extra=None, with_headers=False, raw=False):
         headers = {"Content-Type": "application/json"} | (extra or {})
         if token:
             headers["Authorization"] = "Bearer " + token
-        data = json.dumps(body).encode() if body is not None else None
+        data = body if isinstance(body, bytes) else (json.dumps(body).encode() if body is not None else None)
         req = urllib.request.Request(f"https://localhost:{http}{path}", data, headers, method=method)
         try:
             result = urllib.request.urlopen(req, context=tls, timeout=3)
         except urllib.error.HTTPError as error:
             result = error
         with result:
-            assert result.status == status, (path, result.status, status, result.read())
+            expected = status if isinstance(status, tuple) else (status,)
+            assert result.status in expected, (path, result.status, status)
             payload = result.read()
-            data = json.loads(payload) if payload else None
+            data = payload if raw else (json.loads(payload) if payload else None)
+            if isinstance(status, tuple):
+                return result.status
             return (data, result.headers) if with_headers else data
 
     def launch(name):
@@ -184,6 +192,29 @@ def smoke(directory, binaries, stack):
     request(path + "/telemetry", extra={"Cookie": cookie})
     request("/v1/session", extra={"Cookie": cookie, "Origin": "https://other.example"}, method="DELETE", status=403)
 
+    drive = "/v1/drive"
+    drive_user = request("/v1/operators", admin, {"username": "drive-user", "password": password, "role": "member"}, status=201)
+    drive_token = request("/v1/session", body={"username": drive_user["username"], "password": password})["token"]
+    request(drive + "/entries", token=admin, status=403)
+    request(drive + "/directories", drive_token, {"path": "docs"}, status=201)
+    request(drive + "/directories", drive_token, {"path": "../outside"}, status=400)
+    transfer_events = connect_events(stack, http, drive, drive_token, tls)
+    request(drive + "/uploads", drive_token, {"path":"oversized.bin","size":32769}, status=507)
+    upload = request(drive + "/uploads", drive_token, {"path": "docs/report.txt", "size": 12}, status=201)
+    upload_path = drive + "/uploads/" + upload["id"]
+    request(upload_path, native, status=404)
+    request(upload_path + "/complete", drive_token, {}, status=409)
+
+    def first_chunk():
+        return request(upload_path + "/bytes", drive_token, b"hello ", method="PATCH",
+                       extra={"Upload-Offset": "0", "Content-Type": "application/octet-stream"}, status=(204,409))
+
+    with ThreadPoolExecutor(max_workers=2) as tasks:
+        assert sorted(tasks.map(lambda _: first_chunk(), range(2))) == [204,409]
+    assert request(upload_path, drive_token)["offset"] == 6
+    progress = read_event(transfer_events)
+    assert progress == {"type": "drive.upload_progress",
+                        "data": {"id": upload["id"], "offset": 6, "size": 12}}
     stop(agent)
     browser_events = connect_events(stack, http, path, None, tls, cookie=cookie)
     incoming = connect_events(stack, http, path, operator["token"], tls)
@@ -202,6 +233,43 @@ def smoke(directory, binaries, stack):
     core = launch("jadro-core")
     wait(lambda: request("/readyz"))
     assert request(job_path, operator["token"])["state"] == "queued"
+    assert request(upload_path, drive_token)["offset"] == 6
+    request(upload_path + "/bytes", drive_token, b"world!", method="PATCH", status=204,
+            extra={"Upload-Offset": "6", "Content-Type": "application/octet-stream"})
+    workspace = drive_root / "users" / drive_user["id"] / "files"
+    collision = workspace / "docs" / "report.txt"
+    collision.write_text("external writer")
+    request(upload_path + "/complete", drive_token, {}, status=409)
+    assert collision.read_text() == "external writer"
+    collision.unlink()
+    request(upload_path + "/complete", drive_token, {}, status=201)
+    data = request(drive + "/files?path=docs/report.txt", drive_token, raw=True)
+    assert data == b"hello world!"
+    data, range_headers = request(drive + "/files?path=docs/report.txt", drive_token,
+                                  extra={"Range": "bytes=6-10"}, status=206, raw=True, with_headers=True)
+    assert data == b"world" and range_headers["Content-Range"] == "bytes 6-10/12"
+    assert request(drive + "/preview?path=docs/report.txt", drive_token)["text"] == "hello world!"
+    assert request(drive + "/entries?path=docs&contains=report", drive_token)["items"][0]["name"] == "report.txt"
+    request(drive + "/copy", drive_token, {"source":"docs/report.txt","destination":"copy.txt"}, status=201)
+    assert request(drive + "/usage", drive_token)["files_bytes"] == 24
+    larger = request(drive + "/uploads", drive_token, {"path": "pending.bin", "size": 16384}, status=201)
+    larger_path = drive + "/uploads/" + larger["id"]
+    request(larger_path + "/bytes", drive_token, b"x" * 16384, method="PATCH", status=204,
+            extra={"Upload-Offset": "0", "Content-Type": "application/octet-stream"})
+    request(larger_path, drive_token, method="DELETE", status=204)
+    if sys.platform.startswith("linux"):
+        files = drive_root / "users" / drive_user["id"] / "files"
+        outside = directory / "outside.txt"
+        outside.write_text("outside fixture")
+        (files / "outside-link").symlink_to(outside)
+        request(drive + "/files?path=outside-link", drive_token, status=403)
+        (files / "outside-dir").symlink_to(directory, target_is_directory=True)
+        request(drive + "/files?path=outside-dir/outside.txt", drive_token, status=(400,403))
+        request(drive + "/move", drive_token, {"source":"copy.txt","destination":"moved.txt"}, status=204)
+        trashed = request(drive + "/trash", drive_token, {"path":"moved.txt"}, status=201)
+        assert request(drive + "/trash", drive_token)["items"] == [trashed]
+        request(drive + "/trash/" + trashed["id"] + "/restore", drive_token, {}, status=204)
+        assert request(drive + "/files?path=moved.txt", drive_token, raw=True) == b"hello world!"
     (directory / "enrollment").unlink()
     agent = launch("jadro-agent")
 
@@ -267,7 +335,7 @@ def smoke(directory, binaries, stack):
                                           "jadro-test-pause-data"])
         assert json.loads(volume)[0]["Labels"]["org.jadro.template"] == "test-pause"
         print("Rootless Docker create, start, inspect, stats, logs, restart, stop and remove passed")
-    print("Enrollment, bearer and browser sessions, WebSocket delivery, scoped jobs, restart persistence, credential rotation, connectivity notifications and SQLite passed")
+    print("Enrollment, bearer and browser sessions, WebSocket delivery, scoped jobs, restart persistence, credential rotation, connectivity notifications, Drive transfers and SQLite passed")
     if os.name == "nt":
         ids = f"@({core.pid},{agent.pid})"
         sample = f"Get-Process -Id {ids}"

@@ -1,3 +1,6 @@
+#[path = "../drive.rs"]
+mod drive;
+
 #[path = "../connection.rs"]
 mod connection;
 
@@ -39,6 +42,7 @@ struct Core {
     admin_hash: String,
     events: broadcast::Sender<Event>,
     login: operator::LoginState,
+    drive: Option<drive::Drive>,
 }
 
 #[derive(Clone)]
@@ -1037,7 +1041,10 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|_| "180".into())
         .parse()?;
     ensure!((1..=3650).contains(&audit_days), "invalid audit retention");
+    let http: SocketAddr = setting("JADRO_HTTP_BIND")?.parse()?;
+    let grpc: SocketAddr = setting("JADRO_GRPC_BIND")?.parse()?;
     let core = Core {
+        drive: drive::Drive::configure(http, grpc)?,
         login: operator::LoginState::new(std::env::var("JADRO_BROWSER_ORIGIN").ok())?,
         db,
         admin_hash: digest(&secret_file("JADRO_ADMIN_TOKEN_FILE")?),
@@ -1047,9 +1054,8 @@ async fn main() -> Result<()> {
     let key = setting("JADRO_TLS_KEY")?;
     let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert, &key).await?;
     let identity = TlsIdentity::from_pem(tokio::fs::read(cert).await?, tokio::fs::read(key).await?);
-    let http: SocketAddr = setting("JADRO_HTTP_BIND")?.parse()?;
-    let grpc: SocketAddr = setting("JADRO_GRPC_BIND")?.parse()?;
     let router = Router::new()
+        .merge(drive::Drive::routes())
         .route("/v1/operators", post(operator::create))
         .route("/v1/operators/{id}", delete(operator::disable))
         .route(
@@ -1151,6 +1157,7 @@ mod tests {
             admin_hash: digest(&token()),
             events: broadcast::channel(8).0,
             login: operator::LoginState::new(None).unwrap(),
+            drive: None,
         };
         let first = token();
         let second = token();
