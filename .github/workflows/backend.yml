@@ -17,11 +17,17 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - run: cargo build --locked --release
+      - if: runner.os == 'Linux'
+        run: cargo build --locked --release
+      - if: runner.os == 'Windows'
+        run: cargo build --locked
       - if: runner.os == 'Windows'
         shell: pwsh
         run: Add-Content -LiteralPath $env:GITHUB_ENV -Value 'JADRO_TEST_OPENSSL=C:/Program Files/Git/usr/bin/openssl.exe'
-      - run: python scripts/smoke.py
+      - if: runner.os == 'Linux'
+        run: python scripts/smoke.py
+      - if: runner.os == 'Windows'
+        run: python scripts/smoke.py target/debug
       - if: runner.os == 'Linux'
         run: |
           bash -n deploy/install.sh

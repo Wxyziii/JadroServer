@@ -8,9 +8,14 @@ test ! -e /var/lib/jadro-core
 workspace=$(pwd)
 stage=$(mktemp -d)
 mount_dir="$stage/backup"
+drive_mount=$(mktemp -d /mnt/jadro-ci-drive.XXXXXX)
 mkdir "$mount_dir"
 cleanup() {
     systemctl stop jadro-agent jadro-core || true
+    if mountpoint -q "$drive_mount"; then
+        umount "$drive_mount"
+    fi
+    rmdir -- "$drive_mount"
     if mountpoint -q "$mount_dir"; then
         umount "$mount_dir"
     fi
@@ -37,7 +42,8 @@ openssl rand -hex 32 > /etc/jadro/agent/agent-token
 chgrp jadro-core /etc/jadro/core/admin-token
 chgrp jadro-agent /etc/jadro/agent/agent-token
 chmod 0640 /etc/jadro/core/admin-token /etc/jadro/agent/agent-token
-printf '%s\n' 'JADRO_SAMPLE_SECONDS=5' >> /etc/jadro/agent.env
+printf '%s\n' 'JADRO_SAMPLE_SECONDS=5' 'JADRO_MONITORED_UNITS=jadro-ci-failure.service' >> /etc/jadro/agent.env
+systemd-run --unit=jadro-ci-failure.service /bin/false
 systemctl start jadro-core
 base=https://localhost:8443
 curl_ready=(curl -fsS --retry 12 --retry-delay 1 --retry-connrefused --cacert "$stage/ca.pem")
@@ -56,6 +62,14 @@ for attempt in {1..30}; do
 done
 test -n "$machine"
 rm -- /etc/jadro/agent/enroll-token
+
+for attempt in {1..15}; do
+    failures=$(curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/machines/$machine/notifications" |
+        python3 -c 'import json,sys; print(sum(r["kind"]=="service.failed" and r["target"]=="jadro-ci-failure.service" for r in json.load(sys.stdin)["items"]))')
+    [[ "$failures" == 1 ]] && break
+    sleep 1
+done
+[[ "$failures" == 1 ]]
 
 # Only the temporary file inside this runner is formatted.
 truncate -s 256M "$stage/backup.img"
@@ -82,11 +96,48 @@ restored_db="$stage/restored/var/lib/jadro-backup/core.db"
 [[ "$(sqlite3 -readonly "$restored_db" 'PRAGMA integrity_check')" == ok ]]
 [[ "$(sqlite3 -readonly "$restored_db" 'SELECT count(*) FROM machines')" == 1 ]]
 
+truncate -s 128M "$stage/drive.img"
+mkfs.ext4 -q "$stage/drive.img"
+mount -o loop "$stage/drive.img" "$drive_mount"
+drive_uuid=$(findmnt --mountpoint "$drive_mount" -no UUID)
+test -n "$drive_uuid"
+install -d -m 0700 -o jadro-core -g jadro-core "$drive_mount/users"
+install -d -m 0755 /etc/systemd/system/jadro-core.service.d
+printf '[Service]\nReadWritePaths=%s/users\n' "$drive_mount" > /etc/systemd/system/jadro-core.service.d/drive.conf
+printf 'JADRO_DRIVE_MOUNT=%s\nJADRO_DRIVE_UUID=%s\n' "$drive_mount" "$drive_uuid" >> /etc/jadro/core.env
+systemctl daemon-reload
+
 for release in stage-b stage-a; do
     bash deploy/activate.sh "$release" "$base/readyz" "$stage/ca.pem"
     [[ "$(readlink /opt/jadro/current)" == "/opt/jadro/releases/$release" ]]
     systemctl is-active --quiet jadro-agent
 done
+
+python3 - "$base" "$stage" <<'PY'
+import json
+import ssl
+import sys
+import urllib.request
+from pathlib import Path
+
+base, stage = sys.argv[1:]
+tls = ssl.create_default_context(cafile=str(Path(stage) / "ca.pem"))
+admin = Path("/etc/jadro/core/admin-token").read_text().strip()
+def request(path, token=None, body=None):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    data = None if body is None else json.dumps(body).encode()
+    with urllib.request.urlopen(urllib.request.Request(base+path,data,headers),context=tls,timeout=5) as response:
+        return json.load(response) if response.status != 201 or path == "/v1/operators" else None
+
+credentials = {"username":"staging-member","password":__import__("secrets").token_urlsafe(24)}
+request("/v1/operators",admin,credentials | {"role":"member"})
+member = request("/v1/session",body=credentials)
+request("/v1/drive/directories",member["token"],{"path":"test"})
+assert request("/v1/drive/entries",member["token"])["items"][0]["name"] == "test"
+print("Drive worked under systemd on the UUID-verified staging mount")
+PY
 
 core_pid=$(systemctl show --property MainPID --value jadro-core)
 agent_pid=$(systemctl show --property MainPID --value jadro-agent)

@@ -192,6 +192,7 @@ def smoke(directory, binaries, stack):
     request(drive + "/entries", token=admin, status=403)
     request(drive + "/directories", drive_token, {"path": "docs"}, status=201)
     request(drive + "/directories", drive_token, {"path": "../outside"}, status=400)
+    transfer_events = connect_events(stack, http, drive, drive_token, tls)
     upload = request(drive + "/uploads", drive_token, {"path": "docs/report.txt", "size": 12}, status=201)
     upload_path = drive + "/uploads/" + upload["id"]
     request(upload_path, native, status=404)
@@ -204,6 +205,9 @@ def smoke(directory, binaries, stack):
     with ThreadPoolExecutor(max_workers=2) as tasks:
         assert sorted(tasks.map(lambda _: first_chunk(), range(2))) == [204,409]
     assert request(upload_path, drive_token)["offset"] == 6
+    progress = read_event(transfer_events)
+    assert progress == {"type": "drive.upload_progress",
+                        "data": {"id": upload["id"], "offset": 6, "size": 12}}
     stop(agent)
     browser_events = connect_events(stack, http, path, None, tls, cookie=cookie)
     incoming = connect_events(stack, http, path, operator["token"], tls)
@@ -225,6 +229,12 @@ def smoke(directory, binaries, stack):
     assert request(upload_path, drive_token)["offset"] == 6
     request(upload_path + "/bytes", drive_token, b"world!", method="PATCH", status=204,
             extra={"Upload-Offset": "6", "Content-Type": "application/octet-stream"})
+    workspace = drive_root / "users" / drive_user["id"] / "files"
+    collision = workspace / "docs" / "report.txt"
+    collision.write_text("external writer")
+    request(upload_path + "/complete", drive_token, {}, status=409)
+    assert collision.read_text() == "external writer"
+    collision.unlink()
     request(upload_path + "/complete", drive_token, {}, status=201)
     data = request(drive + "/files?path=docs/report.txt", drive_token, raw=True)
     assert data == b"hello world!"
@@ -235,6 +245,11 @@ def smoke(directory, binaries, stack):
     assert request(drive + "/entries?path=docs&contains=report", drive_token)["items"][0]["name"] == "report.txt"
     request(drive + "/copy", drive_token, {"source":"docs/report.txt","destination":"copy.txt"}, status=201)
     assert request(drive + "/usage", drive_token)["files_bytes"] == 24
+    larger = request(drive + "/uploads", drive_token, {"path": "pending.bin", "size": 16384}, status=201)
+    larger_path = drive + "/uploads/" + larger["id"]
+    request(larger_path + "/bytes", drive_token, b"x" * 16384, method="PATCH", status=204,
+            extra={"Upload-Offset": "0", "Content-Type": "application/octet-stream"})
+    request(larger_path, drive_token, method="DELETE", status=204)
     if sys.platform.startswith("linux"):
         files = drive_root / "users" / drive_user["id"] / "files"
         outside = directory / "outside.txt"
