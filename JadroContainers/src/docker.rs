@@ -2,23 +2,85 @@ use crate::contract::{Operation, valid_template};
 use anyhow::{Context, Result, ensure};
 use jadro_common::valid_token;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf, process::Stdio, time::Duration};
-use tokio::{io::AsyncReadExt, process::Command};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+};
 
 const OUTPUT_LIMIT: usize = 8000;
 const TOTAL_MEMORY_MB: u64 = 4096;
 const TOTAL_MILLI_CPUS: u64 = 2000;
 
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Engine {
+    #[default]
+    Container,
+    Compose,
+}
+
+impl Engine {
+    fn is_container(&self) -> bool {
+        *self == Self::Container
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Template {
     image: String,
+    #[serde(default, skip_serializing_if = "Engine::is_container")]
+    engine: Engine,
     memory_mb: u64,
     milli_cpus: u64,
     #[serde(default)]
     restart_unless_stopped: bool,
     #[serde(default)]
     persistent_data: bool,
+}
+
+impl Template {
+    fn compose(
+        &self,
+        template: &str,
+        name: &str,
+        fingerprint: &str,
+        volume: Option<&str>,
+    ) -> Value {
+        let memory = format!("{}m", self.memory_mb);
+        let restart = if self.restart_unless_stopped {
+            "unless-stopped"
+        } else {
+            "no"
+        };
+        let mut service = json!({
+            "image": self.image,
+            "container_name": name,
+            "network_mode": "none",
+            "cap_drop": ["ALL"],
+            "security_opt": ["no-new-privileges:true"],
+            "mem_limit": memory,
+            "memswap_limit": memory,
+            "cpus": self.milli_cpus as f64 / 1000.0,
+            "pids_limit": 128,
+            "read_only": true,
+            "tmpfs": ["/tmp:rw,noexec,nosuid,size=32m"],
+            "user": "65532:65532",
+            "logging": {"driver": "json-file", "options": {"max-size": "2m", "max-file": "2"}},
+            "restart": restart,
+            "labels": {"org.jadro.template": template, "org.jadro.fingerprint": fingerprint},
+        });
+        if volume.is_some() {
+            service["volumes"] = json!(["data:/data"]);
+        }
+        let mut project = json!({"services": {"workload": service}});
+        if let Some(volume) = volume {
+            project["volumes"] = json!({"data": {"external": true, "name": volume}});
+        }
+        project
+    }
 }
 
 pub struct Docker {
@@ -79,7 +141,7 @@ impl Docker {
             valid_socket(&socket),
             "expected a local rootless Docker socket in /run/user/UID"
         );
-        let docker = Self { socket, templates };
+        let mut docker = Self { socket, templates };
         let options = docker
             .command(
                 &["info", "--format", "{{json .SecurityOptions}}"],
@@ -101,7 +163,21 @@ impl Docker {
                 "Docker daemon cannot enforce required limits"
             );
         }
-        Ok(Some(docker))
+        if docker
+            .templates
+            .values()
+            .any(|template| template.engine == Engine::Compose)
+            && docker
+                .command(&["compose", "version", "--short"], Duration::from_secs(5))
+                .await
+                .is_err()
+        {
+            tracing::warn!("Compose is unavailable; omitting Compose templates");
+            docker
+                .templates
+                .retain(|_, template| template.engine.is_container());
+        }
+        Ok((!docker.templates.is_empty()).then_some(docker))
     }
 
     pub fn names(&self) -> Vec<String> {
@@ -149,6 +225,19 @@ impl Docker {
             if let Some(id) = id {
                 return Ok(id.to_owned());
             }
+            let volume = if template.persistent_data {
+                let volume = format!("{name}-data");
+                self.ensure_volume(&volume, template_id).await?;
+                Some(volume)
+            } else {
+                None
+            };
+            if template.engine == Engine::Compose {
+                let project = template.compose(template_id, &name, &fingerprint, volume.as_deref());
+                return self
+                    .compose_create(&name, template_id, &fingerprint, &project)
+                    .await;
+            }
             let memory = format!("{}m", template.memory_mb);
             let cpus = format!(
                 "{}.{:03}",
@@ -191,13 +280,7 @@ impl Docker {
                 "--restart",
                 restart,
             ];
-            let mount = if template.persistent_data {
-                let volume = format!("{name}-data");
-                self.ensure_volume(&volume, template_id).await?;
-                Some(format!("type=volume,src={volume},dst=/data"))
-            } else {
-                None
-            };
+            let mount = volume.map(|volume| format!("type=volume,src={volume},dst=/data"));
             if let Some(mount) = &mount {
                 create.extend(["--mount", mount]);
             }
@@ -228,6 +311,52 @@ impl Docker {
         self.command(arguments, Duration::from_secs(18)).await
     }
 
+    async fn compose_create(
+        &self,
+        name: &str,
+        template: &str,
+        fingerprint: &str,
+        project: &Value,
+    ) -> Result<String> {
+        let input = serde_json::to_vec(project)?;
+        let compose = [
+            "compose",
+            "--project-name",
+            name,
+            "--project-directory",
+            "/",
+            "--env-file",
+            "/dev/null",
+            "-f",
+            "-",
+        ];
+        let validate = [compose.as_slice(), &["config", "--quiet"]].concat();
+        self.command_with_input(&validate, Some(&input), Duration::from_secs(5))
+            .await?;
+        let create = [
+            compose.as_slice(),
+            &["create", "--no-build", "--pull", "never", "--no-recreate"],
+        ]
+        .concat();
+        self.command_with_input(&create, Some(&input), Duration::from_secs(15))
+            .await?;
+        let metadata = self.command(
+            &["container", "inspect", "--format",
+              "{{.Id}} {{index .Config.Labels \"org.jadro.template\"}} {{index .Config.Labels \"org.jadro.fingerprint\"}}", name],
+            Duration::from_secs(5),
+        ).await?;
+        let fields: Vec<_> = metadata.split_whitespace().collect();
+        ensure!(
+            fields.len() == 3
+                && fields[1] == template
+                && fields[2] == fingerprint
+                && fields[0].len() == 64
+                && fields[0].bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "Compose container is not owned by this template"
+        );
+        Ok(fields[0].to_owned())
+    }
+
     async fn ensure_volume(&self, volume: &str, template: &str) -> Result<()> {
         let label = format!("org.jadro.template={template}");
         self.command(
@@ -256,12 +385,25 @@ impl Docker {
     }
 
     async fn command(&self, arguments: &[&str], max_duration: Duration) -> Result<String> {
+        self.command_with_input(arguments, None, max_duration).await
+    }
+
+    async fn command_with_input(
+        &self,
+        arguments: &[&str],
+        input: Option<&[u8]>,
+        max_duration: Duration,
+    ) -> Result<String> {
         let host = format!("unix://{}", self.socket);
         let mut child = Command::new("/usr/bin/docker")
             .env_clear()
             .args(["--host", &host])
             .args(arguments)
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
@@ -269,6 +411,13 @@ impl Docker {
         let stdout = child.stdout.take().context("Docker output pipe missing")?;
         let mut output = Vec::new();
         let result = tokio::time::timeout(max_duration, async {
+            if let Some(input) = input {
+                let mut stdin = child
+                    .stdin
+                    .take()
+                    .ok_or_else(|| std::io::Error::other("Docker input pipe missing"))?;
+                stdin.write_all(input).await?;
+            }
             stdout
                 .take(OUTPUT_LIMIT as u64 + 1)
                 .read_to_end(&mut output)
@@ -314,6 +463,22 @@ fn valid_socket(socket: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compose_configuration_preserves_isolation_and_existing_template_fingerprints() {
+        let old = serde_json::json!({
+            "image":"test@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "memory_mb":64,"milli_cpus":200,"restart_unless_stopped":false,"persistent_data":true,
+        });
+        let direct: super::Template = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&direct).unwrap(), old);
+        let project = direct.compose("test", "jadro-test", "known", Some("jadro-test-data"));
+        let service = &project["services"]["workload"];
+        assert_eq!(service["network_mode"], "none");
+        assert_eq!(service["read_only"], true);
+        assert!(service.get("build").is_none() && service.get("ports").is_none());
+        assert_eq!(project["volumes"]["data"]["external"], true);
+    }
 
     #[test]
     fn restricts_daemon_and_pins_images() {
