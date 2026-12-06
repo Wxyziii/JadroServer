@@ -3230,6 +3230,187 @@
           }
         }
       }
+    },
+    "/v1/backups/retention": {
+      "get": {
+        "summary": "Read the requested backup retention policy",
+        "responses": {
+          "200": {
+            "description": "Requested policy, or null to use host defaults",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "policy"
+                  ],
+                  "properties": {
+                    "policy": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "daily",
+                            "weekly",
+                            "monthly"
+                          ],
+                          "properties": {
+                            "daily": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 99
+                            },
+                            "weekly": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 99
+                            },
+                            "monthly": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 99
+                            }
+                          }
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Credentials required"
+          },
+          "403": {
+            "description": "Administrator required"
+          },
+          "404": {
+            "description": "Retention management is disabled"
+          },
+          "503": {
+            "description": "Policy cannot be stored or read"
+          }
+        }
+      },
+      "put": {
+        "summary": "Set a confirmed backup retention policy",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "policy",
+                  "confirm"
+                ],
+                "properties": {
+                  "policy": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "daily",
+                      "weekly",
+                      "monthly"
+                    ],
+                    "properties": {
+                      "daily": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 99
+                      },
+                      "weekly": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 99
+                      },
+                      "monthly": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 99
+                      }
+                    }
+                  },
+                  "confirm": {
+                    "const": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Stored policy to apply in the next retention phase",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "policy"
+                  ],
+                  "properties": {
+                    "policy": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "daily",
+                            "weekly",
+                            "monthly"
+                          ],
+                          "properties": {
+                            "daily": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 99
+                            },
+                            "weekly": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 99
+                            },
+                            "monthly": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 99
+                            }
+                          }
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing confirmation or invalid counts"
+          },
+          "401": {
+            "description": "Credentials required"
+          },
+          "403": {
+            "description": "Administrator required"
+          },
+          "404": {
+            "description": "Retention management is disabled"
+          },
+          "503": {
+            "description": "Policy cannot be stored or read"
+          }
+        }
+      }
     }
   },
   "components": {

@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import stat
 import tempfile
 import time
 
@@ -75,8 +76,33 @@ def write_record(status_dir, name, record):
         Path(filename).unlink(missing_ok=True)
 
 
+def requested_retention():
+    # Core can supply only three bounded integers. Never interpret it as shell input.
+    try:
+        fd = os.open("/var/lib/jadro-backup-requests/retention.json",
+                     os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return
+    with os.fdopen(fd, "rb") as policy:
+        if not stat.S_ISREG(os.fstat(policy.fileno()).st_mode):
+            raise ValueError("retention policy must be a regular file")
+        data = policy.read(513)
+    if len(data) > 512:
+        raise ValueError("retention policy exceeds size limit")
+    decoded = json.loads(data)
+    fields = ("daily", "weekly", "monthly")
+    if not isinstance(decoded, dict) or decoded.keys() != set(fields):
+        raise ValueError("invalid retention policy fields")
+    values = [decoded[key] for key in fields]
+    if any(type(value) is not int or not 1 <= value <= 99 for value in values):
+        raise ValueError("invalid retention counts")
+    print(*values)
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "append-history":
         append_history(sys.argv[2])
+    elif sys.argv[1] == "requested-retention":
+        requested_retention()
     else:
         publish(sys.argv[1], sys.argv[2], tuple(map(int, sys.argv[3:])))

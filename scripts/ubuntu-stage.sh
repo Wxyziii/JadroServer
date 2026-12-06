@@ -86,7 +86,7 @@ curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups
     python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["available_bytes"]>0 and d["retention"]=={"daily":7,"weekly":4,"monthly":6} and d["snapshots"]'
 curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups/history" |
     python3 -c 'import json,sys; x=json.load(sys.stdin)["items"]; assert [run["state"] for run in x[:3]]==["succeeded","failed","succeeded"] and x[1]["destination"]=="unverified"'
-printf '[Service]\nEnvironment=JADRO_BACKUP_MANUAL=1\nReadWritePaths=/var/lib/jadro-backup-requests\n' > /etc/systemd/system/jadro-core.service.d/70-jadro-backup-requests.conf
+printf '[Service]\nEnvironment=JADRO_BACKUP_MANUAL=1\nEnvironment=JADRO_BACKUP_MANAGE_RETENTION=1\nReadWritePaths=/var/lib/jadro-backup-requests\n' > /etc/systemd/system/jadro-core.service.d/70-jadro-backup-requests.conf
 systemctl daemon-reload
 printf '[Service]\nEnvironment=JADRO_BACKUP_STATUS_MOUNT=%s\nEnvironment=JADRO_BACKUP_STATUS_UUID=%s\n' \
     "$mount_dir" "$uuid" > /etc/systemd/system/jadro-core.service.d/71-jadro-backup-destination.conf
@@ -95,6 +95,16 @@ systemctl enable --now jadro-backup-request.path
 systemctl restart jadro-core
 curl -fsS --retry 10 --retry-connrefused --retry-delay 1 --cacert "$stage/ca.pem" "$base/readyz"
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$stage/ca.pem" -X POST "$base/v1/backups/runs")" == 401 ]]
+printf '\nJADRO_BACKUP_MANAGED_RETENTION=1\n' >> /etc/jadro/backup.env
+retention_url="$base/v1/backups/retention"
+curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$retention_url" |
+    python3 -c 'import json,sys; assert json.load(sys.stdin)=={"policy":None}'
+disabled_code=$(curl -sS -o /dev/null -w '%{http_code}' --config "$stage/curl.conf" --cacert "$stage/ca.pem" \
+    -X PUT -H 'Content-Type: application/json' -d '{"policy":{"daily":8,"weekly":4,"monthly":6},"confirm":false}' "$retention_url")
+[[ "$disabled_code" == 400 ]]
+curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" \
+    -X PUT -H 'Content-Type: application/json' -d '{"policy":{"daily":8,"weekly":4,"monthly":6},"confirm":true}' "$retention_url" |
+    python3 -c 'import json,sys; assert json.load(sys.stdin)["policy"]["daily"]==8'
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' --config "$stage/curl.conf" --cacert "$stage/ca.pem" -X POST "$base/v1/backups/runs")" == 202 ]]
 curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups/destination" |
     python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["state"]=="available" and d["capacity_bytes"]>=d["available_bytes"]>0'
@@ -121,6 +131,8 @@ echo '{"state":"running","phase":"backup","destination":"verified","started_at":
 curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups/run-health" |
     python3 -c 'import json,sys; assert json.load(sys.stdin)=={"state":"stale","started_at":1796515180,"finished_at":None}'
 cp -p "$stage/backup-latest.json" "$status_file"
+curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups/inventory" |
+    python3 -c 'import json,sys; assert json.load(sys.stdin)["retention"]=={"daily":8,"weekly":4,"monthly":6}'
 restic restore latest --target "$stage/restored"
 cmp -- "$stage/example.txt" "$stage/restored$stage/example.txt"
 restored_db="$stage/restored/var/lib/jadro-backup/core.db"

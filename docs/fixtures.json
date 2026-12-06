@@ -310,5 +310,12 @@
         "updated_at": 1796515180
       }
     ]
+  },
+  "backup_requested_retention": {
+    "policy": {
+      "daily": 8,
+      "weekly": 4,
+      "monthly": 6
+    }
   }
 }
