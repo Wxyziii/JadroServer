@@ -1,0 +1,21 @@
+{
+  "event": {
+    "type": "job.updated",
+    "machine_id": "00000000-0000-4000-8000-000000000001",
+    "data": {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "state": "succeeded"
+    }
+  },
+  "telemetry": {
+    "id": 1,
+    "recorded_at": 1796515200,
+    "sample": {
+      "cpu_percent": 2.5,
+      "memory_used_bytes": 1073741824,
+      "gpu": null,
+      "disks": [],
+      "interfaces": []
+    }
+  }
+}

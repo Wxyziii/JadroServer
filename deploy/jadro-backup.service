@@ -1,0 +1,9 @@
+[Unit]
+Description=Jadro selective Restic backup
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/jadro/backup.env
+ExecStart=/opt/jadro/tools/backup
+UMask=0077
+Nice=10

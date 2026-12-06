@@ -1,0 +1,15 @@
+# Ubuntu 24.04 LTS deployment
+
+Use a fresh Noble staging host. Install ca-certificates, curl, openssl, sqlite3 and restic. Put the Core database under /var/lib/jadro-core on the SSD. Use separately mounted storage for user files, games, containers, repositories and media.
+
+1. Build and test the Linux binaries. Stage the release with bash deploy/install.sh --fresh-host RELEASE_ID BIN_DIR as root.
+2. Provision a trusted TLS chain with SANs for the chosen service names. Configure Core and Agent using the supplied environment examples. Generate distinct admin and Agent secrets using OpenSSL rand with 32 random bytes in hex. Give the corresponding service group read access to its files and keep root ownership.
+3. Enable and start jadro-core, then query /readyz with the trusted CA. Issue an enrollment token and place it in the Agent enrollment file. Start jadro-agent and verify inventory and telemetry. Remove the enrollment file after successful registration.
+4. Restrict management access to loopback or explicitly authorized private LAN and tailnet peers. Test both address families. Docker supports Noble and its Compose plugin. Review Docker port publishing separately from UFW. Configure individual Samba share bindings and validate with testparm. [Docker](https://docs.docker.com/engine/install/ubuntu/) · [Tailscale](https://tailscale.com/docs/install/linux)
+5. Initialize an encrypted Restic repository on the USB filesystem. Configure the service using the variables required by deploy/backup.sh. Choose an absolute-path allowlist of selected data. The script captures SQLite through the online backup API. Quiesce active game worlds or supply their application-consistent exports. Test the backup service and restore before enabling the timer.
+
+## Upgrade, rollback and removal
+
+Back up the database, stage the new release and stop both services. Atomically replace the /opt/jadro/current symlink, start Core and verify readiness, then start Agent. Roll back with the previous link and restore the verified pre-upgrade database if schema compatibility changed. Move the stopped DB, WAL and SHM aside together before restoring.
+
+Disable and stop Core, Agent and the backup timer for uninstall. Wait for any running backup, remove the service files, then reload systemd. Retain the database, credentials and backup repository under the operator's retention policy.

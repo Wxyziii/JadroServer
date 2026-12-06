@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the selective Jadro backup overnight
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

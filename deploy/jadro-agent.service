@@ -1,0 +1,23 @@
+[Unit]
+Description=Jadro Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=jadro-agent
+Group=jadro-agent
+EnvironmentFile=/etc/jadro/agent.env
+ExecStart=/opt/jadro/current/jadro-agent
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=100
+
+[Install]
+WantedBy=multi-user.target
