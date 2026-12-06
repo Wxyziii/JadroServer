@@ -8,6 +8,7 @@ mod paths;
 mod quota;
 mod storage;
 mod transfer;
+mod volumes;
 
 use std::future::Future;
 
@@ -19,7 +20,8 @@ use axum::{
 };
 
 use error::{Api, ApiError};
-pub use storage::Drive;
+use storage::Drive;
+pub use volumes::Drives;
 
 const MAX_LIST_ENTRIES: usize = 50_000;
 
@@ -38,30 +40,39 @@ pub trait DriveAuth: Clone + Send + Sync + 'static {
 
 #[derive(Clone)]
 struct DriveState<A> {
-    drive: Option<Drive>,
+    drive: Option<Drives>,
     auth: A,
 }
 
 impl<A: DriveAuth> DriveState<A> {
     async fn access(&self, headers: &HeaderMap) -> Api<(Drive, String)> {
-        let drive = self.drive.clone().ok_or(ApiError(StatusCode::NOT_FOUND))?;
+        let drives = self.drive.as_ref().ok_or(ApiError(StatusCode::NOT_FOUND))?;
         let actor = self.auth.operator_id(headers).await.map_err(ApiError)?;
         if actor.contains('/') || paths::checked_path(&actor, false).is_err() {
             return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR));
         }
-        Ok((drive, actor))
+        let selected = headers
+            .get("jadro-drive-volume")
+            .map(|value| {
+                value
+                    .to_str()
+                    .map_err(|_| ApiError(StatusCode::BAD_REQUEST))
+            })
+            .transpose()?;
+        Ok((drives.select(selected)?, actor))
     }
 }
 
 /// Mount Drive's versioned routes using the server's operator-session provider.
 ///
 /// Pass `None` when storage is disabled. Requests then return 404.
-pub fn routes<S, A>(drive: Option<Drive>, auth: A) -> Router<S>
+pub fn routes<S, A>(drive: Option<Drives>, auth: A) -> Router<S>
 where
     A: DriveAuth,
     S: Clone + Send + Sync + 'static,
 {
     Router::new()
+        .route("/v1/drive/volumes", get(volumes::list::<A>))
         .route("/v1/drive/entries", get(listing::entries::<A>))
         .route("/v1/drive/search", get(listing::search::<A>))
         .route("/v1/drive/usage", get(quota::usage::<A>))

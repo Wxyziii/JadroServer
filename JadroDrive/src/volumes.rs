@@ -1,0 +1,261 @@
+use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
+
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+};
+use cap_std::{ambient_authority, fs::Dir};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{
+    Drive, DriveAuth, DriveState,
+    error::{Api, ApiError},
+};
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Root {
+    path: PathBuf,
+    #[serde(default)]
+    uuid: Option<String>,
+}
+
+impl Root {
+    pub(crate) fn open(&self) -> Result<Dir> {
+        let root = Dir::open_ambient_dir(&self.path, ambient_authority())?;
+        if let Some(uuid) = &self.uuid {
+            verify_mount(&root, &self.path, uuid)?;
+        }
+        Ok(root)
+    }
+
+    pub(crate) fn users(&self) -> Result<Dir> {
+        use cap_fs_ext::DirExt;
+        let root = self.open()?;
+        if self.uuid.is_none() {
+            root.create_dir_all("users")?;
+        }
+        Ok(root.open_dir_nofollow("users")?)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn verify_mount(root: &Dir, path: &std::path::Path, uuid: &str) -> Result<()> {
+    use std::{os::fd::AsRawFd, process::Command};
+
+    #[derive(Deserialize)]
+    struct Mounts {
+        filesystems: Vec<Mount>,
+    }
+
+    #[derive(Deserialize)]
+    struct Mount {
+        id: u64,
+        uuid: Option<String>,
+        #[serde(rename = "fs-options")]
+        options: String,
+    }
+
+    let result = Command::new("/usr/bin/findmnt")
+        .args(["--json", "--mountpoint"])
+        .arg(path)
+        .args(["--output", "ID,UUID,FS-OPTIONS"])
+        .output()?;
+    ensure!(result.status.success(), "Drive mount missing");
+    let mounts: Mounts = serde_json::from_slice(&result.stdout)?;
+    let [mount] = mounts.filesystems.as_slice() else {
+        anyhow::bail!("ambiguous Drive mount");
+    };
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", root.as_raw_fd()))?;
+    let id = info
+        .lines()
+        .find_map(|line| line.strip_prefix("mnt_id:"))
+        .and_then(|value| value.trim().parse().ok());
+    ensure!(
+        Some(mount.id) == id
+            && mount.uuid.as_deref() == Some(uuid)
+            && mount.options.split(',').any(|option| option == "rw"),
+        "Drive mount changed or is read-only"
+    );
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn verify_mount(_: &Dir, _: &std::path::Path, _: &str) -> Result<()> {
+    anyhow::bail!("verified Drive mounts require Linux")
+}
+
+#[cfg(target_os = "linux")]
+fn capacity(root: &Dir) -> Option<(u64, u64)> {
+    let stats = rustix::fs::fstatvfs(root).ok()?;
+    Some((
+        stats.f_blocks.checked_mul(stats.f_frsize)?,
+        stats.f_bavail.checked_mul(stats.f_frsize)?,
+    ))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn capacity(_: &Dir) -> Option<(u64, u64)> {
+    None
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    name: String,
+    #[serde(default)]
+    shares_backup_device: bool,
+    root: Root,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Configuration {
+    default: String,
+    volumes: BTreeMap<String, Entry>,
+}
+
+/// Configured Drive volumes, each with an independent workspace and transfer stream.
+#[derive(Clone)]
+pub struct Drives {
+    default: String,
+    volumes: BTreeMap<String, (Entry, Drive)>,
+}
+
+impl Drives {
+    /// Load the on-disk volume configuration or the existing single-root configuration.
+    pub fn configure(http: SocketAddr, grpc: SocketAddr) -> Result<Option<Self>> {
+        let production = std::env::var_os("JADRO_DRIVE_MOUNT");
+        let development = std::env::var_os("JADRO_DRIVE_DEV_ROOT");
+        let registry = std::env::var_os("JADRO_DRIVE_VOLUMES_FILE");
+        let configuration = match (production, development, registry) {
+            (None, None, None) => return Ok(None),
+            (Some(path), None, None) => Configuration::single(Root {
+                path: path.into(),
+                uuid: Some(std::env::var("JADRO_DRIVE_UUID").context("missing JADRO_DRIVE_UUID")?),
+            }),
+            (None, Some(path), None) => {
+                ensure!(
+                    http.ip().is_loopback() && grpc.ip().is_loopback(),
+                    "development Drive requires loopback listeners"
+                );
+                Configuration::single(Root {
+                    path: std::fs::canonicalize(path)?,
+                    uuid: None,
+                })
+            }
+            (None, None, Some(path)) => {
+                let file = std::fs::read(path)?;
+                ensure!(
+                    file.len() <= 65536,
+                    "Drive volume configuration is too large"
+                );
+                let configuration: Configuration = serde_json::from_slice(&file)?;
+                ensure!(
+                    configuration
+                        .volumes
+                        .values()
+                        .all(|entry| entry.root.uuid.is_some()),
+                    "configured Drive volumes require filesystem UUIDs"
+                );
+                configuration
+            }
+            _ => anyhow::bail!("configure one Drive storage mode"),
+        };
+        Ok(Some(Self::from_configuration(configuration)?))
+    }
+
+    fn from_configuration(configuration: Configuration) -> Result<Self> {
+        let Configuration { default, volumes } = configuration;
+        ensure!(
+            volumes.contains_key(&default) && volumes.len() <= 32,
+            "invalid Drive volume registry"
+        );
+        let mut paths = std::collections::BTreeSet::new();
+        let mut uuids = std::collections::BTreeSet::new();
+        let mut configured = BTreeMap::new();
+        for (id, entry) in volumes {
+            ensure!(
+                !id.is_empty()
+                    && id.len() <= 48
+                    && id.bytes().all(|byte| byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || byte == b'-')
+                    && !entry.name.trim().is_empty()
+                    && entry.name.len() <= 100
+                    && entry.root.path.is_absolute()
+                    && paths.insert(entry.root.path.clone()),
+                "invalid or duplicate Drive volume"
+            );
+            if let Some(uuid) = &entry.root.uuid {
+                ensure!(
+                    cfg!(target_os = "linux")
+                        && !uuid.trim().is_empty()
+                        && uuids.insert(uuid.clone()),
+                    "invalid or duplicate Drive filesystem UUID"
+                );
+            }
+            let drive = Drive::new(entry.root.clone())?;
+            configured.insert(id, (entry, drive));
+        }
+        Ok(Self {
+            default,
+            volumes: configured,
+        })
+    }
+
+    pub(crate) fn select(&self, id: Option<&str>) -> Api<Drive> {
+        self.volumes
+            .get(id.unwrap_or(&self.default))
+            .map(|(_, drive)| drive.clone())
+            .ok_or(ApiError(StatusCode::NOT_FOUND))
+    }
+}
+
+impl Configuration {
+    fn single(root: Root) -> Self {
+        Self {
+            default: "primary".into(),
+            volumes: BTreeMap::from([(
+                "primary".into(),
+                Entry {
+                    name: "Primary storage".into(),
+                    shares_backup_device: false,
+                    root,
+                },
+            )]),
+        }
+    }
+}
+
+pub(crate) async fn list<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    headers: HeaderMap,
+) -> Api<Json<Value>> {
+    let drives = state.drive.ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    state.auth.operator_id(&headers).await.map_err(ApiError)?;
+    tokio::task::spawn_blocking(move || {
+        let mut available_bytes = 0u64;
+        let items: Vec<_> = drives
+            .volumes
+            .iter()
+            .map(|(id, (entry, _))| {
+                let root = entry.root.users().ok();
+                let space = root.as_ref().and_then(capacity);
+                if let Some((_, available)) = space {
+                    available_bytes = available_bytes.saturating_add(available);
+                }
+                json!({"id":id, "name":entry.name, "available":root.is_some(),
+                   "capacity_bytes":space.map(|(total, _)| total),
+                   "available_bytes":space.map(|(_, available)| available),
+                   "shares_backup_device":entry.shares_backup_device})
+            })
+            .collect();
+        Json(json!({"default":drives.default,"available_bytes":available_bytes,"items":items}))
+    })
+    .await
+    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
+}
