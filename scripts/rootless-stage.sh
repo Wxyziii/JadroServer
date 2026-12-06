@@ -39,6 +39,12 @@ cleanup() {
     sudo loginctl disable-linger "$account" || true
 }
 trap cleanup EXIT
+"${rootless[@]}" test -w "$runtime"
+"${rootless[@]}" bash -c '
+    config="$XDG_CONFIG_HOME/systemd/user/docker.service.d"
+    mkdir -p "$config"
+    printf "[Service]\nEnvironment=XDG_RUNTIME_DIR=%s\nEnvironment=HOME=%s\n" "$XDG_RUNTIME_DIR" "$HOME" > "$config/staging.conf"
+'
 if ! "${rootless[@]}" bash -c 'cd -- "$HOME"; exec /usr/bin/dockerd-rootless-setuptool.sh install --force'; then
     sudo journalctl "_UID=$uid" _SYSTEMD_USER_UNIT=docker.service --no-pager -n 60
     exit 1
