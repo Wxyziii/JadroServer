@@ -22,14 +22,14 @@ use crate::{
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FileLocation {
-    volume: String,
-    path: String,
+pub(crate) struct FileLocation {
+    pub(crate) volume: String,
+    pub(crate) path: String,
 }
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Operation {
+pub(crate) enum Operation {
     Copy,
     Move,
 }
@@ -37,15 +37,15 @@ enum Operation {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Migration {
-    source: FileLocation,
-    destination: FileLocation,
-    operation: Operation,
+    pub(crate) source: FileLocation,
+    pub(crate) destination: FileLocation,
+    pub(crate) operation: Operation,
 }
 
 #[derive(Serialize)]
 pub(crate) struct Outcome {
-    bytes: u64,
-    sha256: String,
+    pub(crate) bytes: u64,
+    pub(crate) sha256: String,
     source_recycle_id: Option<String>,
 }
 
@@ -66,7 +66,24 @@ fn compare_source(before: &Metadata, after: &Metadata) -> Api<()> {
     Ok(())
 }
 
-fn stream_digest(source: impl Read, mut target: impl Write, size: u64) -> Api<String> {
+pub(crate) enum Checkpoint {
+    Copying { bytes: u64, total: u64 },
+    Verifying,
+    Publishing { bytes: u64, sha256: String },
+}
+
+pub(crate) struct Control {
+    pub limit: u64,
+    pub job: Option<String>,
+    pub check: Box<dyn FnMut(Checkpoint) -> Api<()> + Send>,
+}
+
+fn stream_digest(
+    source: impl Read,
+    mut target: impl Write,
+    size: u64,
+    mut progress: impl FnMut(u64) -> Api<()>,
+) -> Api<String> {
     let mut reader = source.take(size + 1);
     let mut buffer = [0; 64 * 1024];
     let mut digest = Sha256::new();
@@ -82,6 +99,7 @@ fn stream_digest(source: impl Read, mut target: impl Write, size: u64) -> Api<St
         }
         target.write_all(&buffer[..count]).map_err(fs_error)?;
         digest.update(&buffer[..count]);
+        progress(total)?;
     }
     if total != size {
         return Err(ApiError(StatusCode::CONFLICT));
@@ -102,6 +120,26 @@ pub(crate) async fn transfer<A: DriveAuth>(
     if request.source.volume == request.destination.volume {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
+    let result = execute(
+        volumes,
+        actor,
+        request,
+        Control {
+            limit: MAX_COPY,
+            job: None,
+            check: Box::new(|_| Ok(())),
+        },
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(result)))
+}
+
+pub(crate) async fn execute(
+    volumes: &crate::Drives,
+    actor: String,
+    request: Migration,
+    mut control: Control,
+) -> Api<Outcome> {
     let origin = volumes.select(Some(&request.source.volume))?;
     let target = volumes.select(Some(&request.destination.volume))?;
     let source_path = checked_path(&request.source.path, false)?;
@@ -121,13 +159,26 @@ pub(crate) async fn transfer<A: DriveAuth>(
             let mut readable = open_file(&source_dir, &source_name)?;
             let initial = readable.metadata().map_err(fs_error)?;
             let size = initial.len();
-            if size > MAX_COPY {
+            if size > control.limit {
                 return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
             }
-            ensure_quota(&destination, target.quota, size)?;
-
             let staging = destination.uploads()?;
-            let temporary = Uuid::new_v4().to_string();
+            let temporary = if let Some(job) = control.job {
+                let temporary = format!("copy-{job}");
+                if let Err(error) = staging.remove_file(&temporary)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    return Err(fs_error(error));
+                }
+                temporary
+            } else {
+                Uuid::new_v4().to_string()
+            };
+            (control.check)(Checkpoint::Copying {
+                bytes: 0,
+                total: size,
+            })?;
+            ensure_quota(&destination, target.quota, size)?;
             let mut file = staging
                 .open_with(
                     &temporary,
@@ -135,14 +186,22 @@ pub(crate) async fn transfer<A: DriveAuth>(
                 )
                 .map_err(fs_error)?;
             let result = (|| {
-                let expected = stream_digest(&mut readable, &mut file, size)?;
+                let expected = stream_digest(&mut readable, &mut file, size, |bytes| {
+                    (control.check)(Checkpoint::Copying { bytes, total: size })
+                })?;
                 file.sync_all().map_err(fs_error)?;
                 file.seek(SeekFrom::Start(0)).map_err(fs_error)?;
-                if stream_digest(&mut file, io::sink(), size)? != expected {
+                if stream_digest(&mut file, io::sink(), size, |_| {
+                    (control.check)(Checkpoint::Verifying)
+                })? != expected
+                {
                     return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR));
                 }
                 readable.seek(SeekFrom::Start(0)).map_err(fs_error)?;
-                if stream_digest(&mut readable, io::sink(), size)? != expected {
+                if stream_digest(&mut readable, io::sink(), size, |_| {
+                    (control.check)(Checkpoint::Verifying)
+                })? != expected
+                {
                     return Err(ApiError(StatusCode::CONFLICT));
                 }
                 compare_source(
@@ -159,6 +218,10 @@ pub(crate) async fn transfer<A: DriveAuth>(
                     .root
                     .users()
                     .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+                (control.check)(Checkpoint::Publishing {
+                    bytes: size,
+                    sha256: expected.clone(),
+                })?;
                 drop(file);
                 publish(
                     &staging,
@@ -186,14 +249,11 @@ pub(crate) async fn transfer<A: DriveAuth>(
                         )
                     }
                 };
-                Ok((
-                    StatusCode::CREATED,
-                    Json(Outcome {
-                        bytes: size,
-                        sha256: expected,
-                        source_recycle_id,
-                    }),
-                ))
+                Ok(Outcome {
+                    bytes: size,
+                    sha256: expected,
+                    source_recycle_id,
+                })
             })();
             if result.is_err() {
                 let _ = staging.remove_file(temporary);
@@ -210,10 +270,10 @@ mod tests {
     #[test]
     fn digest_requires_the_exact_source_length() {
         let mut destination = Vec::new();
-        let hash = stream_digest(b"data".as_slice(), &mut destination, 4).unwrap();
+        let hash = stream_digest(b"data".as_slice(), &mut destination, 4, |_| Ok(())).unwrap();
         assert_eq!(hash.len(), 64);
         assert_eq!(destination, b"data");
-        assert!(stream_digest(b"data".as_slice(), io::sink(), 3).is_err());
-        assert!(stream_digest(b"data".as_slice(), io::sink(), 5).is_err());
+        assert!(stream_digest(b"data".as_slice(), io::sink(), 3, |_| Ok(())).is_err());
+        assert!(stream_digest(b"data".as_slice(), io::sink(), 5, |_| Ok(())).is_err());
     }
 }

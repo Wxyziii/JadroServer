@@ -105,6 +105,9 @@ async fn main() -> Result<()> {
         (15..=86400).contains(&offline_seconds),
         "invalid offline timeout"
     );
+    if let Some(drive) = core.drive.clone() {
+        tokio::spawn(jadro_drive::run_copy_jobs(drive, core.db.clone()));
+    }
     tokio::spawn(background::watch_connections(core.clone(), offline_seconds));
     tokio::spawn(background::maintain(
         core.db,

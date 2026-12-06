@@ -2,6 +2,7 @@
 
 mod error;
 mod events;
+mod jobs;
 mod listing;
 mod migration;
 mod operations;
@@ -21,6 +22,7 @@ use axum::{
 };
 
 use error::{Api, ApiError};
+pub use jobs::{copy_job_routes, run_copy_jobs};
 use storage::Drive;
 pub use volumes::Drives;
 

@@ -58,7 +58,7 @@ done
 [[ "$failures" == 1 ]]
 
 # Only the temporary file inside this runner is formatted.
-truncate -s 256M "$stage/backup.img"
+truncate -s 768M "$stage/backup.img"
 mkfs.ext4 -q "$stage/backup.img"
 mount -o loop "$stage/backup.img" "$mount_dir"
 uuid=$(findmnt --mountpoint "$mount_dir" -no UUID)
@@ -252,6 +252,27 @@ with open(source, "rb", buffering=0):
     subprocess.run(["mount", source, secondary], check=True)
     request("/v1/drive/directories", {"path": "reattached"}, volume="test-secondary", status=201)
     assert core_pid() == pid
+
+size = 257 * 1024 * 1024
+large_source = source_file.with_name("background-source")
+with large_source.open("wb") as file:
+    file.truncate(size)
+os.chown(large_source, owner.pw_uid, owner.pw_gid)
+job = request("/v1/drive/copy-jobs", {
+    "source": {"volume": "primary", "path": large_source.name},
+    "destination": {"volume": "test-secondary", "path": "background-target"},
+}, status=202)
+import time
+for i in range(90):
+    completed = request("/v1/drive/copy-jobs/" + job["id"])
+    if completed["state"] in ("succeeded", "failed", "interrupted"):
+        break
+    time.sleep(1)
+assert completed["state"] == "succeeded", completed
+assert completed["bytes_copied"] == size
+with (destination / "background-target").open("rb") as file:
+    assert hashlib.file_digest(file, "sha256").hexdigest() == completed["sha256"]
+assert large_source.stat().st_size == size
 PY
 
 core_pid=$(systemctl show --property MainPID --value jadro-core)
