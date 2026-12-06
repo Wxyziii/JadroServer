@@ -32,6 +32,7 @@ message Report {
   repeated Disk disks = 3;
   repeated Interface interfaces = 4;
   HardwareReport hardware = 5;
+  repeated string docker_templates = 6;
   repeated UnitStatus units = 7;
   repeated SmartDisk smart_disks = 8;
 }

@@ -122,6 +122,11 @@ def smoke(directory, binaries, stack):
         "JADRO_BROWSER_ORIGIN": f"https://localhost:{http}",
         "RUST_LOG": "info", "JADRO_MACHINE_NAME": "smoke-agent", "JADRO_SAMPLE_SECONDS": "5",
     }
+    docker_image = os.environ.get("JADRO_TEST_DOCKER_IMAGE")
+    if docker_image:
+        templates = directory / "docker-templates.json"
+        templates.write_text(json.dumps({"test-pause": {"image": docker_image, "memory_mb": 64, "milli_cpus": 200, "persistent_data": True}}))
+        env["JADRO_DOCKER_TEMPLATES"] = str(templates)
     tls = ssl.create_default_context(cafile=str(ca))
 
     def request(path, token=None, body=None, method=None, status=200, extra=None, with_headers=False, raw=False):
@@ -296,6 +301,40 @@ def smoke(directory, binaries, stack):
     wait(offline)
     agent = launch("jadro-agent")
     wait(lambda: any(record["kind"] == "machine.online" for record in request(path + "/notifications", admin)["items"]))
+    if docker_image:
+        workloads = path + "/workloads"
+        def advertised():
+            return request(workloads, admin)["templates"] == ["test-pause"]
+
+        wait(advertised)
+        request(workloads, operator["token"], status=403)
+        request(workloads + "/missing/jobs", admin, {"operation": "create"}, status=404)
+        def docker_job(operation):
+            response = request(workloads + "/test-pause/jobs", admin, {"operation": operation}, status=202)
+            job_url = path + "/workload-jobs/" + response["id"]
+            request(job_url, operator["token"], status=403)
+            def finished():
+                job = request(job_url, admin)
+                return job if job["state"] in ("succeeded", "failed") else None
+
+            result = wait(finished)
+            assert result["state"] == "succeeded", (operation, result["output"])
+            return result["output"]
+
+        docker_job("create")
+        docker_job("start")
+        assert json.loads(docker_job("inspect"))["Running"]
+        docker_job("stats")
+        docker_job("logs")
+        docker_job("restart")
+        docker_job("stop")
+        assert not json.loads(docker_job("inspect"))["Running"]
+        docker_job("remove")
+        host = "unix://" + os.environ["JADRO_DOCKER_SOCKET"]
+        volume = subprocess.check_output(["/usr/bin/docker", "--host", host, "volume", "inspect",
+                                          "jadro-test-pause-data"])
+        assert json.loads(volume)[0]["Labels"]["org.jadro.template"] == "test-pause"
+        print("Rootless Docker create, start, inspect, stats, logs, restart, stop and remove passed")
     print("Enrollment, bearer and browser sessions, WebSocket delivery, scoped jobs, restart persistence, credential rotation, connectivity notifications, Drive transfers and SQLite passed")
     if os.name == "nt":
         ids = f"@({core.pid},{agent.pid})"

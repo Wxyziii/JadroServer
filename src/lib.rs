@@ -1,3 +1,4 @@
+pub mod docker_contract;
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use tracing_subscriber::EnvFilter;
