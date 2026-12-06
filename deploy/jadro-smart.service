@@ -1,0 +1,19 @@
+[Unit]
+Description=Collect read-only Jadro SMART metrics
+ConditionPathExists=/etc/jadro/smart-devices.json
+
+[Service]
+Type=oneshot
+User=root
+Group=jadro-agent
+RuntimeDirectory=jadro-smart
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+UMask=0027
+ExecStart=/usr/bin/python3 /opt/jadro/tools/smart-collect.py
+TimeoutStartSec=90
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes

@@ -1,5 +1,8 @@
 #[path = "../docker_agent.rs"]
 mod docker_agent;
+#[path = "../smart.rs"]
+mod smart;
+
 #[path = "../service_monitor.rs"]
 mod service_monitor;
 
@@ -140,6 +143,7 @@ async fn main() -> Result<()> {
                 .map(docker_agent::Docker::names)
                 .unwrap_or_default(),
             units: service_monitor::sample(&units).await,
+            smart_disks: smart::sample(),
             cpu_percent: f64::from(system.global_cpu_usage()),
             memory_used_bytes: system.used_memory(),
             disks: disks
