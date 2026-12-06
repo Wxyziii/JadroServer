@@ -56,3 +56,26 @@ pub fn bearer(value: Option<&str>) -> Option<&str> {
         .strip_prefix("Bearer ")
         .filter(|token| valid_token(token))
 }
+
+pub fn valid_unit(name: &str) -> bool {
+    (9..=128).contains(&name.len())
+        && name.ends_with(".service")
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'@' | b':')
+        })
+}
+
+pub fn valid_unit_state(state: &str) -> bool {
+    matches!(
+        state,
+        "active"
+            | "reloading"
+            | "inactive"
+            | "failed"
+            | "activating"
+            | "deactivating"
+            | "maintenance"
+            | "refreshing"
+    )
+}
