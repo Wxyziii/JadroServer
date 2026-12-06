@@ -35,6 +35,14 @@ message Report {
   repeated string docker_templates = 6;
   repeated UnitStatus units = 7;
   repeated SmartDisk smart_disks = 8;
+  repeated CpuCore cpu_cores = 9;
+  optional uint64 uptime_seconds = 10;
+  optional uint64 sampled_at = 11;
+}
+message CpuCore {
+  uint32 index = 1;
+  double utilization_percent = 2;
+  optional uint64 frequency_mhz = 3;
 }
 message Assignment {
   string job_id = 1;

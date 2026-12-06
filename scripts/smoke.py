@@ -181,6 +181,18 @@ def smoke(directory, binaries, stack):
     filtered = request(path + f"/telemetry?since={at}&until={at}", admin)
     assert sample["id"] in [record["id"] for record in filtered["items"]]
     assert "next_after" in filtered
+    data = sample["sample"]
+    assert data["uptime_seconds"] >= 0 and data["sampled_at"] > 0
+    cpus = data["cpu_cores"]
+    assert cpus and [cpu["index"] for cpu in cpus] == list(range(len(cpus)))
+    assert all(0 <= cpu["utilization_percent"] <= 100 for cpu in cpus)
+    assert all(cpu["frequency_mhz"] is None or cpu["frequency_mhz"] > 0 for cpu in cpus)
+    samples = connect_events(stack, http, path, admin, tls)
+    event = read_event(samples)
+    assert event["type"] == "telemetry.sample"
+    recorded = event["data"]["recorded_at"]
+    history = request(path + f"/telemetry?since={recorded}&until={recorded}", admin)["items"]
+    assert any(item["sample"]["sampled_at"] == event["data"]["sampled_at"] for item in history)
     request(path + "/telemetry?order=desc&after=1", admin, status=400)
     request("/v1/audit?since=20&until=10", admin, status=400)
     audit_page = request("/v1/audit?order=desc&limit=1", admin)

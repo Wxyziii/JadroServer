@@ -263,5 +263,31 @@
       }
     ],
     "next_before": 2
+  },
+  "telemetry_sample_event": {
+    "type": "telemetry.sample",
+    "machine_id": "fixture-machine",
+    "data": {
+      "recorded_at": 1796515181,
+      "sampled_at": 1796515180,
+      "cpu_percent": 12.5,
+      "memory_used_bytes": 4194304,
+      "gpu": null,
+      "disks": [],
+      "interfaces": [],
+      "uptime_seconds": 452,
+      "cpu_cores": [
+        {
+          "index": 0,
+          "utilization_percent": 10.0,
+          "frequency_mhz": 2400
+        },
+        {
+          "index": 1,
+          "utilization_percent": 15.0,
+          "frequency_mhz": null
+        }
+      ]
+    }
   }
 }
