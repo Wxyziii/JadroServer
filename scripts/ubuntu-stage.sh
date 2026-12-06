@@ -253,8 +253,8 @@ with open(source, "rb", buffering=0):
     with urllib.request.urlopen(urllib.request.Request(base + "/v1/backups/destination", headers={
             "Authorization": "Bearer " + Path("/etc/jadro/core/admin-token").read_text().strip()}),
             context=tls, timeout=5) as response:
-        destination = json.load(response)
-    assert destination["state"] == "unavailable" and destination["capacity_bytes"] is None
+        backup_destination = json.load(response)
+    assert backup_destination["state"] == "unavailable" and backup_destination["capacity_bytes"] is None
 
     assert core_pid() == pid
     request("/v1/drive/directories", {"path": "fallback"}, volume="test-secondary", status=503)
