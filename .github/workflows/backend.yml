@@ -7,7 +7,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        os: [ubuntu-24.04, ubuntu-26.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -37,6 +37,18 @@ jobs:
           bash -n scripts/ubuntu-stage.sh
       - if: runner.os == 'Linux' && github.event_name == 'push'
         run: sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash scripts/ubuntu-stage.sh
+      - if: matrix.os == 'ubuntu-26.04' && github.event_name == 'push'
+        run: |
+          mkdir -p release/bin
+          git archive HEAD .env.example deploy | tar -x -C release
+          install -m 0755 target/release/jadro-core target/release/jadro-agent release/bin/
+          tar -C release -czf jadro-ubuntu-26.04-amd64.tar.gz .
+          sha256sum jadro-ubuntu-26.04-amd64.tar.gz > jadro-ubuntu-26.04-amd64.tar.gz.sha256
+      - if: matrix.os == 'ubuntu-26.04' && github.event_name == 'push'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: jadro-ubuntu-26.04-amd64
+          path: jadro-ubuntu-26.04-amd64.tar.gz*
   rootless:
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
