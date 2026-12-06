@@ -209,7 +209,7 @@ impl Drives {
         let mut paths = std::collections::BTreeSet::new();
         let mut uuids = std::collections::BTreeSet::new();
         let mut configured = BTreeMap::new();
-        let writes = Arc::new(tokio::sync::Semaphore::new(1));
+        let writes = Arc::new(crate::storage::WorkspaceWrites::default());
         for (id, entry) in volumes {
             ensure!(
                 !id.is_empty()

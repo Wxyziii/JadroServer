@@ -1,4 +1,4 @@
-//! Durable, single-worker file and directory transfers.
+//! Durable, file and directory transfers.
 
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,7 @@ use crate::{
     paths::checked_path,
 };
 
+const MAX_WORKERS: usize = 2;
 const MAX_BACKGROUND_COPY: u64 = 64 * 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -216,29 +217,50 @@ async fn retry<A: DriveAuth>(
     Ok((StatusCode::ACCEPTED, Json(changed)))
 }
 
-/// Run one persistent copy queue on the Core process that owns the workspace mounts.
+/// Run the bounded transfer queue in the Core process that owns the workspace mounts.
 pub async fn run_copy_jobs(drive: Drives, db: SqlitePool) {
     while let Err(error) = recover(&db, None).await {
         let _ = sql_error(error);
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
+    let mut workers = tokio::task::JoinSet::new();
     loop {
-        match claim(&db).await {
+        let delay = match claim_when_capacity(&db, workers.len()).await {
             Ok(Some(job)) => {
-                let id = job.id.clone();
-                if let Err(error) = run(&drive, &db, job).await {
-                    let _ = sql_error(error);
-                    while let Err(error) = recover(&db, Some(&id)).await {
-                        let _ = sql_error(error);
-                        tokio::time::sleep(Duration::from_secs(2)).await;
-                    }
-                }
+                workers.spawn(run_worker(drive.clone(), db.clone(), job));
+                continue;
             }
-            Ok(None) => tokio::time::sleep(Duration::from_secs(1)).await,
+            Ok(None) => Duration::from_secs(1),
             Err(error) => {
                 let _ = sql_error(error);
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                Duration::from_secs(2)
             }
+        };
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => {}
+            result = workers.join_next(), if !workers.is_empty() => {
+                if let Some(Err(error)) = result {
+                    tracing::error!(%error, "Drive transfer worker did not finish");
+                }
+            }
+        }
+    }
+}
+
+async fn claim_when_capacity(db: &SqlitePool, workers: usize) -> Result<Option<Job>, sqlx::Error> {
+    if workers >= MAX_WORKERS {
+        return Ok(None);
+    }
+    claim(db).await
+}
+
+async fn run_worker(drive: Drives, db: SqlitePool, job: Job) {
+    let id = job.id.clone();
+    if let Err(error) = run(&drive, &db, job).await {
+        let _ = sql_error(error);
+        while let Err(error) = recover(&db, Some(&id)).await {
+            let _ = sql_error(error);
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
     }
 }
@@ -260,9 +282,14 @@ async fn recover(db: &SqlitePool, id: Option<&str>) -> Result<(), sqlx::Error> {
 async fn claim(db: &SqlitePool) -> Result<Option<Job>, sqlx::Error> {
     sqlx::query_as(
         "UPDATE drive_copy_jobs SET state='running',bytes_copied=0,updated_at=unixepoch()
-         WHERE id=(SELECT id FROM drive_copy_jobs WHERE state='queued' ORDER BY created_at,rowid LIMIT 1)
+         WHERE id=(SELECT queued.id FROM drive_copy_jobs AS queued WHERE queued.state='queued'
+            AND NOT EXISTS (SELECT 1 FROM drive_copy_jobs AS active WHERE active.actor=queued.actor
+                AND active.state IN ('running','publishing'))
+            ORDER BY queued.created_at,queued.rowid LIMIT 1)
          RETURNING *",
-    ).fetch_optional(db).await
+    )
+    .fetch_optional(db)
+    .await
 }
 
 async fn run(drive: &Drives, db: &SqlitePool, job: Job) -> Result<(), sqlx::Error> {
@@ -451,5 +478,19 @@ mod tests {
                 .unwrap()
                 .cancel_requested
         );
+        sqlx::query("INSERT INTO operators VALUES ('other',NULL)")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO drive_copy_jobs(id,actor,source_volume,source_path,destination_volume,destination_path)
+             VALUES ('other-job','other','primary','source','usb','target')",
+        ).execute(&db).await.unwrap();
+        let first = claim_when_capacity(&db, 0).await.unwrap().unwrap();
+        assert_eq!(first.actor, "operator");
+        let second = claim_when_capacity(&db, 1).await.unwrap().unwrap();
+        assert_eq!(second.actor, "other");
+        assert!(claim_when_capacity(&db, 2).await.unwrap().is_none());
+        assert!(claim(&db).await.unwrap().is_none());
     }
 }

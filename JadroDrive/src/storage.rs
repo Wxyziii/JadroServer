@@ -1,4 +1,8 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
 
 use crate::volumes::Root;
 
@@ -17,11 +21,32 @@ use crate::{
 
 const DEFAULT_QUOTA_BYTES: u64 = 50 * 1024 * 1024 * 1024;
 
+#[derive(Default)]
+pub(crate) struct WorkspaceWrites {
+    by_operator: Mutex<HashMap<String, Weak<Semaphore>>>,
+}
+
+impl WorkspaceWrites {
+    fn slot(&self, actor: &str) -> Api<Arc<Semaphore>> {
+        let mut by_operator = self
+            .by_operator
+            .lock()
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+        by_operator.retain(|_, slot| slot.strong_count() > 0);
+        if let Some(slot) = by_operator.get(actor).and_then(Weak::upgrade) {
+            return Ok(slot);
+        }
+        let slot = Arc::new(Semaphore::new(1));
+        by_operator.insert(actor.to_owned(), Arc::downgrade(&slot));
+        Ok(slot)
+    }
+}
+
 #[derive(Clone)]
 /// Configured workspace storage and its shared operation limits.
 pub struct Drive {
     pub(crate) root: Root,
-    writes: Arc<Semaphore>,
+    writes: Arc<WorkspaceWrites>,
     operations: Arc<Semaphore>,
     pub(crate) transfers: broadcast::Sender<(String, Value)>,
     pub(crate) quota: u64,
@@ -29,7 +54,7 @@ pub struct Drive {
 }
 
 impl Drive {
-    pub(crate) fn new(root: Root, writes: Arc<Semaphore>) -> Result<Self> {
+    pub(crate) fn new(root: Root, writes: Arc<WorkspaceWrites>) -> Result<Self> {
         let quota = std::env::var("JADRO_DRIVE_QUOTA_BYTES")
             .ok()
             .map(|value| value.parse::<u64>())
@@ -68,7 +93,7 @@ impl Drive {
         let write_slot = if write {
             Some(
                 self.writes
-                    .clone()
+                    .slot(&actor)?
                     .acquire_owned()
                     .await
                     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?,
