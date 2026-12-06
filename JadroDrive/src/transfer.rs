@@ -1,6 +1,7 @@
 use std::{
     ffi::OsStr,
     io::{Read, Seek, SeekFrom, Write},
+    time::UNIX_EPOCH,
 };
 
 use axum::{
@@ -169,6 +170,47 @@ pub(crate) async fn begin_upload<A: DriveAuth>(
             ))
         })
         .await
+}
+
+pub(crate) async fn list_uploads<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    headers: HeaderMap,
+) -> Api<Json<Value>> {
+    let (drive, actor) = state.access(&headers).await?;
+    drive.work(actor, false, move |workspace| {
+        let uploads = workspace.uploads()?;
+        let mut items = Vec::new();
+        for (index, entry) in uploads.entries().map_err(fs_error)?.enumerate() {
+            if index >= 4096 {
+                return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
+            }
+            let entry = entry.map_err(fs_error)?;
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            let Some(id) = name.strip_suffix(".json") else { continue };
+            if !identifier(id).is_ok_and(|canonical| canonical == id) {
+                continue;
+            }
+            let upload = match workspace.upload(id) {
+                Ok(upload) => upload,
+                Err(error) if error.0 == StatusCode::NOT_FOUND => continue,
+                Err(error) => return Err(error),
+            };
+            let file = match open_file(&uploads, data_name(id)) {
+                Ok(file) => file,
+                Err(error) if error.0 == StatusCode::NOT_FOUND => continue,
+                Err(error) => return Err(error),
+            };
+            let metadata = file.metadata().map_err(fs_error)?;
+            let updated_at = metadata.modified().ok()
+                .and_then(|instant| instant.into_std().duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_secs());
+            items.push((updated_at, id.to_owned(), upload, metadata.len()));
+        }
+        items.sort_unstable_by(|a,b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        Ok(Json(json!({"items":items.into_iter().map(|(updated_at,id,upload,offset)|
+            json!({"updated_at":updated_at,"id":id,"path":upload.path,"size":upload.size,"offset":offset})
+        ).collect::<Vec<_>>()})))
+    }).await
 }
 
 pub(crate) async fn upload_status<A: DriveAuth>(

@@ -54,3 +54,5 @@ New Agents provide sampled_at in Unix seconds from the Agent clock, uptime_secon
 Recycle Bin entries include size_bytes and deleted_at. On Linux, show an irreversible deletion confirmation for the explicit IDs, then POST them with confirm=true to /v1/drive/trash/purge. Keep failed IDs for retry. See the Drive API contract for batch limits and per-entry statuses.
 
 Drive volume discovery returns the authenticated operator’s allowed volumes, each volume’s quota_bytes, and the default to use when Jadro-Drive-Volume is omitted. A direct request to a configured but restricted volume receives HTTP 403. Refresh discovery when a previously allowed volume is denied.
+
+GET /v1/drive/uploads discovers resumable uploads for the selected volume and operator, ordered by newest activity. It includes the destination path, declared size, current offset, and last update in Unix seconds. Use the existing upload status and cancellation routes with the returned ID.

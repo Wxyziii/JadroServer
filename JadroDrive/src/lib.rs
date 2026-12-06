@@ -90,7 +90,10 @@ where
         .route("/v1/drive/files", get(transfer::download::<A>))
         .route("/v1/drive/preview", get(transfer::preview::<A>))
         .route("/v1/drive/directories", post(operations::mkdir::<A>))
-        .route("/v1/drive/uploads", post(transfer::begin_upload::<A>))
+        .route(
+            "/v1/drive/uploads",
+            get(transfer::list_uploads::<A>).post(transfer::begin_upload::<A>),
+        )
         .route(
             "/v1/drive/uploads/{id}",
             get(transfer::upload_status::<A>).delete(transfer::cancel_upload::<A>),

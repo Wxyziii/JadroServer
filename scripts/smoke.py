@@ -232,6 +232,11 @@ def smoke(directory, binaries, stack):
     transfer_events = connect_events(stack, http, drive, drive_token, tls)
     request(drive + "/uploads", drive_token, {"path":"oversized.bin","size":32769}, status=507)
     upload = request(drive + "/uploads", drive_token, {"path": "docs/report.txt", "size": 12}, status=201)
+    request(drive + "/uploads", token=admin, status=403)
+    staged = request(drive + "/uploads", drive_token)["items"]
+    assert [(item["id"], item["path"], item["size"], item["offset"]) for item in staged] == [
+        (upload["id"], "docs/report.txt", 12, 0)
+    ]
     upload_path = drive + "/uploads/" + upload["id"]
     request(upload_path, native, status=404)
     request(upload_path + "/complete", drive_token, {}, status=409)
