@@ -42,17 +42,41 @@ def publish(mount, status_dir, retention):
         "retention": dict(zip(("daily", "weekly", "monthly"), retention, strict=True)),
         "snapshots": entries[:64],
     }
-    fd, filename = tempfile.mkstemp(prefix=".inventory.", dir=status_dir)
+    write_record(status_dir, "inventory.json", record)
+
+
+def append_history(status_dir):
+    directory = Path(status_dir)
+    with (directory / "latest.json").open("rb") as latest:
+        record = json.loads(latest.read(4096))
+    if record["state"] not in ("succeeded", "failed"):
+        raise ValueError("backup attempt is not finished")
+    path = directory / "history.json"
+    try:
+        with path.open("rb") as history:
+            old = json.loads(history.read(32768))["items"]
+    except FileNotFoundError:
+        old = []
+    if not isinstance(old, list) or len(old) > 64:
+        raise ValueError("invalid backup history")
+    write_record(directory, path.name, {"items": [record, *old[:63]]})
+
+
+def write_record(status_dir, name, record):
+    fd, filename = tempfile.mkstemp(prefix=f".{name}.", dir=status_dir)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as output:
             json.dump(record, output, separators=(",", ":"))
             output.flush()
             os.fchown(output.fileno(), -1, grp.getgrnam("jadro-core").gr_gid)
             os.fchmod(output.fileno(), 0o640)
-        os.replace(filename, Path(status_dir) / "inventory.json")
+        os.replace(filename, Path(status_dir) / name)
     finally:
         Path(filename).unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
-    publish(sys.argv[1], sys.argv[2], tuple(map(int, sys.argv[3:])))
+    if sys.argv[1] == "append-history":
+        append_history(sys.argv[2])
+    else:
+        publish(sys.argv[1], sys.argv[2], tuple(map(int, sys.argv[3:])))

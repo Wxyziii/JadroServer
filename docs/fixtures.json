@@ -165,5 +165,17 @@
     "bytes": 4,
     "sha256": "3a6eb0790f39ac87c94f3856b2dd2c5d110e6811602261a9a923d3bb23adc8b7",
     "source_recycle_id": "00000000-0000-4000-8000-000000000033"
+  },
+  "backup_history": {
+    "items": [
+      {
+        "state": "failed",
+        "phase": "destination",
+        "destination": "unverified",
+        "started_at": 1796515170,
+        "finished_at": 1796515171,
+        "exit_code": 1
+      }
+    ]
   }
 }
