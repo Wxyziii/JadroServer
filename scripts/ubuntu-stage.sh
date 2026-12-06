@@ -140,7 +140,7 @@ PY
 chgrp jadro-core /etc/jadro/drive-volumes.json
 chmod 0640 /etc/jadro/drive-volumes.json
 install -m 0644 /dev/null /etc/systemd/system/jadro-core.service.d/20-jadro-drive.conf
-printf '[Service]\nUnsetEnvironment=JADRO_DRIVE_MOUNT JADRO_DRIVE_UUID\nEnvironment=JADRO_DRIVE_VOLUMES_FILE=/etc/jadro/drive-volumes.json\nReadWritePaths=-%s/users -%s/users\n' \
+printf '[Service]\nUnsetEnvironment=JADRO_DRIVE_MOUNT JADRO_DRIVE_UUID\nEnvironment=JADRO_DRIVE_VOLUMES_FILE=/etc/jadro/drive-volumes.json\nReadWritePaths=-%s -%s\n' \
     "$drive_mount" "$mount_dir" > /etc/systemd/system/jadro-core.service.d/20-jadro-drive.conf
 systemctl daemon-reload
 systemctl restart jadro-core
@@ -191,12 +191,17 @@ def core_pid():
     return subprocess.check_output(["systemctl", "show", "--property", "MainPID", "--value", "jadro-core"]).strip()
 
 pid = core_pid()
-subprocess.run(["umount", secondary], check=True)
-assert request("/readyz")["status"] == "ready"
-assert core_pid() == pid
-request("/v1/drive/directories", {"path": "fallback"}, volume="test-secondary", status=503)
-assert not (Path(secondary) / "users").exists()
-assert request("/v1/drive/entries")["items"] == []
+source = subprocess.check_output(["findmnt", "--mountpoint", secondary, "-no", "SOURCE"], text=True).strip()
+with open(source, "rb", buffering=0):
+    subprocess.run(["umount", secondary], check=True)
+    assert request("/readyz")["status"] == "ready"
+    assert core_pid() == pid
+    request("/v1/drive/directories", {"path": "fallback"}, volume="test-secondary", status=503)
+    assert not (Path(secondary) / "users").exists()
+    assert request("/v1/drive/entries")["items"] == []
+    subprocess.run(["mount", source, secondary], check=True)
+    request("/v1/drive/directories", {"path": "reattached"}, volume="test-secondary", status=201)
+    assert core_pid() == pid
 PY
 
 core_pid=$(systemctl show --property MainPID --value jadro-core)
