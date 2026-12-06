@@ -251,5 +251,17 @@
     "operation": "copy",
     "source_recycle_id": null,
     "kind": "directory"
+  },
+  "descending_audit_page": {
+    "items": [
+      {
+        "id": 2,
+        "at": 1796515180,
+        "actor": "operator",
+        "action": "grant.revoked",
+        "target": "fixture-machine"
+      }
+    ],
+    "next_before": 2
   }
 }
