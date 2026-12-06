@@ -10,7 +10,7 @@ use jadro_common::http::{Api, ApiError};
 use jadro_identity::Identity;
 use sqlx::SqlitePool;
 
-const MARKER: &str = "/var/lib/jadro-core/backup-request";
+const MARKER: &str = "/var/lib/jadro-backup-requests/start";
 
 /// Install the manual backup endpoint when the local administrator has enabled systemd handoff.
 pub fn request_routes<S: Clone + Send + Sync + 'static>(

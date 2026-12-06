@@ -30,6 +30,7 @@ install -m 0755 "$script_dir/smart-collect.py" /opt/jadro/tools/smart-collect.py
 install -m 0644 "$script_dir/jadro-smart.service" "$script_dir/jadro-smart.timer" /etc/systemd/system/
 install -m 0644 "$script_dir/jadro-backup.service" "$script_dir/jadro-backup.timer" /etc/systemd/system/
 install -m 0644 "$script_dir/jadro-backup-request.service" "$script_dir/jadro-backup-request.path" /etc/systemd/system/
+install -d -m 0770 -o root -g jadro-core /var/lib/jadro-backup-requests
 [[ -e /etc/jadro/core.env ]] || install -m 0600 "$script_dir/../.env.example" /etc/jadro/core.env
 [[ -e /etc/jadro/agent.env ]] || install -m 0600 "$script_dir/agent.env.example" /etc/jadro/agent.env
 destination=/opt/jadro/releases/$release
