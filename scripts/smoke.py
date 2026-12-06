@@ -125,7 +125,8 @@ def smoke(directory, binaries, stack):
     docker_image = os.environ.get("JADRO_TEST_DOCKER_IMAGE")
     if docker_image:
         templates = directory / "docker-templates.json"
-        templates.write_text(json.dumps({"test-pause": {"image": docker_image, "memory_mb": 64, "milli_cpus": 200, "persistent_data": True}}))
+        approved = {"image": docker_image, "memory_mb": 64, "milli_cpus": 200, "persistent_data": True}
+        templates.write_text(json.dumps({"test-pause": approved, "test-compose": approved | {"engine": "compose"}}))
         env["JADRO_DOCKER_TEMPLATES"] = str(templates)
     tls = ssl.create_default_context(cafile=str(ca))
 
@@ -308,13 +309,13 @@ def smoke(directory, binaries, stack):
     if docker_image:
         workloads = path + "/workloads"
         def advertised():
-            return request(workloads, admin)["templates"] == ["test-pause"]
+            return request(workloads, admin)["templates"] == ["test-compose", "test-pause"]
 
         wait(advertised)
         request(workloads, operator["token"], status=403)
         request(workloads + "/missing/jobs", admin, {"operation": "create"}, status=404)
-        def docker_job(operation):
-            response = request(workloads + "/test-pause/jobs", admin, {"operation": operation}, status=202)
+        def docker_job(operation, template="test-pause"):
+            response = request(workloads + f"/{template}/jobs", admin, {"operation": operation}, status=202)
             job_url = path + "/workload-jobs/" + response["id"]
             request(job_url, operator["token"], status=403)
             def finished():
@@ -339,6 +340,26 @@ def smoke(directory, binaries, stack):
                                           "jadro-test-pause-data"])
         assert json.loads(volume)[0]["Labels"]["org.jadro.template"] == "test-pause"
         print("Rootless Docker create, start, inspect, stats, logs, restart, stop and remove passed")
+        docker_job("create", "test-compose")
+        definition = json.loads(subprocess.check_output(
+            ["/usr/bin/docker", "--host", host, "container", "inspect", "jadro-test-compose"]))[0]
+        limits = definition["HostConfig"]
+        assert definition["Config"]["Labels"]["com.docker.compose.project"] == "jadro-test-compose"
+        assert limits["NetworkMode"] == "none" and limits["ReadonlyRootfs"]
+        assert limits["Memory"] == limits["MemorySwap"] == 64 * 1024 * 1024
+        assert limits["NanoCpus"] == 200_000_000 and limits["PidsLimit"] == 128
+        assert [(entry["Name"], entry["Destination"]) for entry in definition["Mounts"] if entry["Type"] == "volume"] == [
+            ("jadro-test-compose-data", "/data")]
+        docker_job("start", "test-compose")
+        assert json.loads(docker_job("inspect", "test-compose"))["Running"]
+        docker_job("stop", "test-compose")
+        docker_job("remove", "test-compose")
+        docker_job("create", "test-compose")
+        docker_job("remove", "test-compose")
+        volume = json.loads(subprocess.check_output(
+            ["/usr/bin/docker", "--host", host, "volume", "inspect", "jadro-test-compose-data"]))[0]
+        assert volume["Labels"]["org.jadro.template"] == "test-compose"
+        print("Rootless Compose template lifecycle, isolation, limits and persistent volume passed")
     print("Enrollment, bearer and browser sessions, WebSocket delivery, scoped jobs, restart persistence, credential rotation, connectivity notifications, Drive transfers and SQLite passed")
     if os.name == "nt":
         ids = f"@({core.pid},{agent.pid})"

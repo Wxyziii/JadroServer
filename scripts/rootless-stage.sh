@@ -18,6 +18,9 @@ EOF
     sudo apt-get install -y -qq docker-ce-rootless-extras
 fi
 sudo apt-get install -y -qq uidmap dbus-user-session slirp4netns fuse-overlayfs
+if ! docker compose version --short; then
+    sudo apt-get install -y -qq docker-compose-plugin
+fi
 account=jadro-docker-ci
 sudo useradd --create-home --shell /bin/bash "$account"
 uid=$(id -u "$account")

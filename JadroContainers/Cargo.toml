@@ -9,3 +9,4 @@ jadro-common = { path = "../JadroCommon" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["fs", "io-util", "process", "time"] }
+tracing.workspace = true
