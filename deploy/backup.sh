@@ -44,6 +44,8 @@ finish() {
         if [[ "$code" == 0 ]]; then
             code=1
         fi
+    elif ! python3 "$(dirname -- "$0")/backup-inventory.py" append-history "$status_dir"; then
+        echo 'Could not update backup attempt history' >&2
     fi
     exit "$code"
 }

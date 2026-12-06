@@ -11,6 +11,7 @@ use jadro_identity::Identity;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+mod history;
 mod inventory;
 use tokio::io::AsyncReadExt;
 
@@ -67,35 +68,39 @@ impl BackupStatus {
     }
 
     fn read(bytes: &[u8]) -> Api<Self> {
-        let unavailable = || ApiError(StatusCode::SERVICE_UNAVAILABLE);
-        let status: Self = serde_json::from_slice(bytes).map_err(|_| unavailable())?;
-        let ordered = status
+        let status: Self =
+            serde_json::from_slice(bytes).map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+        status.validate()
+    }
+
+    fn validate(self) -> Api<Self> {
+        let ordered = self
             .started_at
-            .zip(status.finished_at)
+            .zip(self.finished_at)
             .is_some_and(|(start, finish)| start <= finish);
-        let valid = match status.state {
+        let valid = match self.state {
             RunState::NeverRun => false,
             RunState::Running => {
-                status.started_at.is_some()
-                    && status.finished_at.is_none()
-                    && status.exit_code.is_none()
-                    && status.phase.is_some()
-                    && status.phase != Some(Phase::Complete)
+                self.started_at.is_some()
+                    && self.finished_at.is_none()
+                    && self.exit_code.is_none()
+                    && self.phase.is_some()
+                    && self.phase != Some(Phase::Complete)
             }
             RunState::Succeeded => {
                 ordered
-                    && status.exit_code == Some(0)
-                    && status.phase == Some(Phase::Complete)
-                    && status.destination == Destination::Verified
+                    && self.exit_code == Some(0)
+                    && self.phase == Some(Phase::Complete)
+                    && self.destination == Destination::Verified
             }
             RunState::Failed => {
-                ordered && status.exit_code.is_some_and(|code| code != 0) && status.phase.is_some()
+                ordered && self.exit_code.is_some_and(|code| code != 0) && self.phase.is_some()
             }
         };
         if valid {
-            Ok(status)
+            Ok(self)
         } else {
-            Err(unavailable())
+            Err(ApiError(StatusCode::SERVICE_UNAVAILABLE))
         }
     }
 }
@@ -108,6 +113,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>(
     Router::new()
         .route("/v1/backups/status", get(status))
         .route("/v1/backups/inventory", get(inventory::inventory))
+        .route("/v1/backups/history", get(history::history))
         .with_state((identity, status_file))
 }
 

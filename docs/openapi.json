@@ -2364,6 +2364,44 @@
           }
         }
       }
+    },
+    "/v1/backups/history": {
+      "get": {
+        "summary": "List the latest 64 completed local backup attempts",
+        "responses": {
+          "200": {
+            "description": "Recorded attempts in reverse completion order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "maxItems": 64,
+                      "items": {
+                        "$ref": "#/components/schemas/BackupStatus"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing credentials"
+          },
+          "403": {
+            "description": "Administrator required"
+          },
+          "503": {
+            "description": "The history could not be read or validated"
+          }
+        }
+      }
     }
   },
   "components": {
