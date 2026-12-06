@@ -59,5 +59,24 @@
       "kind": "service.failed",
       "target": "fixture.service"
     }
+  },
+  "drive_progress": {
+    "type": "drive.upload_progress",
+    "data": {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "offset": 6,
+      "size": 12
+    }
+  },
+  "drive_trash": {
+    "id": "00000000-0000-4000-8000-000000000005",
+    "path": "docs/report.txt"
+  },
+  "drive_usage": {
+    "files_bytes": 12,
+    "uploads_bytes": 6,
+    "trash_bytes": 0,
+    "reserved_upload_bytes": 6,
+    "quota_bytes": 53687091200
   }
 }

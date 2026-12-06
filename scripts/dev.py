@@ -17,6 +17,8 @@ def run(directory, binaries, processes):
     http, grpc = local_port(), local_port()
     origin = f"https://localhost:{http}"
     cert, key, ca = make_tls(directory)
+    drive_root = directory / "drive"
+    drive_root.mkdir()
     admin = secrets.token_hex(32)
     password = secrets.token_urlsafe(24)
     paths = {name: directory / name for name in ("admin", "agent", "enrollment")}
@@ -29,6 +31,7 @@ def run(directory, binaries, processes):
         "JADRO_HTTP_BIND": f"127.0.0.1:{http}", "JADRO_GRPC_BIND": f"127.0.0.1:{grpc}",
         "JADRO_GRPC_URL": f"https://localhost:{grpc}",
         "JADRO_AGENT_TOKEN_FILE": str(paths["agent"]), "JADRO_ENROLL_TOKEN_FILE": str(paths["enrollment"]),
+        "JADRO_DRIVE_DEV_ROOT": str(drive_root),
         "JADRO_MACHINE_NAME": "dev-machine", "JADRO_BROWSER_ORIGIN": origin, "RUST_LOG": "info",
     }
     tls = ssl.create_default_context(cafile=str(ca))
