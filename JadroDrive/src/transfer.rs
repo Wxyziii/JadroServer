@@ -1,0 +1,303 @@
+use std::{
+    ffi::OsStr,
+    io::{Read, Seek, SeekFrom, Write},
+};
+
+use axum::{
+    Json,
+    body::{Body, Bytes},
+    extract::{Path, Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::fs::OpenOptions;
+use serde_json::{Value, json};
+use tokio_util::io::ReaderStream;
+use uuid::Uuid;
+
+use crate::{
+    DriveAuth, DriveState,
+    error::{Api, ApiError, fs_error},
+    paths::{Location, checked_path, create_json, identifier, open_file, parent, publish},
+    quota::ensure_quota,
+    storage::{Upload, data_name, meta_name},
+};
+
+pub(crate) const CHUNK: usize = 4 * 1024 * 1024;
+const MAX_UPLOAD: u64 = 10 * 1024 * 1024 * 1024;
+
+pub(crate) async fn download<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    headers: HeaderMap,
+    Query(query): Query<Location>,
+) -> Api<Response> {
+    let (drive, actor) = state.access(&headers).await?;
+    let path = checked_path(&query.path, false)?;
+    let range = headers
+        .get(header::RANGE)
+        .map(|value| value.to_str().map(str::to_owned))
+        .transpose()
+        .map_err(|_| ApiError(StatusCode::RANGE_NOT_SATISFIABLE))?;
+    let (file, size, start, length) = drive
+        .work(actor, false, move |workspace| {
+            let (directory, name) = parent(&workspace.files()?, &path)?;
+            let mut file = open_file(&directory, name)?;
+            let size = file.metadata().map_err(fs_error)?.len();
+            let (start, length) = range
+                .as_deref()
+                .map(|range| range_bounds(range, size))
+                .transpose()
+                .map_err(|_| ApiError(StatusCode::RANGE_NOT_SATISFIABLE))?
+                .unwrap_or((0, size));
+            file.seek(SeekFrom::Start(start)).map_err(fs_error)?;
+            Ok((file.into_std(), size, start, length))
+        })
+        .await?;
+    use tokio::io::AsyncReadExt;
+    let stream = ReaderStream::new(tokio::fs::File::from_std(file).take(length));
+    let partial = headers.contains_key(header::RANGE);
+    let mut response = Response::builder()
+        .status(if partial {
+            StatusCode::PARTIAL_CONTENT
+        } else {
+            StatusCode::OK
+        })
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_DISPOSITION, "attachment")
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, length);
+    if partial {
+        response = response.header(
+            header::CONTENT_RANGE,
+            format!("bytes {start}-{}/{size}", start + length - 1),
+        );
+    }
+    response
+        .body(Body::from_stream(stream))
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
+fn range_bounds(value: &str, size: u64) -> Result<(u64, u64), ()> {
+    let (left, right) = value
+        .strip_prefix("bytes=")
+        .and_then(|value| value.split_once('-'))
+        .ok_or(())?;
+    if size == 0 {
+        return Err(());
+    }
+    if left.is_empty() {
+        let length = right.parse::<u64>().map_err(|_| ())?.min(size);
+        return if length == 0 {
+            Err(())
+        } else {
+            Ok((size - length, length))
+        };
+    }
+    let start = left.parse::<u64>().map_err(|_| ())?;
+    let end = if right.is_empty() {
+        size - 1
+    } else {
+        right.parse::<u64>().map_err(|_| ())?.min(size - 1)
+    };
+    if start > end {
+        return Err(());
+    }
+    Ok((start, end - start + 1))
+}
+
+pub(crate) async fn preview<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    headers: HeaderMap,
+    Query(query): Query<Location>,
+) -> Api<Json<Value>> {
+    let (drive, actor) = state.access(&headers).await?;
+    let path = checked_path(&query.path, false)?;
+    drive
+        .work(actor, false, move |workspace| {
+            let mut data = Vec::new();
+            let (directory, name) = parent(&workspace.files()?, &path)?;
+            open_file(&directory, name)?
+                .take(64 * 1024 + 1)
+                .read_to_end(&mut data)
+                .map_err(fs_error)?;
+            let truncated = data.len() > 64 * 1024;
+            data.truncate(64 * 1024);
+            let text = String::from_utf8(data)
+                .map_err(|_| ApiError(StatusCode::UNSUPPORTED_MEDIA_TYPE))?;
+            Ok(Json(json!({"text":text,"truncated":truncated})))
+        })
+        .await
+}
+
+pub(crate) async fn begin_upload<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    headers: HeaderMap,
+    Json(upload): Json<Upload>,
+) -> Api<(StatusCode, Json<Value>)> {
+    let (drive, actor) = state.access(&headers).await?;
+    checked_path(&upload.path, false)?;
+    if upload.size > MAX_UPLOAD {
+        return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
+    }
+    let quota = drive.quota;
+    drive
+        .work(actor, true, move |workspace| {
+            ensure_quota(&workspace, quota, upload.size)?;
+            let uploads = workspace.uploads()?;
+            if uploads.entries().map_err(fs_error)?.take(64).count() >= 64 {
+                return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
+            }
+            let id = Uuid::new_v4().to_string();
+            uploads
+                .open_with(
+                    data_name(&id),
+                    OpenOptions::new().write(true).create_new(true),
+                )
+                .map_err(fs_error)?;
+            if let Err(error) = create_json(&uploads, &meta_name(&id), &upload) {
+                let _ = uploads.remove_file(data_name(&id));
+                return Err(error);
+            }
+            Ok((
+                StatusCode::CREATED,
+                Json(json!({"id":id,"offset":0,"size":upload.size})),
+            ))
+        })
+        .await
+}
+
+pub(crate) async fn upload_status<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Api<Json<Value>> {
+    let (drive, actor) = state.access(&headers).await?;
+    let id = identifier(&id)?;
+    drive
+        .work(actor, false, move |workspace| {
+            let upload = workspace.upload(&id)?;
+            let offset = open_file(&workspace.uploads()?, data_name(&id))?
+                .metadata()
+                .map_err(fs_error)?
+                .len();
+            Ok(Json(json!({"id":id,"offset":offset,"size":upload.size})))
+        })
+        .await
+}
+
+pub(crate) async fn cancel_upload<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Api<StatusCode> {
+    let (drive, actor) = state.access(&headers).await?;
+    let id = identifier(&id)?;
+    drive
+        .work(actor, true, move |workspace| {
+            let uploads = workspace.uploads()?;
+            uploads.remove_file(data_name(&id)).map_err(fs_error)?;
+            uploads.remove_file(meta_name(&id)).map_err(fs_error)?;
+            Ok(StatusCode::NO_CONTENT)
+        })
+        .await
+}
+
+pub(crate) async fn write_chunk<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Api<Response> {
+    let (drive, actor) = state.access(&headers).await?;
+    let id = identifier(&id)?;
+    let offset: u64 = headers
+        .get("upload-offset")
+        .and_then(|header| header.to_str().ok())
+        .and_then(|value| value.parse().ok())
+        .ok_or(ApiError(StatusCode::BAD_REQUEST))?;
+    let transfers = drive.transfers.clone();
+    let owner = actor.clone();
+    drive
+        .work(actor, true, move |workspace| {
+            let upload = workspace.upload(&id)?;
+            let mut file = workspace
+                .uploads()?
+                .open_with(
+                    data_name(&id),
+                    OpenOptions::new().write(true).follow(FollowSymlinks::No),
+                )
+                .map_err(fs_error)?;
+            let current = file.metadata().map_err(fs_error)?.len();
+            let header =
+                |value: u64| HeaderValue::from_str(&value.to_string()).expect("decimal offset");
+            if current != offset {
+                return Ok(
+                    (StatusCode::CONFLICT, [("upload-offset", header(current))]).into_response()
+                );
+            }
+            let next = offset
+                .checked_add(body.len() as u64)
+                .filter(|end| *end <= upload.size)
+                .ok_or(ApiError(StatusCode::PAYLOAD_TOO_LARGE))?;
+            file.seek(SeekFrom::Start(offset)).map_err(fs_error)?;
+            if let Err(error) = file.write_all(&body).and_then(|_| file.sync_data()) {
+                let _ = file.set_len(offset);
+                return Err(fs_error(error));
+            }
+            let _ = transfers.send((
+                owner,
+                json!({"type":"drive.upload_progress",
+                "data":{"id":id,"offset":next,"size":upload.size}}),
+            ));
+            Ok((StatusCode::NO_CONTENT, [("upload-offset", header(next))]).into_response())
+        })
+        .await
+}
+
+pub(crate) async fn finish_upload<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Api<StatusCode> {
+    let (drive, actor) = state.access(&headers).await?;
+    let id = identifier(&id)?;
+    let transfers = drive.transfers.clone();
+    let owner = actor.clone();
+    drive
+        .work(actor, true, move |workspace| {
+            let metadata = workspace.upload(&id)?;
+            let uploads = workspace.uploads()?;
+            let path = checked_path(&metadata.path, false)?;
+            let (directory, name) = parent(&workspace.files()?, &path)?;
+            let actual = open_file(&uploads, data_name(&id))?
+                .metadata()
+                .map_err(fs_error)?
+                .len();
+            if actual != metadata.size {
+                return Err(ApiError(StatusCode::CONFLICT));
+            }
+            publish(&uploads, OsStr::new(&data_name(&id)), &directory, &name)?;
+            uploads.remove_file(meta_name(&id)).map_err(fs_error)?;
+            let _ = transfers.send((
+                owner,
+                json!({"type":"drive.upload_completed",
+                "data":{"id":id,"offset":actual,"size":metadata.size}}),
+            ));
+            Ok(StatusCode::CREATED)
+        })
+        .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn range_offsets_are_bounded() {
+        assert_eq!(range_bounds("bytes=2-9", 5), Ok((2, 3)));
+        assert_eq!(range_bounds("bytes=-20", 5), Ok((0, 5)));
+        assert_eq!(range_bounds("bytes=5-", 5), Err(()));
+        assert_eq!(range_bounds("bytes=0-1,3-4", 5), Err(()));
+    }
+}

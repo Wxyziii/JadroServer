@@ -1,0 +1,9 @@
+[package]
+name = "jadro-network"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+axum-server.workspace = true
+tokio.workspace = true
+tonic.workspace = true

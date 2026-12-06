@@ -1,0 +1,19 @@
+[package]
+name = "jadro-common"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hex.workspace = true
+rand.workspace = true
+rustls.workspace = true
+sha2.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+axum = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sqlx = { workspace = true, optional = true }
+
+[features]
+http = ["dep:axum", "dep:serde_json", "dep:sqlx"]

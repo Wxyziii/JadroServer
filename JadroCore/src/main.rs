@@ -1,0 +1,130 @@
+mod background;
+mod gateway;
+mod rest;
+
+use anyhow::{Result, ensure};
+use jadro_common::{digest, secret_file, setting};
+use jadro_database::audit;
+use jadro_drive::{Drive, DriveAuth};
+use jadro_identity::Identity;
+use jadro_network as connection;
+use jadro_protocol::wire::agent_gateway_server;
+use serde_json::Value;
+use sqlx::SqlitePool;
+use std::net::SocketAddr;
+use tokio::sync::broadcast;
+use tonic::transport::{Identity as TlsIdentity, Server, ServerTlsConfig};
+
+#[derive(Clone)]
+struct Core {
+    db: SqlitePool,
+    identity: Identity,
+    events: broadcast::Sender<Event>,
+    drive: Option<Drive>,
+}
+
+#[derive(Clone)]
+struct Event {
+    machine: String,
+    kind: &'static str,
+    data: Value,
+}
+
+impl DriveAuth for Core {
+    async fn operator_id(
+        &self,
+        headers: &axum::http::HeaderMap,
+    ) -> Result<String, axum::http::StatusCode> {
+        let hash = Identity::header_hash(headers).map_err(|error| error.0)?;
+        self.identity
+            .session(&hash)
+            .await
+            .map_err(|error| error.0)?
+            .map(|(id, _)| id)
+            .ok_or(axum::http::StatusCode::FORBIDDEN)
+    }
+}
+
+impl Core {
+    fn emit(&self, machine: &str, kind: &'static str, data: Value) {
+        let _ = self.events.send(Event {
+            machine: machine.into(),
+            kind,
+            data,
+        });
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    jadro_common::initialize()?;
+    let retention_days: i64 = std::env::var("JADRO_RETENTION_DAYS")
+        .unwrap_or_else(|_| "14".into())
+        .parse()?;
+    ensure!(
+        (1..=365).contains(&retention_days),
+        "invalid telemetry retention"
+    );
+    let db = jadro_database::connect(&setting("JADRO_DATABASE_URL")?).await?;
+    jadro_database::MIGRATOR.run(&db).await?;
+    let audit_days: i64 = std::env::var("JADRO_AUDIT_RETENTION_DAYS")
+        .unwrap_or_else(|_| "180".into())
+        .parse()?;
+    ensure!((1..=3650).contains(&audit_days), "invalid audit retention");
+    let http: SocketAddr = setting("JADRO_HTTP_BIND")?.parse()?;
+    let grpc: SocketAddr = setting("JADRO_GRPC_BIND")?.parse()?;
+    let core = Core {
+        drive: Drive::configure(http, grpc)?,
+        identity: Identity::new(
+            db.clone(),
+            digest(&secret_file("JADRO_ADMIN_TOKEN_FILE")?),
+            std::env::var("JADRO_BROWSER_ORIGIN").ok(),
+        )?,
+        db,
+        events: broadcast::channel(256).0,
+    };
+    let cert = setting("JADRO_TLS_CERT")?;
+    let key = setting("JADRO_TLS_KEY")?;
+    let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert, &key).await?;
+    let identity = TlsIdentity::from_pem(tokio::fs::read(cert).await?, tokio::fs::read(key).await?);
+    let router = rest::router(core.clone());
+    let grpc_server = Server::builder()
+        .concurrency_limit_per_connection(16)
+        .tls_config(ServerTlsConfig::new().identity(identity))?
+        .add_service(
+            agent_gateway_server::AgentGatewayServer::new(core.clone())
+                .max_decoding_message_size(65536),
+        );
+    let http_listener = std::net::TcpListener::bind(http)?;
+    http_listener.set_nonblocking(true)?;
+    let grpc_listener = tokio::net::TcpListener::bind(grpc).await?;
+    let offline_seconds: i64 = std::env::var("JADRO_OFFLINE_SECONDS")
+        .unwrap_or_else(|_| "360".into())
+        .parse()?;
+    ensure!(
+        (15..=86400).contains(&offline_seconds),
+        "invalid offline timeout"
+    );
+    tokio::spawn(background::watch_connections(core.clone(), offline_seconds));
+    tokio::spawn(background::maintain(
+        core.db,
+        retention_days * 86400,
+        audit_days * 86400,
+    ));
+    tracing::info!(%http,%grpc,"core listening");
+    use tokio_stream::StreamExt;
+    let limits = connection::Limits::default();
+    let incoming =
+        tokio_stream::wrappers::TcpListenerStream::new(grpc_listener).filter_map(move |stream| {
+            match stream {
+                Ok(stream) => limits.admit(stream).ok().map(Ok),
+                Err(error) => Some(Err(error)),
+            }
+        });
+    tokio::select! {
+        result = axum_server::from_tcp_rustls(http_listener,tls)?.map(|acceptor| acceptor.acceptor(connection::Limits::default())).serve(router.into_make_service()) => result?,
+        result = grpc_server.serve_with_incoming(incoming) => result?,
+        result = tokio::signal::ctrl_c() => result?,
+    }
+    Ok(())
+}
