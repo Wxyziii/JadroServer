@@ -121,5 +121,27 @@
     "started_at": 1796515180,
     "finished_at": 1796515200,
     "exit_code": 0
+  },
+  "drive_volumes": {
+    "default": "primary",
+    "available_bytes": 1100000000,
+    "items": [
+      {
+        "id": "primary",
+        "name": "Primary storage",
+        "available": true,
+        "capacity_bytes": 2000000000,
+        "available_bytes": 1100000000,
+        "shares_backup_device": false
+      },
+      {
+        "id": "usb",
+        "name": "USB storage",
+        "available": false,
+        "capacity_bytes": null,
+        "available_bytes": null,
+        "shares_backup_device": true
+      }
+    ]
   }
 }

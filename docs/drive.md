@@ -28,3 +28,13 @@ WSS /v1/drive/events uses the same authentication and origin rules as machine ev
 This experimental branch provides direct file operations. Dedicated privileged integration for Samba shares, Syncthing and optional WebDAV, retention of abandoned uploads and background operation jobs are pending. External writers must have access only to their approved files directory. Drive rejects symlink leaves and symlinked parent directories. Linux also rejects multiply linked files on read. An open file can still change while an authorized external writer edits it. Mount and file-level policy should be validated before enabling shares.
 
 Set JADRO_DRIVE_QUOTA_BYTES to override the default 50 GiB logical per-operator ceiling. Upload creation reserves the declared byte count. Copy and upload requests consider files, trash, staged bytes and remaining reservations. This is an application quota. Enforce separate filesystem quotas for external writers.
+
+## Volume selection and availability
+
+Authenticated operators can list the configured set with GET /v1/drive/volumes. The response contains the default ID, known aggregate available bytes, and per-volume availability and capacity. A null capacity means it is currently unknown. A configured volume can share the backup repository's physical device. This flag identifies backups that cannot protect against loss of that disk.
+
+Set the Jadro-Drive-Volume header on file, transfer and recycle requests to select a specific volume. Omit it for the default. Paths, upload IDs and recycle IDs are local to their selected volume. A known unavailable volume returns HTTP 503 for filesystem operations. An unknown volume returns 404.
+
+Native WebSocket clients can send the same selection header when subscribing to /v1/drive/events. Events keep their existing format and refer to the selected volume. Browser clients that cannot supply handshake headers receive the default volume's events. Use the upload status endpoint with the selected volume to reconcile transfers.
+
+Operators can use their private workspace on each configured volume. Host administrators configure registration and the default in a root-owned JSON file named by JADRO_DRIVE_VOLUMES_FILE. Each volumes entry has a name, a root with path and uuid, and an optional shares_backup_device boolean. Set only one storage configuration mode. Existing single-root deployments keep their primary volume ID. This contract covers same-volume file operations. Cross-volume migration and per-volume access policy are pending.

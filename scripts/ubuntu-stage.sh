@@ -119,6 +119,82 @@ assert request("/v1/drive/search?contains=test",member["token"])["items"][0]["pa
 print("Drive worked under systemd on the UUID-verified staging mount")
 PY
 
+
+# Exercise a second mounted volume under the production service sandbox.
+install -d -m 0700 -o jadro-core -g jadro-core "$mount_dir/users"
+python3 - "$drive_mount" "$drive_uuid" "$mount_dir" "$uuid" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+primary, primary_uuid, secondary, secondary_uuid = sys.argv[1:]
+volumes = {
+    "primary": {"name": "Primary", "root": {"path": primary, "uuid": primary_uuid}},
+    "test-secondary": {"name": "Secondary", "shares_backup_device": True,
+                       "root": {"path": secondary, "uuid": secondary_uuid}},
+}
+Path("/etc/jadro/drive-volumes.json").write_text(json.dumps({"default": "primary", "volumes": volumes}))
+PY
+chgrp jadro-core /etc/jadro/drive-volumes.json
+chmod 0640 /etc/jadro/drive-volumes.json
+install -m 0644 /dev/null /etc/systemd/system/jadro-core.service.d/20-jadro-drive.conf
+printf '[Service]\nUnsetEnvironment=JADRO_DRIVE_MOUNT JADRO_DRIVE_UUID\nEnvironment=JADRO_DRIVE_VOLUMES_FILE=/etc/jadro/drive-volumes.json\nReadWritePaths=-%s/users -%s/users\n' \
+    "$drive_mount" "$mount_dir" > /etc/systemd/system/jadro-core.service.d/20-jadro-drive.conf
+systemctl daemon-reload
+systemctl restart jadro-core
+curl -fsS --retry 10 --retry-connrefused --retry-delay 1 --cacert "$stage/ca.pem" "$base/readyz"
+python3 - "$base" "$stage" "$mount_dir" <<'PY'
+import json
+import ssl
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+base, stage, secondary = sys.argv[1:]
+tls = ssl.create_default_context(cafile=str(Path(stage) / "ca.pem"))
+token = None
+
+def request(path, data=None, volume=None, status=200):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    if volume:
+        headers["Jadro-Drive-Volume"] = volume
+    body = json.dumps(data).encode() if data is not None else None
+    try:
+        with urllib.request.urlopen(urllib.request.Request(base + path, body, headers),
+                                    context=tls, timeout=5) as response:
+            assert response.status == status
+            return json.load(response) if status == 200 else None
+    except urllib.error.HTTPError as error:
+        assert error.code == status, error
+
+# Reuse the operator fixture independently of its first session.
+token = Path("/etc/jadro/core/admin-token").read_text().strip()
+credentials = {"username": "volume-test", "password": __import__("secrets").token_urlsafe(24)}
+request("/v1/operators", credentials | {"role": "member"}, status=201)
+token = None
+token = request("/v1/session", credentials)["token"]
+volumes = request("/v1/drive/volumes")
+assert volumes["default"] == "primary"
+assert all(volume["available"] for volume in volumes["items"]), volumes
+assert volumes["available_bytes"] > 0
+request("/v1/drive/directories", {"path": "secondary-only"}, volume="test-secondary", status=201)
+assert request("/v1/drive/entries", volume="test-secondary")["items"][0]["name"] == "secondary-only"
+assert request("/v1/drive/entries")["items"] == []
+request("/v1/drive/entries", volume="unknown", status=404)
+subprocess.run(["umount", secondary], check=True)
+subprocess.run(["systemctl", "restart", "jadro-core"], check=True)
+subprocess.run(["curl", "-fsS", "--retry", "10", "--retry-connrefused", "--retry-delay", "1",
+                "--cacert", str(Path(stage) / "ca.pem"), base + "/readyz"], check=True)
+assert request("/readyz")["status"] == "ready"
+request("/v1/drive/directories", {"path": "fallback"}, volume="test-secondary", status=503)
+assert not (Path(secondary) / "users").exists()
+assert request("/v1/drive/entries")["items"] == []
+PY
+
 core_pid=$(systemctl show --property MainPID --value jadro-core)
 agent_pid=$(systemctl show --property MainPID --value jadro-agent)
 python3 - "$core_pid" "$agent_pid" <<'PY'

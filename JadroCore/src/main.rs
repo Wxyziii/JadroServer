@@ -5,7 +5,7 @@ mod rest;
 use anyhow::{Result, ensure};
 use jadro_common::{digest, secret_file, setting};
 use jadro_database::audit;
-use jadro_drive::{Drive, DriveAuth};
+use jadro_drive::{DriveAuth, Drives};
 use jadro_identity::Identity;
 use jadro_network as connection;
 use jadro_protocol::wire::agent_gateway_server;
@@ -20,7 +20,7 @@ struct Core {
     db: SqlitePool,
     identity: Identity,
     events: broadcast::Sender<Event>,
-    drive: Option<Drive>,
+    drive: Option<Drives>,
 }
 
 #[derive(Clone)]
@@ -74,7 +74,7 @@ async fn main() -> Result<()> {
     let http: SocketAddr = setting("JADRO_HTTP_BIND")?.parse()?;
     let grpc: SocketAddr = setting("JADRO_GRPC_BIND")?.parse()?;
     let core = Core {
-        drive: Drive::configure(http, grpc)?,
+        drive: Drives::configure(http, grpc)?,
         identity: Identity::new(
             db.clone(),
             digest(&secret_file("JADRO_ADMIN_TOKEN_FILE")?),
