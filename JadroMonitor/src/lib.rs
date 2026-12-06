@@ -2,8 +2,10 @@ mod hardware;
 mod service_monitor;
 mod smart;
 
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
 use anyhow::Result;
-use jadro_protocol::wire::{Disk, Interface, Report};
+use jadro_protocol::wire::{CpuCore, Disk, Interface, Report};
 use sysinfo::{Disks, Networks, System};
 
 pub struct Sampler {
@@ -11,6 +13,7 @@ pub struct Sampler {
     disks: Disks,
     networks: Networks,
     units: Vec<String>,
+    frequency_refreshed_at: Instant,
 }
 
 impl Sampler {
@@ -24,6 +27,7 @@ impl Sampler {
             disks: Disks::new(),
             networks: Networks::new(),
             units,
+            frequency_refreshed_at: Instant::now(),
         })
     }
 
@@ -56,6 +60,14 @@ impl Sampler {
 
     pub async fn report(&mut self) -> Report {
         self.system.refresh_cpu_usage();
+        if self.frequency_refreshed_at.elapsed() >= Duration::from_secs(15) {
+            self.system.refresh_cpu_frequency();
+            self.frequency_refreshed_at = Instant::now();
+        }
+        let sampled_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|value| value.as_secs());
         self.system.refresh_memory();
         self.disks.refresh(true);
         self.networks.refresh(true);
@@ -77,6 +89,23 @@ impl Sampler {
             smart_disks: smart::sample(),
             cpu_percent: f64::from(self.system.global_cpu_usage()),
             memory_used_bytes: self.system.used_memory(),
+            uptime_seconds: sysinfo::IS_SUPPORTED_SYSTEM.then(System::uptime),
+            sampled_at,
+            cpu_cores: self
+                .system
+                .cpus()
+                .iter()
+                .take(256)
+                .enumerate()
+                .map(|(index, cpu)| {
+                    let frequency = cpu.frequency();
+                    CpuCore {
+                        index: index as u32,
+                        utilization_percent: f64::from(cpu.cpu_usage()),
+                        frequency_mhz: (frequency > 0).then_some(frequency),
+                    }
+                })
+                .collect(),
             disks: self
                 .disks
                 .iter()

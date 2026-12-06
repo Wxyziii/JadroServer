@@ -190,7 +190,23 @@ impl agent_gateway_server::AgentGateway for Core {
         {
             return Err(Status::invalid_argument("invalid SMART disk labels"));
         }
-        let telemetry = json!({
+        if report.cpu_cores.len() > 256
+            || report.cpu_cores.iter().enumerate().any(|(index, core)| {
+                core.index as usize != index
+                    || !(0.0..=100.0).contains(&core.utilization_percent)
+                    || core.frequency_mhz == Some(0)
+            })
+        {
+            return Err(Status::invalid_argument("invalid per-core CPU telemetry"));
+        }
+        let mut telemetry = json!({
+            "cpu_cores": report.cpu_cores.iter().map(|core| json!({
+                "index": core.index,
+                "utilization_percent": core.utilization_percent,
+                "frequency_mhz": core.frequency_mhz
+            })).collect::<Vec<_>>(),
+            "uptime_seconds": report.uptime_seconds,
+            "sampled_at": report.sampled_at,
             "hardware": hardware,
             "smart_disks": report.smart_disks.iter().map(|disk| json!({
                 "label":disk.label, "passed":disk.passed, "observed_at":disk.observed_at,
@@ -271,19 +287,25 @@ impl agent_gateway_server::AgentGateway for Core {
         } else {
             true
         };
-        if sample {
+        let recorded_at = if sample {
             sqlx::query("UPDATE machines SET last_seen=unixepoch() WHERE id=?")
                 .bind(&machine)
                 .execute(&mut *tx)
                 .await
                 .map_err(rpc_error)?;
-            sqlx::query("INSERT INTO samples(machine_id,payload) VALUES(?,?)")
+            Some(
+                sqlx::query_scalar::<_, i64>(
+                    "INSERT INTO samples(machine_id,payload) VALUES(?,?) RETURNING recorded_at",
+                )
                 .bind(&machine)
                 .bind(telemetry.to_string())
-                .execute(&mut *tx)
+                .fetch_one(&mut *tx)
                 .await
-                .map_err(rpc_error)?;
-        }
+                .map_err(rpc_error)?,
+            )
+        } else {
+            None
+        };
 
         let expired: Vec<String> = sqlx::query_scalar(
             "UPDATE jobs SET state='failed',output='Agent lease expired',updated_at=unixepoch()
@@ -322,7 +344,8 @@ impl agent_gateway_server::AgentGateway for Core {
         for notification in notifications {
             self.emit(&machine, "notification.created", notification);
         }
-        if sample {
+        if let Some(recorded_at) = recorded_at {
+            telemetry["recorded_at"] = json!(recorded_at);
             self.emit(&machine, "telemetry.sample", telemetry);
         }
         for id in expired {

@@ -3347,6 +3347,55 @@
                 "items": {
                   "$ref": "#/components/schemas/SmartDisk"
                 }
+              },
+              "sampled_at": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "Agent clock reading in Unix seconds at the start of the sample."
+              },
+              "uptime_seconds": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "description": "Measured host uptime. Null when the Agent does not report it."
+              },
+              "cpu_cores": {
+                "type": "array",
+                "maxItems": 256,
+                "description": "Logical CPU readings by index. Empty when the Agent has no per-core measurements.",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "index",
+                    "utilization_percent",
+                    "frequency_mhz"
+                  ],
+                  "properties": {
+                    "index": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 255
+                    },
+                    "utilization_percent": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 100
+                    },
+                    "frequency_mhz": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 1,
+                      "description": "Platform-reported MHz, or null if unavailable."
+                    }
+                  }
+                }
               }
             }
           }
