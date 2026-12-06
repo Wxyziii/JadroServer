@@ -1,8 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted && "$EUID" != 0 ]] || exit 2
-sudo apt-get update -qq
-sudo apt-get install -y -qq uidmap dbus-user-session docker-ce-rootless-extras
+if ! command -v dockerd-rootless-setuptool.sh >/dev/null; then
+    sudo install -d -m 0755 /etc/apt/keyrings
+    curl -fsSL https://download.docker.com/linux/ubuntu/gpg |
+        sudo tee /etc/apt/keyrings/jadro-docker-ci.asc >/dev/null
+    sudo chmod 0644 /etc/apt/keyrings/jadro-docker-ci.asc
+    sudo tee /etc/apt/sources.list.d/jadro-docker-ci.sources >/dev/null <<EOF
+Types: deb
+URIs: https://download.docker.com/linux/ubuntu
+Suites: noble
+Components: stable
+Architectures: $(dpkg --print-architecture)
+Signed-By: /etc/apt/keyrings/jadro-docker-ci.asc
+EOF
+    sudo apt-get update -qq
+    sudo apt-get install -y -qq docker-ce-rootless-extras
+fi
+sudo apt-get install -y -qq uidmap dbus-user-session
 account=jadro-docker-ci
 sudo useradd --create-home --shell /bin/bash "$account"
 uid=$(id -u "$account")
