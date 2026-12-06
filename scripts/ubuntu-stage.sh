@@ -163,21 +163,30 @@ PY
 
 # Exercise a second mounted volume under the production service sandbox.
 install -d -m 0700 -o jadro-core -g jadro-core "$mount_dir/users"
-python3 - "$drive_mount" "$drive_uuid" "$mount_dir" "$uuid" <<'PY'
+python3 - "$drive_mount" "$drive_uuid" <<'PY'
 import json
 from pathlib import Path
 import sys
-
-primary, primary_uuid, secondary, secondary_uuid = sys.argv[1:]
-volumes = {
-    "primary": {"name": "Primary", "root": {"path": primary, "uuid": primary_uuid}},
-    "test-secondary": {"name": "Secondary", "shares_backup_device": True,
-                       "root": {"path": secondary, "uuid": secondary_uuid}},
-}
+primary, primary_uuid = sys.argv[1:]
+volumes = {"primary": {"name": "Primary", "root": {"path": primary, "uuid": primary_uuid}}}
 Path("/etc/jadro/drive-volumes.json").write_text(json.dumps({"default": "primary", "volumes": volumes}))
 PY
 chgrp jadro-core /etc/jadro/drive-volumes.json
 chmod 0640 /etc/jadro/drive-volumes.json
+if python3 deploy/drive-registry.py register test-secondary --name Secondary --mount "$mount_dir" --uuid 00000000-0000-4000-8000-000000000001; then
+    echo "Registry accepted mismatched filesystem UUID" >&2
+    exit 1
+fi
+python3 deploy/drive-registry.py register test-secondary --name Secondary --mount "$mount_dir" --uuid "$uuid" --shares-backup-device
+if python3 deploy/drive-registry.py unregister test-secondary --confirm-remove test-secondary; then
+    echo "Registry allowed unregistering while Core was active" >&2
+    exit 1
+fi
+systemctl stop jadro-core
+python3 deploy/drive-registry.py unregister test-secondary --confirm-remove test-secondary
+test -d "$mount_dir/users"
+python3 deploy/drive-registry.py register test-secondary --name Secondary --mount "$mount_dir" --uuid "$uuid" --shares-backup-device
+python3 deploy/drive-registry.py list | python3 -c 'import json,sys; r=json.load(sys.stdin); assert set(r["volumes"])=={"primary","test-secondary"}'
 install -m 0644 /dev/null /etc/systemd/system/jadro-core.service.d/20-jadro-drive.conf
 printf '[Service]\nUnsetEnvironment=JADRO_DRIVE_MOUNT JADRO_DRIVE_UUID\nEnvironment=JADRO_DRIVE_VOLUMES_FILE=/etc/jadro/drive-volumes.json\nEnvironment=JADRO_DRIVE_UPLOAD_EXPIRY_SECONDS=86400\nReadWritePaths=-%s -%s\n' \
     "$drive_mount" "$mount_dir" > /etc/systemd/system/jadro-core.service.d/20-jadro-drive.conf
