@@ -21,3 +21,25 @@ Configure JADRO_BROWSER_ORIGIN only when hosting the browser client on that HTTP
 Set JADRO_MONITORED_UNITS to a comma-separated list of up to 16 Linux systemd service names for failure notifications. The Agent reads these states with systemctl show.
 
 Optional SMART monitoring runs as a separate local collector. Install smartmontools and put a JSON object of friendly labels to stable /dev/disk/by-id paths in root-owned /etc/jadro/smart-devices.json. Give it mode 0600. Start jadro-smart.service and inspect its root-controlled snapshot before enabling jadro-smart.timer. The collector only reads health and attributes and skips unsupported or standby devices. Agent reads the filtered snapshot without access to raw disks. [smartctl reference](https://manpages.ubuntu.com/manpages/noble/man8/smartctl.8.html)
+
+## Production bootstrap and recovery
+
+Run the integrated release's provisioning wrapper on an inspected Ubuntu 24.04 LTS host. The wrapper preserves bootstrap credentials, stages binaries through the normal installer, restricts gRPC to loopback, and verifies a fresh Agent sample before enabling both services.
+
+```sh
+sudo python3 deploy/provision.py RELEASE_ID /path/to/linux-binaries --install-packages
+```
+
+The initial HTTPS listener is 127.0.0.1:8443. To use native clients on the LAN, establish an assigned private address and verify firewall restrictions from an allowed and denied source before running with `--listen PRIVATE_IP --private-access-verified`. The TLS certificate covers the selected address and localhost. Choose the final listener before generating the first certificate. The provisioning script verifies and reuses existing trust and refuses a certificate that does not cover the chosen address. Export only the public certificate at `/etc/jadro/ca/ca.pem` to clients. Keep the CA key, admin token and Agent token private.
+
+Add `--drive /srv/storage FILESYSTEM_UUID` only after confirming the mount, device, contents, permissions and filesystem. The wrapper verifies the live UUID, requires an existing writable native Linux filesystem, and adds a systemd mount dependency and a narrow write path for the Drive users directory. It leaves the rest of the volume alone. Prefer this control to broad ownership changes. Docker, Samba and Tailscale still require site-specific setup and testing.
+
+For an upgrade, stage the new release, make and verify a current database backup, and activate through the existing release-switch script. Review migration compatibility before rollback. The bootstrap wrapper refuses to switch an existing active release automatically.
+
+On an inspected backup mount, run the backup wrapper with the verified UUID. Use `--init-empty` only for a new repository after inspecting the USB drive and choosing an unused repository directory. Neither wrapper partitions, formats, force-mounts or erases storage.
+
+```sh
+sudo python3 deploy/provision-backup.py /srv/backups FILESYSTEM_UUID --init-empty --verify
+```
+
+The backup defaults to Core SQLite and `/etc/jadro`. Review the root-owned selection file at `/etc/jadro/backup-paths.txt` before adding personal or workload data. The verification command writes a backup and restores the Core database and configuration to an isolated temporary directory on the backup mount. It checks SQLite integrity and configuration bytes. Successful verification enables the timer. Export a recovery copy of `/etc/jadro-backup-password` to a separate secure destination. A connected USB backup does not provide off-site recovery.
