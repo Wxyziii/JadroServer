@@ -19,7 +19,14 @@
       "hardware": {
         "gpus": [],
         "cpu_temperatures": [],
-        "disk_io": []
+        "disk_io": [],
+        "memory": {
+          "total_bytes": 8589934592,
+          "swap": {
+            "total_bytes": 2147483648,
+            "used_bytes": 536870912
+          }
+        }
       },
       "units": [
         {

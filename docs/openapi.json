@@ -3168,6 +3168,51 @@
             "items": {
               "$ref": "#/components/schemas/DiskIo"
             }
+          },
+          "memory": {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": [
+                  "total_bytes",
+                  "swap"
+                ],
+                "properties": {
+                  "total_bytes": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "swap": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "required": [
+                          "total_bytes",
+                          "used_bytes"
+                        ],
+                        "properties": {
+                          "total_bytes": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "used_bytes": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        }
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Present in samples from Agents that report total RAM. Linux also reports swap capacity and usage."
           }
         },
         "required": [
