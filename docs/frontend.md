@@ -1,15 +1,26 @@
 # Frontend integration
 
-Use HTTPS REST under /v1 with an Authorization bearer header. A bootstrap administrator issues machine-scoped monitor or diagnostics grants with lifetimes up to 24 hours. Store bearer values in OS credential storage. Store the grant ID for revocation.
+Use HTTPS REST under /v1. Existing bootstrap and machine-scoped bearer credentials remain valid. Administrators use POST /v1/operators to provision an admin or member and PUT /v1/operators/ID/machines/MACHINE to set member capabilities. Member machine listings and resource access use these assignments. An administrator can remove a machine assignment or disable an operator. Disabled operators lose their sessions.
+
+## Authentication
+
+- Native clients send username and password to POST /v1/session, then send the returned token as an Authorization bearer. Store the token in OS credential storage. DELETE /v1/session revokes it.
+- Same-origin browsers send the same JSON with browser set to true. Core returns an HttpOnly, Secure, SameSite=Strict cookie and a response without a bearer. Set JADRO_BROWSER_ORIGIN to the exact HTTPS origin and serve or proxy the browser client on that origin. Browser session establishment, mutations and WebSocket upgrades require a matching Origin. DELETE /v1/session also clears the browser cookie.
+- Sessions expire eight hours after login. Existing WebSockets recheck access at most every five seconds without events, and on event delivery. Use REST to reconcile after reconnect.
+
+A local provisioning example after starting Core with an admin token file and a trusted loopback CA:
 
 ```sh
-curl --cacert ca.pem -H "Authorization: Bearer $TOKEN" https://localhost:8443/v1/machines
 curl --cacert ca.pem -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"action":"system-summary"}' "https://localhost:8443/v1/machines/$MACHINE/jobs"
+  --data-binary @operator.json https://localhost:8443/v1/operators
 ```
 
-Lists use after and limit, up to 100 results. A page's next_after is the final returned row ID and is null on an empty page. Timestamps are Unix seconds. Telemetry uses byte counts and CPU percent. GPU is currently null.
+The private operator.json should contain username, password and role. Use a synthetic test account and a fresh password of at least 12 bytes. Delete the provisioning file after use. For a local environment and temporary TLS/database setup, see the [testing guide](testing.md).
 
-Native clients connect to WSS at /v1/machines/ID/events with the bearer header. Messages carry type, machine_id and data. Types are machine.enrolled, telemetry.sample and job.updated. Job transitions are queued, running, succeeded and failed. Read job output over REST. On reconnect reconcile REST state because the live stream has no replay. Browser WebSocket clients need a compatible credential flow and browser REST needs a same-origin proxy or CORS policy.
+## Events and telemetry
 
-Handler errors use an error object with code and message. Read the HTTP status for all failures, including framework-level rejections.
+Connect to WSS /v1/machines/ID/events with a native bearer or browser cookie. Messages contain type, machine_id and data. Existing types are machine.enrolled, telemetry.sample and job.updated. Phase 2 adds notification.created. Its data contains id, recorded_at, kind and target. Kinds are machine.offline, machine.online and job.failed. Job updates use queued, running, succeeded and failed. Read diagnostic output over REST. The WebSocket stream has no replay. Use the paginated /notifications endpoint for persisted notifications after reconnect.
+
+Lists use after and limit, up to 100 results. next_after is the final returned row ID or null on an empty page. Timestamps are Unix seconds. Telemetry continues reporting bytes and CPU percent. The additive hardware object has arrays for detected GPUs, CPU temperatures and disk I/O, with temperatures in milli-Celsius and disk I/O as cumulative counters. Old reports and operating systems without an implementation can return null hardware or empty arrays. Missing GPU utilization is null. Linux hardware reporting is experimental because sensors depend on drivers and permissions. Drive and Docker API contracts are planned.
+
+Use HTTP status for failures. Handler errors include an error object with code and message. Framework rejections can return plain text.

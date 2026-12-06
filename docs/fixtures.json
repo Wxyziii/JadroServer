@@ -15,7 +15,32 @@
       "memory_used_bytes": 1073741824,
       "gpu": null,
       "disks": [],
-      "interfaces": []
+      "interfaces": [],
+      "hardware": {
+        "gpus": [],
+        "cpu_temperatures": [],
+        "disk_io": []
+      }
+    }
+  },
+  "operator": {
+    "id": "00000000-0000-4000-8000-000000000003",
+    "username": "fixture-member",
+    "role": "member"
+  },
+  "browser_session": {
+    "operator_id": "00000000-0000-4000-8000-000000000003",
+    "role": "member",
+    "expires_in_seconds": 28800
+  },
+  "notification_event": {
+    "type": "notification.created",
+    "machine_id": "00000000-0000-4000-8000-000000000001",
+    "data": {
+      "id": 1,
+      "recorded_at": 1796515200,
+      "kind": "machine.offline",
+      "target": "00000000-0000-4000-8000-000000000001"
     }
   }
 }

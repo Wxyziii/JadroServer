@@ -1,3 +1,6 @@
+#[path = "../hardware.rs"]
+mod hardware;
+
 use anyhow::{Result, ensure};
 use jadro_server::{digest, secret_file, setting, wire::*};
 use std::time::Duration;
@@ -105,6 +108,7 @@ async fn main() -> Result<()> {
         disks.refresh(true);
         networks.refresh(true);
         let report = Report {
+            hardware: Some(hardware::report()),
             cpu_percent: f64::from(system.global_cpu_usage()),
             memory_used_bytes: system.used_memory(),
             disks: disks

@@ -1,3 +1,5 @@
-# JadroServer contributor instructions
+# JadroServer ownership
 
-Keep Core and Agent independent of frontend and graphics code. Preserve applied migrations. Update the API contracts alongside service changes. Use temporary local databases and loopback listeners for verification. Store credentials, site configuration and audit exports outside Git. Deployment targets fresh Ubuntu 24.04 LTS only. Keep job actions typed and explicitly authorized.
+Claude Code owns the native frontend and JadroGlass integration. Codex owns Rust Core and Agent, migrations, deployment, backend testing, security and API contracts. Keep backend milestones in independent branches and worktrees. Changes to an API land with its OpenAPI, protobuf, WebSocket documentation and deterministic fixtures. Preserve existing clients and applied migrations.
+
+Use isolated test systems and loopback listeners. Target freshly provisioned Ubuntu 24.04 LTS. Keep secrets, site details and raw server audits in untracked local storage. Keep job actions typed and explicitly authorized.
