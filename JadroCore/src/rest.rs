@@ -21,6 +21,11 @@ use uuid::Uuid;
 pub(super) fn router(core: Core) -> Router {
     Router::new()
         .merge(jadro_drive::routes(core.drive.clone(), core.clone()))
+        .merge(jadro_backup::request_routes(
+            core.identity.clone(),
+            core.db.clone(),
+            cfg!(target_os = "linux") && std::env::var("JADRO_BACKUP_MANUAL").as_deref() == Ok("1"),
+        ))
         .merge(core.identity.clone().routes())
         .merge(jadro_backup::routes(
             core.identity.clone(),

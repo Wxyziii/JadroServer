@@ -1,0 +1,15 @@
+[Unit]
+Description=Hand off a Jadro backup request to the local backup unit
+ConditionPathExists=/var/lib/jadro-core/backup-request
+
+[Service]
+Type=oneshot
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/jadro-core
+ExecStart=/usr/bin/rm -f -- /var/lib/jadro-core/backup-request
+ExecStart=/usr/bin/systemctl --no-block --no-ask-password start jadro-backup.service

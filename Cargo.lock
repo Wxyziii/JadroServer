@@ -963,9 +963,11 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "jadro-common",
+ "jadro-database",
  "jadro-identity",
  "serde",
  "serde_json",
+ "sqlx",
  "tokio",
 ]
 

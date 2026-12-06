@@ -10,3 +10,5 @@ serde_json.workspace = true
 tokio.workspace = true
 jadro-common = { path = "../JadroCommon", features = ["http"] }
 jadro-identity = { path = "../JadroIdentity" }
+jadro-database = { path = "../JadroDatabase" }
+sqlx.workspace = true
