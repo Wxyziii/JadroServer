@@ -1,0 +1,96 @@
+//! Jadro Drive storage and HTTP APIs. The embedding server owns operator authentication.
+
+mod error;
+mod events;
+mod listing;
+mod operations;
+mod paths;
+mod quota;
+mod storage;
+mod transfer;
+
+use std::future::Future;
+
+use axum::{
+    Router,
+    extract::DefaultBodyLimit,
+    http::{HeaderMap, StatusCode},
+    routing::{get, patch, post},
+};
+
+use error::{Api, ApiError};
+pub use storage::Drive;
+
+const MAX_LIST_ENTRIES: usize = 50_000;
+
+/// Resolve a currently active operator session to a stable, unique workspace identifier.
+///
+/// Implementations must reject credentials that lack an operator session and return
+/// `UNAUTHORIZED` or `FORBIDDEN` as appropriate. The identifier must be a safe path
+/// component, unique under the storage filesystem's name comparison and independent
+/// of the supplied credentials. Canonical lowercase UUIDs are suitable identifiers.
+pub trait DriveAuth: Clone + Send + Sync + 'static {
+    fn operator_id(
+        &self,
+        headers: &HeaderMap,
+    ) -> impl Future<Output = Result<String, StatusCode>> + Send;
+}
+
+#[derive(Clone)]
+struct DriveState<A> {
+    drive: Option<Drive>,
+    auth: A,
+}
+
+impl<A: DriveAuth> DriveState<A> {
+    async fn access(&self, headers: &HeaderMap) -> Api<(Drive, String)> {
+        let drive = self.drive.clone().ok_or(ApiError(StatusCode::NOT_FOUND))?;
+        let actor = self.auth.operator_id(headers).await.map_err(ApiError)?;
+        if actor.contains('/') || paths::checked_path(&actor, false).is_err() {
+            return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR));
+        }
+        Ok((drive, actor))
+    }
+}
+
+/// Mount Drive's versioned routes using the server's operator-session provider.
+///
+/// Pass `None` when storage is disabled. Requests then return 404.
+pub fn routes<S, A>(drive: Option<Drive>, auth: A) -> Router<S>
+where
+    A: DriveAuth,
+    S: Clone + Send + Sync + 'static,
+{
+    Router::new()
+        .route("/v1/drive/entries", get(listing::entries::<A>))
+        .route("/v1/drive/search", get(listing::search::<A>))
+        .route("/v1/drive/usage", get(quota::usage::<A>))
+        .route("/v1/drive/events", get(events::stream::<A>))
+        .route("/v1/drive/files", get(transfer::download::<A>))
+        .route("/v1/drive/preview", get(transfer::preview::<A>))
+        .route("/v1/drive/directories", post(operations::mkdir::<A>))
+        .route("/v1/drive/uploads", post(transfer::begin_upload::<A>))
+        .route(
+            "/v1/drive/uploads/{id}",
+            get(transfer::upload_status::<A>).delete(transfer::cancel_upload::<A>),
+        )
+        .route(
+            "/v1/drive/uploads/{id}/bytes",
+            patch(transfer::write_chunk::<A>).layer(DefaultBodyLimit::max(transfer::CHUNK)),
+        )
+        .route(
+            "/v1/drive/uploads/{id}/complete",
+            post(transfer::finish_upload::<A>),
+        )
+        .route("/v1/drive/copy", post(operations::copy::<A>))
+        .route("/v1/drive/move", post(operations::move_entry::<A>))
+        .route(
+            "/v1/drive/trash",
+            get(operations::recycle_list::<A>).post(operations::recycle::<A>),
+        )
+        .route(
+            "/v1/drive/trash/{id}/restore",
+            post(operations::restore::<A>),
+        )
+        .with_state(DriveState { drive, auth })
+}
