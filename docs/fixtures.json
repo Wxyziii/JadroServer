@@ -225,5 +225,10 @@
     "updated_at": 1796515190,
     "operation": "move",
     "source_recycle_id": "00000000-0000-4000-8000-000000000022"
+  },
+  "backup_run_health": {
+    "state": "stale",
+    "started_at": 1796515180,
+    "finished_at": null
   }
 }

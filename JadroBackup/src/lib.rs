@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 mod control;
 mod destination;
+mod health;
 mod history;
 mod inventory;
 use tokio::io::AsyncReadExt;
@@ -117,6 +118,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>(
 ) -> Router<S> {
     Router::new()
         .route("/v1/backups/status", get(status))
+        .route("/v1/backups/run-health", get(health::health))
         .route("/v1/backups/inventory", get(inventory::inventory))
         .route("/v1/backups/history", get(history::history))
         .with_state((identity, status_file))
@@ -127,9 +129,13 @@ async fn status(
     headers: HeaderMap,
 ) -> Api<Json<BackupStatus>> {
     identity.admin(&headers).await?;
-    match read_record(&path, MAX_STATUS_BYTES).await? {
-        Some(bytes) => BackupStatus::read(&bytes).map(Json),
-        None => Ok(Json(BackupStatus::never_run())),
+    current_status(&path).await.map(Json)
+}
+
+async fn current_status(path: &Path) -> Api<BackupStatus> {
+    match read_record(path, MAX_STATUS_BYTES).await? {
+        Some(bytes) => BackupStatus::read(&bytes),
+        None => Ok(BackupStatus::never_run()),
     }
 }
 
