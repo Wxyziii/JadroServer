@@ -192,16 +192,86 @@ async fn machines(
     ))
 }
 
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum HistoryOrder {
+    #[default]
+    Asc,
+    Desc,
+}
+
+#[derive(Deserialize)]
+struct HistoryPage {
+    limit: Option<u32>,
+    after: Option<i64>,
+    #[serde(default)]
+    order: HistoryOrder,
+    before: Option<i64>,
+    since: Option<i64>,
+    until: Option<i64>,
+}
+
+impl HistoryPage {
+    fn limit(&self) -> u32 {
+        self.limit.unwrap_or(50).clamp(1, 100)
+    }
+
+    fn bounds(&self) -> Api<(i64, i64, i64)> {
+        let since = self.since.unwrap_or(i64::MIN);
+        let until = self.until.unwrap_or(i64::MAX);
+        let cursor = match self.order {
+            HistoryOrder::Asc if self.before.is_none() => self.after.unwrap_or(0).max(0),
+            HistoryOrder::Desc if self.after.is_none() => match self.before {
+                Some(before) if before > 0 => before - 1,
+                None => i64::MAX,
+                _ => return Err(ApiError(StatusCode::BAD_REQUEST)),
+            },
+            _ => return Err(ApiError(StatusCode::BAD_REQUEST)),
+        };
+        if since > until {
+            return Err(ApiError(StatusCode::BAD_REQUEST));
+        }
+        Ok((cursor, since, until))
+    }
+
+    fn query(&self, select: &str, timestamp: &str) -> String {
+        let (cursor, order) = match self.order {
+            HistoryOrder::Asc => (">", "ASC"),
+            HistoryOrder::Desc => ("<=", "DESC"),
+        };
+        format!(
+            "{select} AND id {cursor} ? AND {timestamp} BETWEEN ? AND ? ORDER BY id {order} LIMIT ?"
+        )
+    }
+
+    fn response(&self, items: Vec<Value>, cursor: Option<i64>) -> Json<Value> {
+        Json(match self.order {
+            HistoryOrder::Asc => json!({"items":items,"next_after":cursor}),
+            HistoryOrder::Desc => json!({"items":items,"next_before":cursor}),
+        })
+    }
+}
+
 async fn telemetry(
     State(core): State<Core>,
     Path(machine): Path<String>,
     headers: HeaderMap,
-    Query(page): Query<Page>,
+    Query(page): Query<HistoryPage>,
 ) -> Api<Json<Value>> {
     core.identity.authorize(&headers, &machine, false).await?;
-    let rows = sqlx::query_as::<_, (i64,i64,String)>(
-        "SELECT id,recorded_at,payload FROM samples WHERE machine_id=? AND id>? ORDER BY id LIMIT ?"
-    ).bind(machine).bind(page.after()).bind(page.limit()).fetch_all(&core.db).await?;
+    let (cursor, since, until) = page.bounds()?;
+    let query = page.query(
+        "SELECT id,recorded_at,payload FROM samples WHERE machine_id=?",
+        "recorded_at",
+    );
+    let rows = sqlx::query_as::<_, (i64, i64, String)>(&query)
+        .bind(machine)
+        .bind(cursor)
+        .bind(since)
+        .bind(until)
+        .bind(page.limit())
+        .fetch_all(&core.db)
+        .await?;
     let items = rows
         .iter()
         .map(|(id, at, data)| {
@@ -210,29 +280,31 @@ async fn telemetry(
         })
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-    Ok(Json(
-        json!({"items":items,"next_after":rows.last().map(|row| row.0)}),
-    ))
+    Ok(page.response(items, rows.last().map(|row| row.0)))
 }
 
 async fn history(
     State(core): State<Core>,
     headers: HeaderMap,
-    Query(page): Query<Page>,
+    Query(page): Query<HistoryPage>,
 ) -> Api<Json<Value>> {
     core.identity.admin(&headers).await?;
-    let rows = sqlx::query_as::<_, (i64, i64, String, String, String)>(
-        "SELECT id,at,actor,action,target FROM audit WHERE id>? ORDER BY id LIMIT ?",
-    )
-    .bind(page.after())
-    .bind(page.limit())
-    .fetch_all(&core.db)
-    .await?;
-    Ok(Json(
-        json!({"next_after":rows.last().map(|row| row.0), "items":rows.iter()
+    let (cursor, since, until) = page.bounds()?;
+    let query = page.query(
+        "SELECT id,at,actor,action,target FROM audit WHERE 1=1",
+        "at",
+    );
+    let rows = sqlx::query_as::<_, (i64, i64, String, String, String)>(&query)
+        .bind(cursor)
+        .bind(since)
+        .bind(until)
+        .bind(page.limit())
+        .fetch_all(&core.db)
+        .await?;
+    let items = rows.iter()
         .map(|(id,at,actor,action,target)| json!({"id":id,"at":at,"actor":actor,"action":action,"target":target}))
-        .collect::<Vec<_>>()}),
-    ))
+        .collect();
+    Ok(page.response(items, rows.last().map(|row| row.0)))
 }
 
 #[derive(Deserialize)]
@@ -448,15 +520,27 @@ async fn notifications(
     State(core): State<Core>,
     Path(machine): Path<String>,
     headers: HeaderMap,
-    Query(page): Query<Page>,
+    Query(page): Query<HistoryPage>,
 ) -> Api<Json<Value>> {
     core.identity.authorize(&headers, &machine, false).await?;
-    let rows = sqlx::query_as::<_, (i64,i64,String,String)>(
-        "SELECT id,recorded_at,kind,target FROM notifications WHERE machine_id=? AND id>? ORDER BY id LIMIT ?"
-    ).bind(machine).bind(page.after()).bind(page.limit()).fetch_all(&core.db).await?;
-    Ok(Json(json!({"items": rows.iter().map(|(id,at,kind,target)|
-        json!({"id":id,"recorded_at":at,"kind":kind,"target":target})).collect::<Vec<_>>(),
-        "next_after":rows.last().map(|row|row.0)})))
+    let (cursor, since, until) = page.bounds()?;
+    let query = page.query(
+        "SELECT id,recorded_at,kind,target FROM notifications WHERE machine_id=?",
+        "recorded_at",
+    );
+    let rows = sqlx::query_as::<_, (i64, i64, String, String)>(&query)
+        .bind(machine)
+        .bind(cursor)
+        .bind(since)
+        .bind(until)
+        .bind(page.limit())
+        .fetch_all(&core.db)
+        .await?;
+    let items = rows
+        .iter()
+        .map(|(id, at, kind, target)| json!({"id":id,"recorded_at":at,"kind":kind,"target":target}))
+        .collect();
+    Ok(page.response(items, rows.last().map(|row| row.0)))
 }
 
 #[cfg(test)]
