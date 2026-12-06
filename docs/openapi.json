@@ -2428,7 +2428,7 @@
     },
     "/v1/drive/copy-jobs": {
       "post": {
-        "summary": "Queue a durable regular-file copy",
+        "summary": "Queue a durable regular-file copy or cross-volume move",
         "responses": {
           "202": {
             "description": "Operator-scoped job data",
@@ -2457,6 +2457,9 @@
           },
           "429": {
             "description": "Copy queue is full"
+          },
+          "501": {
+            "description": "Background moves require Linux"
           }
         },
         "requestBody": {
@@ -2510,6 +2513,14 @@
                         "maxLength": 1024
                       }
                     }
+                  },
+                  "operation": {
+                    "type": "string",
+                    "enum": [
+                      "copy",
+                      "move"
+                    ],
+                    "default": "copy"
                   }
                 }
               }
@@ -2714,6 +2725,109 @@
           },
           "503": {
             "description": "Mount inspection failed"
+          }
+        }
+      }
+    },
+    "/v1/drive/transfer-jobs": {
+      "post": {
+        "summary": "Queue a durable regular-file copy or cross-volume move",
+        "responses": {
+          "202": {
+            "description": "Operator-scoped job data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveCopyJob"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Operator authentication required"
+          },
+          "403": {
+            "description": "Active operator session required"
+          },
+          "404": {
+            "description": "Unknown, inaccessible or unavailable job or volume"
+          },
+          "503": {
+            "description": "Job database unavailable"
+          },
+          "400": {
+            "description": "Invalid path or identical source and destination"
+          },
+          "429": {
+            "description": "Copy queue is full"
+          },
+          "501": {
+            "description": "Background moves require Linux"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "source",
+                  "destination"
+                ],
+                "properties": {
+                  "source": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "volume",
+                      "path"
+                    ],
+                    "properties": {
+                      "volume": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 48
+                      },
+                      "path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      }
+                    }
+                  },
+                  "destination": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "volume",
+                      "path"
+                    ],
+                    "properties": {
+                      "volume": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 48
+                      },
+                      "path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      }
+                    }
+                  },
+                  "operation": {
+                    "type": "string",
+                    "enum": [
+                      "copy",
+                      "move"
+                    ],
+                    "default": "copy"
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -4331,6 +4445,21 @@
           "updated_at": {
             "type": "integer",
             "minimum": 0
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "copy",
+              "move"
+            ]
+          },
+          "source_recycle_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Reserved at publication for moves; confirmed in the source recycle bin after success."
           }
         }
       }
