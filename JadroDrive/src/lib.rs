@@ -11,6 +11,7 @@ mod paths;
 mod quota;
 mod storage;
 mod transfer;
+mod upload_cleanup;
 mod volumes;
 
 use std::future::Future;
