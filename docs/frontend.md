@@ -26,3 +26,5 @@ Lists use after and limit, up to 100 results. next_after is the final returned r
 Use HTTP status for failures. Handler errors include an error object with code and message. Framework rejections can return plain text.
 
 Telemetry may also contain units with the configured Linux systemd service names and active states. A transition into failed creates one durable service.failed notification.
+
+When the optional Linux SMART collector has a fresh report, telemetry includes smart_disks with device labels, health and available counters. An empty list indicates no available reading. Each disk carries the collector's observed_at time. Serial numbers and sysadmin device paths are excluded.

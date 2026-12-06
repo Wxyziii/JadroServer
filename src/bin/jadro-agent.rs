@@ -1,3 +1,6 @@
+#[path = "../smart.rs"]
+mod smart;
+
 #[path = "../service_monitor.rs"]
 mod service_monitor;
 
@@ -114,6 +117,7 @@ async fn main() -> Result<()> {
         let report = Report {
             hardware: Some(hardware::report()),
             units: service_monitor::sample(&units).await,
+            smart_disks: smart::sample(),
             cpu_percent: f64::from(system.global_cpu_usage()),
             memory_used_bytes: system.used_memory(),
             disks: disks

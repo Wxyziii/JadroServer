@@ -1491,6 +1491,12 @@
                     }
                   }
                 }
+              },
+              "smart_disks": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/SmartDisk"
+                }
               }
             }
           }
@@ -2003,6 +2009,62 @@
         "required": [
           "items",
           "next_after"
+        ]
+      },
+      "SmartDisk": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "observed_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "temperature_celsius": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "power_on_hours": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "media_errors": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "passed",
+          "observed_at",
+          "temperature_celsius",
+          "power_on_hours",
+          "media_errors"
         ]
       }
     }
