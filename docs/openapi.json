@@ -1604,7 +1604,7 @@
       ],
       "post": {
         "operationId": "beginDriveUpload",
-        "description": "Experimental Drive operation.",
+        "description": "Experimental Drive operation. On hosts with upload expiry enabled, starting an upload cleans up expired resumable parts for the same operator and volume.",
         "tags": [
           "Jadro Drive"
         ],

@@ -141,10 +141,14 @@ pub(crate) async fn begin_upload<A: DriveAuth>(
         return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
     }
     let quota = drive.quota;
+    let max_age = drive.upload_max_age;
     drive
         .work(actor, true, move |workspace| {
-            ensure_quota(&workspace, quota, upload.size)?;
             let uploads = workspace.uploads()?;
+            if let Some(max_age) = max_age {
+                crate::upload_cleanup::remove_expired(&uploads, max_age)?;
+            }
+            ensure_quota(&workspace, quota, upload.size)?;
             if uploads.entries().map_err(fs_error)?.take(64).count() >= 64 {
                 return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
             }

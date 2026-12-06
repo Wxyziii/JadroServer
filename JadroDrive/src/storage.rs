@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use crate::volumes::Root;
 
@@ -25,6 +25,7 @@ pub struct Drive {
     operations: Arc<Semaphore>,
     pub(crate) transfers: broadcast::Sender<(String, Value)>,
     pub(crate) quota: u64,
+    pub(crate) upload_max_age: Option<Duration>,
 }
 
 impl Drive {
@@ -35,12 +36,21 @@ impl Drive {
             .transpose()?
             .unwrap_or(DEFAULT_QUOTA_BYTES);
         ensure!(quota > 0, "Drive quota must be positive");
+        let upload_max_age = std::env::var("JADRO_DRIVE_UPLOAD_EXPIRY_SECONDS")
+            .ok()
+            .map(|value| value.parse::<u64>())
+            .transpose()?;
+        ensure!(
+            upload_max_age.is_none_or(|seconds| (86_400..=31_536_000).contains(&seconds)),
+            "Drive upload expiry must be between one day and one year"
+        );
         Ok(Self {
             root,
             writes,
             operations: Arc::new(Semaphore::new(8)),
             transfers: broadcast::channel(128).0,
             quota,
+            upload_max_age: upload_max_age.map(Duration::from_secs),
         })
     }
 

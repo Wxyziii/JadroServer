@@ -179,7 +179,7 @@ PY
 chgrp jadro-core /etc/jadro/drive-volumes.json
 chmod 0640 /etc/jadro/drive-volumes.json
 install -m 0644 /dev/null /etc/systemd/system/jadro-core.service.d/20-jadro-drive.conf
-printf '[Service]\nUnsetEnvironment=JADRO_DRIVE_MOUNT JADRO_DRIVE_UUID\nEnvironment=JADRO_DRIVE_VOLUMES_FILE=/etc/jadro/drive-volumes.json\nReadWritePaths=-%s -%s\n' \
+printf '[Service]\nUnsetEnvironment=JADRO_DRIVE_MOUNT JADRO_DRIVE_UUID\nEnvironment=JADRO_DRIVE_VOLUMES_FILE=/etc/jadro/drive-volumes.json\nEnvironment=JADRO_DRIVE_UPLOAD_EXPIRY_SECONDS=86400\nReadWritePaths=-%s -%s\n' \
     "$drive_mount" "$mount_dir" > /etc/systemd/system/jadro-core.service.d/20-jadro-drive.conf
 systemctl daemon-reload
 systemctl restart jadro-core
@@ -341,6 +341,20 @@ assert (tree / "nested/payload").read_bytes() == payload
 bad_tree_spec = tree_spec | {"destination": {"volume": "test-secondary", "path": "tree-rejected"}}
 assert wait_copy(request("/v1/drive/transfer-jobs", bad_tree_spec, status=202), "failed")["error_status"] == 403
 assert not (destination / "tree-rejected").exists()
+
+# Exercise opted-in cleanup without altering the runner's clock.
+old_upload = request("/v1/drive/uploads", {"path": "expired-fixture", "size": 10}, status=201)
+active_upload = request("/v1/drive/uploads", {"path": "active-fixture", "size": 10}, status=201)
+staged = source_file.parent.parent / "uploads"
+old = time.time() - 2 * 86400
+for extension in ("data", "json"):
+    os.utime(staged / (old_upload["id"] + "." + extension), (old, old))
+# One recently used part preserves the upload even with older metadata.
+os.utime(staged / (active_upload["id"] + ".json"), (old, old))
+request("/v1/drive/uploads", {"path": "cleanup-trigger", "size": 10}, status=201)
+request("/v1/drive/uploads/" + old_upload["id"], status=404)
+assert not (staged / (old_upload["id"] + ".data")).exists()
+assert request("/v1/drive/uploads/" + active_upload["id"])["size"] == 10
 PY
 
 core_pid=$(systemctl show --property MainPID --value jadro-core)
