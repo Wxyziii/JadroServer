@@ -43,7 +43,13 @@ trap cleanup EXIT
 "${rootless[@]}" bash -c '
     config="$XDG_CONFIG_HOME/systemd/user/docker.service.d"
     mkdir -p "$config"
-    printf "[Service]\nEnvironment=XDG_RUNTIME_DIR=%s\nEnvironment=HOME=%s\n" "$XDG_RUNTIME_DIR" "$HOME" > "$config/staging.conf"
+    {
+        printf "[Service]\n"
+        printf "Environment=%s\n" "HOME=$HOME" "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" \
+            "XDG_CONFIG_HOME=$HOME/.config" "XDG_DATA_HOME=$HOME/.local/share" \
+            "XDG_STATE_HOME=$HOME/.local/state" "XDG_CACHE_HOME=$HOME/.cache"
+        printf "UnsetEnvironment=DOCKER_CONFIG DOCKER_HOST DOCKER_CONTEXT\n"
+    } > "$config/staging.conf"
 '
 if ! "${rootless[@]}" bash -c 'cd -- "$HOME"; exec /usr/bin/dockerd-rootless-setuptool.sh install --force'; then
     sudo journalctl "_UID=$uid" _SYSTEMD_USER_UNIT=docker.service --no-pager -n 60
