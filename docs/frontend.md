@@ -51,4 +51,10 @@ Telemetry, notifications and audit history accept inclusive since and until filt
 
 New Agents provide sampled_at in Unix seconds from the Agent clock, uptime_seconds, and up to 256 logical CPU readings in cpu_cores. frequency_mhz is null where the platform does not report a value. Older samples may omit these fields. An empty CPU array or null uptime indicates missing measurement on that sample. In telemetry.sample WebSocket messages, data.recorded_at is the server timestamp of the same stored sample. Use it to match the REST record even when clocks differ.
 
+Recycle Bin entries include size_bytes and deleted_at. On Linux, show an irreversible deletion confirmation for the explicit IDs, then POST them with confirm=true to /v1/drive/trash/purge. Keep failed IDs for retry. See the Drive API contract for batch limits and per-entry statuses.
+
+Drive volume discovery returns the authenticated operator’s allowed volumes, each volume’s quota_bytes, and the default to use when Jadro-Drive-Volume is omitted. A direct request to a configured but restricted volume receives HTTP 403. Refresh discovery when a previously allowed volume is denied.
+
+GET /v1/drive/uploads discovers resumable uploads for the selected volume and operator, ordered by newest activity. It includes the destination path, declared size, current offset, and last update in Unix seconds. Use the existing upload status and cancellation routes with the returned ID.
+
 Administrators can GET /v1/backups/retention for the requested policy and PUT a policy with confirm=true where the host enables the feature. The policy has daily, weekly, and monthly snapshot counts from 1 to 99. A null request means the host defaults apply. Show the requested policy separately from the effective counts published by the last verified backup inventory. Require a confirmation describing that retention can remove old snapshots.

@@ -232,6 +232,11 @@ def smoke(directory, binaries, stack):
     transfer_events = connect_events(stack, http, drive, drive_token, tls)
     request(drive + "/uploads", drive_token, {"path":"oversized.bin","size":32769}, status=507)
     upload = request(drive + "/uploads", drive_token, {"path": "docs/report.txt", "size": 12}, status=201)
+    request(drive + "/uploads", token=admin, status=403)
+    staged = request(drive + "/uploads", drive_token)["items"]
+    assert [(item["id"], item["path"], item["size"], item["offset"]) for item in staged] == [
+        (upload["id"], "docs/report.txt", 12, 0)
+    ]
     upload_path = drive + "/uploads/" + upload["id"]
     request(upload_path, native, status=404)
     request(upload_path + "/complete", drive_token, {}, status=409)
@@ -298,7 +303,9 @@ def smoke(directory, binaries, stack):
         request(drive + "/files?path=outside-dir/outside.txt", drive_token, status=(400,403))
         request(drive + "/move", drive_token, {"source":"copy.txt","destination":"moved.txt"}, status=204)
         trashed = request(drive + "/trash", drive_token, {"path":"moved.txt"}, status=201)
-        assert request(drive + "/trash", drive_token)["items"] == [trashed]
+        listed = request(drive + "/trash", drive_token)["items"]
+        assert len(listed) == 1 and all(listed[0][key] == value for key, value in trashed.items())
+        assert isinstance(listed[0]["size_bytes"], int)
         request(drive + "/trash/" + trashed["id"] + "/restore", drive_token, {}, status=204)
         assert request(drive + "/files?path=moved.txt", drive_token, raw=True) == b"hello world!"
     (directory / "enrollment").unlink()

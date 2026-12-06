@@ -81,7 +81,7 @@ pub(crate) fn ensure_quota(workspace: &Workspace, quota: u64, additional: u64) -
     Ok(())
 }
 
-fn tree_bytes(root: &Dir, remaining: &mut usize, depth: u32) -> Api<u64> {
+pub(crate) fn tree_bytes(root: &Dir, remaining: &mut usize, depth: u32) -> Api<u64> {
     if depth > 64 {
         return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
     }

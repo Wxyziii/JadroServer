@@ -175,21 +175,30 @@ PY
 
 # Exercise a second mounted volume under the production service sandbox.
 install -d -m 0700 -o jadro-core -g jadro-core "$mount_dir/users"
-python3 - "$drive_mount" "$drive_uuid" "$mount_dir" "$uuid" <<'PY'
+python3 - "$drive_mount" "$drive_uuid" <<'PY'
 import json
 from pathlib import Path
 import sys
-
-primary, primary_uuid, secondary, secondary_uuid = sys.argv[1:]
-volumes = {
-    "primary": {"name": "Primary", "root": {"path": primary, "uuid": primary_uuid}},
-    "test-secondary": {"name": "Secondary", "shares_backup_device": True,
-                       "root": {"path": secondary, "uuid": secondary_uuid}},
-}
+primary, primary_uuid = sys.argv[1:]
+volumes = {"primary": {"name": "Primary", "root": {"path": primary, "uuid": primary_uuid}}}
 Path("/etc/jadro/drive-volumes.json").write_text(json.dumps({"default": "primary", "volumes": volumes}))
 PY
 chgrp jadro-core /etc/jadro/drive-volumes.json
 chmod 0640 /etc/jadro/drive-volumes.json
+if python3 deploy/drive-registry.py register test-secondary --name Secondary --mount "$mount_dir" --uuid 00000000-0000-4000-8000-000000000001; then
+    echo "Registry accepted mismatched filesystem UUID" >&2
+    exit 1
+fi
+python3 deploy/drive-registry.py register test-secondary --name Secondary --mount "$mount_dir" --uuid "$uuid" --shares-backup-device
+if python3 deploy/drive-registry.py unregister test-secondary --confirm-remove test-secondary; then
+    echo "Registry allowed unregistering while Core was active" >&2
+    exit 1
+fi
+systemctl stop jadro-core
+python3 deploy/drive-registry.py unregister test-secondary --confirm-remove test-secondary
+test -d "$mount_dir/users"
+python3 deploy/drive-registry.py register test-secondary --name Secondary --mount "$mount_dir" --uuid "$uuid" --shares-backup-device
+python3 deploy/drive-registry.py list | python3 -c 'import json,sys; r=json.load(sys.stdin); assert set(r["volumes"])=={"primary","test-secondary"}'
 install -m 0644 /dev/null /etc/systemd/system/jadro-core.service.d/20-jadro-drive.conf
 printf '[Service]\nUnsetEnvironment=JADRO_DRIVE_MOUNT JADRO_DRIVE_UUID\nEnvironment=JADRO_DRIVE_VOLUMES_FILE=/etc/jadro/drive-volumes.json\nEnvironment=JADRO_DRIVE_UPLOAD_EXPIRY_SECONDS=86400\nReadWritePaths=-%s -%s\n' \
     "$drive_mount" "$mount_dir" > /etc/systemd/system/jadro-core.service.d/20-jadro-drive.conf
@@ -349,6 +358,22 @@ moved_tree = wait_copy(request("/v1/drive/transfer-jobs", move_tree_spec, status
 assert moved_tree["sha256"] == copy_tree["sha256"] and not tree.exists()
 request("/v1/drive/trash/" + moved_tree["source_recycle_id"] + "/restore", {}, status=204)
 assert (tree / "nested/payload").read_bytes() == payload
+
+request("/v1/drive/directories", {"path": "purge-fixture"}, status=201)
+purge_path = source_file.parent / "purge-fixture" / "data"
+purge_path.write_bytes(payload)
+os.chown(purge_path, owner.pw_uid, owner.pw_gid)
+discarded = request("/v1/drive/trash", {"path": "purge-fixture"}, status=201)
+discarded_id = discarded["id"]
+details = next(item for item in request("/v1/drive/trash")["items"] if item["id"] == discarded_id)
+assert details["size_bytes"] == len(payload) and details["deleted_at"] > 0
+request("/v1/drive/trash/purge", {"ids": [discarded_id], "confirm": False}, status=400)
+wrong_volume = request("/v1/drive/trash/purge", {"ids": [discarded_id], "confirm": True}, volume="test-secondary")
+assert wrong_volume["items"] == [{"id": discarded_id, "status": 404}]
+purged = request("/v1/drive/trash/purge", {"ids": [discarded_id], "confirm": True})
+assert purged["items"] == [{"id": discarded_id, "status": 204}]
+request("/v1/drive/trash/" + discarded_id + "/restore", {}, status=404)
+assert all(item["id"] != discarded_id for item in request("/v1/drive/trash")["items"])
 (tree / "alias").symlink_to(tree / "nested/payload")
 bad_tree_spec = tree_spec | {"destination": {"volume": "test-secondary", "path": "tree-rejected"}}
 assert wait_copy(request("/v1/drive/transfer-jobs", bad_tree_spec, status=202), "failed")["error_status"] == 403
@@ -367,6 +392,40 @@ request("/v1/drive/uploads", {"path": "cleanup-trigger", "size": 10}, status=201
 request("/v1/drive/uploads/" + old_upload["id"], status=404)
 assert not (staged / (old_upload["id"] + ".data")).exists()
 assert request("/v1/drive/uploads/" + active_upload["id"])["size"] == 10
+
+# Apply a restrictive registry after completing unrestricted compatibility checks.
+primary_actor = session["operator_id"]
+token = Path("/etc/jadro/core/admin-token").read_text().strip()
+denied = {"username": "volume-denied", "password": __import__("secrets").token_urlsafe(24)}
+request("/v1/operators", denied | {"role": "member"}, status=201)
+config_path = Path("/etc/jadro/drive-volumes.json")
+registry = json.loads(config_path.read_text())
+cap = 1024**3
+registry["volumes"]["test-secondary"]["operators"] = [primary_actor]
+registry["volumes"]["test-secondary"]["quota_bytes"] = cap
+registry["operator_defaults"] = {primary_actor: "test-secondary"}
+config_path.write_text(json.dumps(registry))
+subprocess.run(["systemctl", "restart", "jadro-core"], check=True)
+for _ in range(20):
+    try:
+        if request("/readyz")["status"] == "ready":
+            break
+    except urllib.error.URLError:
+        time.sleep(.25)
+else:
+    raise AssertionError("Core did not restart")
+token = session["token"]
+views = request("/v1/drive/volumes")
+assert views["default"] == "test-secondary"
+assert next(v for v in views["items"] if v["id"] == "test-secondary")["quota_bytes"] == cap
+assert request("/v1/drive/usage")["quota_bytes"] == cap
+request("/v1/drive/uploads", {"path": "over-volume-quota", "size": cap}, status=507)
+token = None
+token = request("/v1/session", denied)["token"]
+views = request("/v1/drive/volumes")
+assert views["default"] == "primary" and [v["id"] for v in views["items"]] == ["primary"]
+request("/v1/drive/entries", volume="test-secondary", status=403)
+request("/v1/drive/transfer-jobs", copy_spec, status=403)
 PY
 
 core_pid=$(systemctl show --property MainPID --value jadro-core)
