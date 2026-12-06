@@ -184,5 +184,10 @@
         "exit_code": 1
       }
     ]
+  },
+  "backup_destination": {
+    "state": "available",
+    "capacity_bytes": 1000000000000,
+    "available_bytes": 700000000000
   }
 }
