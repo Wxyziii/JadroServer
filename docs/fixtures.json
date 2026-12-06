@@ -72,6 +72,18 @@
     "id": "00000000-0000-4000-8000-000000000005",
     "path": "docs/report.txt"
   },
+  "drive_search": {
+    "items": [
+      {
+        "name": "report.txt",
+        "kind": "file",
+        "size": 12,
+        "modified_at": 1796515200,
+        "path": "docs/report.txt"
+      }
+    ],
+    "next_after": null
+  },
   "drive_usage": {
     "files_bytes": 12,
     "uploads_bytes": 6,

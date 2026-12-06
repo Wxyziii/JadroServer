@@ -1272,6 +1272,92 @@
         ]
       }
     },
+    "/v1/drive/search": {
+      "get": {
+        "operationId": "searchDrive",
+        "description": "Recursively match file and directory names. Pages use lexicographically ordered workspace-relative paths. Each request scans a maximum of 50000 entries beneath the selected root.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveSearchPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          },
+          "400": {
+            "description": "Invalid workspace path, cursor, search text, depth or page size"
+          },
+          "413": {
+            "description": "Search exceeded the entry scan budget. Select a smaller subtree or reduce max_depth."
+          }
+        },
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024,
+              "default": ""
+            },
+            "description": "Search root relative to the signed-in operator workspace. Omit to search from the workspace root."
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "description": "An exclusive workspace-relative path cursor returned by the previous request with the same search parameters."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          },
+          {
+            "name": "contains",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Case-insensitive name substring. Surrounding whitespace is trimmed. The trimmed query must be 1–255 UTF-8 bytes."
+          },
+          {
+            "name": "max_depth",
+            "in": "query",
+            "description": "Maximum levels beneath the selected root. Use 1 to search a single directory.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16,
+              "default": 8
+            }
+          }
+        ]
+      }
+    },
     "/v1/drive/usage": {
       "get": {
         "operationId": "getDriveUsage",
@@ -2876,6 +2962,74 @@
           "kind",
           "size",
           "modified_at"
+        ]
+      },
+      "DriveSearchItem": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "directory"
+            ]
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "modified_at": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "path": {
+            "type": "string",
+            "description": "Workspace-relative path.",
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "size",
+          "modified_at",
+          "path"
+        ]
+      },
+      "DriveSearchPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DriveSearchItem"
+            }
+          },
+          "next_after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exclusive workspace-relative cursor for the next page or null on the last page."
+          }
+        },
+        "required": [
+          "items",
+          "next_after"
         ]
       },
       "DriveTrash": {
