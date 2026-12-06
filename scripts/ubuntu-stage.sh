@@ -28,40 +28,17 @@ bash deploy/install.sh --fresh-host stage-a "$workspace/target/release"
 bash deploy/install.sh --fresh-host stage-a "$workspace/target/release"
 bash deploy/install.sh --fresh-host stage-b "$workspace/target/release"
 
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Jadro Staging CA' \
-    -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout "$stage/ca.key" -out "$stage/ca.pem"
-openssl req -new -newkey rsa:2048 -nodes -subj '/CN=localhost' -keyout "$stage/server.key" -out "$stage/server.csr"
-printf '%s\n' 'basicConstraints=CA:FALSE' 'subjectAltName=DNS:localhost' 'extendedKeyUsage=serverAuth' > "$stage/server.ext"
-openssl x509 -req -in "$stage/server.csr" -CA "$stage/ca.pem" -CAkey "$stage/ca.key" \
-    -CAcreateserial -days 1 -extfile "$stage/server.ext" -out "$stage/server.pem"
-install -m 0640 -g jadro-core "$stage/server.key" /etc/jadro/core/server.key
-install -m 0640 -g jadro-core "$stage/server.pem" /etc/jadro/core/server.pem
-install -m 0640 -g jadro-agent "$stage/ca.pem" /etc/jadro/agent/ca.pem
-openssl rand -hex 32 > /etc/jadro/core/admin-token
-openssl rand -hex 32 > /etc/jadro/agent/agent-token
-chgrp jadro-core /etc/jadro/core/admin-token
-chgrp jadro-agent /etc/jadro/agent/agent-token
-chmod 0640 /etc/jadro/core/admin-token /etc/jadro/agent/agent-token
 printf '%s\n' 'JADRO_SAMPLE_SECONDS=5' 'JADRO_MONITORED_UNITS=jadro-ci-failure.service' >> /etc/jadro/agent.env
 systemd-run --unit=jadro-ci-failure.service /bin/false
-systemctl start jadro-core
+python3 deploy/provision.py stage-a "$workspace/target/release" --machine staging-agent
+python3 deploy/provision.py stage-a "$workspace/target/release" --machine staging-agent
+install -m 0644 /etc/jadro/ca/ca.pem "$stage/ca.pem"
 base=https://localhost:8443
-curl_ready=(curl -fsS --retry 12 --retry-delay 1 --retry-connrefused --cacert "$stage/ca.pem")
-"${curl_ready[@]}" "$base/readyz"
 printf 'header = "Authorization: Bearer %s"\n' "$(cat /etc/jadro/core/admin-token)" > "$stage/curl.conf"
-curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" -X POST "$base/v1/enrollment" |
-    python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])' > /etc/jadro/agent/enroll-token
-chgrp jadro-agent /etc/jadro/agent/enroll-token
-chmod 0640 /etc/jadro/agent/enroll-token
-systemctl start jadro-agent
-for attempt in {1..30}; do
-    machine=$(curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/machines" |
-        python3 -c 'import json,sys; print(next(iter(json.load(sys.stdin)["items"]),{}).get("id",""))')
-    [[ -n "$machine" ]] && break
-    sleep 1
-done
+machine=$(curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/machines" |
+    python3 -c 'import json,sys; items=json.load(sys.stdin)["items"]; assert len(items)==1; print(items[0]["id"])')
 test -n "$machine"
-rm -- /etc/jadro/agent/enroll-token
+test ! -e /etc/jadro/agent/enroll-token
 
 for attempt in {1..15}; do
     failures=$(curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/machines/$machine/notifications" |
