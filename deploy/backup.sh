@@ -98,6 +98,12 @@ publish_status running null null
 daily=$(retention_count "${JADRO_BACKUP_KEEP_DAILY:-7}")
 weekly=$(retention_count "${JADRO_BACKUP_KEEP_WEEKLY:-4}")
 monthly=$(retention_count "${JADRO_BACKUP_KEEP_MONTHLY:-6}")
+if [[ "${JADRO_BACKUP_MANAGED_RETENTION:-0}" == 1 ]]; then
+    requested=$(python3 "$(dirname -- "$0")/backup-inventory.py" requested-retention)
+    if [[ -n "$requested" ]]; then
+        read -r daily weekly monthly <<< "$requested"
+    fi
+fi
 restic forget --tag jadro --keep-daily "$daily" --keep-weekly "$weekly" --keep-monthly "$monthly"
 python3 "$(dirname -- "$0")/backup-inventory.py" "$mount_handle" "$status_dir" "$daily" "$weekly" "$monthly"
 phase=complete

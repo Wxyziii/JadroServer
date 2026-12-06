@@ -16,10 +16,12 @@ mod destination;
 mod health;
 mod history;
 mod inventory;
+mod retention;
 use tokio::io::AsyncReadExt;
 
 pub use control::request_routes;
 pub use destination::destination_routes;
+pub use retention::retention_routes;
 
 const MAX_STATUS_BYTES: u64 = 4096;
 
