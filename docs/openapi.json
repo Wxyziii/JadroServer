@@ -1391,7 +1391,8 @@
           "404": {
             "description": "Drive disabled"
           }
-        }
+        },
+        "description": "Lists allowed volumes and the caller’s default volume. Space totals cover allowed online volumes."
       }
     },
     "/v1/drive/entries": {
@@ -1792,6 +1793,78 @@
             }
           }
         }
+      },
+      "get": {
+        "summary": "List staged uploads in the operator’s selected volume",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DriveVolume"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Resumable uploads, newest activity first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "path",
+                          "size",
+                          "offset",
+                          "updated_at"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "path": {
+                            "type": "string"
+                          },
+                          "size": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "offset": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "updated_at": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "minimum": 0,
+                            "description": "Last update in Unix seconds"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Operator session required"
+          },
+          "403": {
+            "description": "Operator access denied"
+          },
+          "503": {
+            "description": "Storage unavailable"
+          }
+        }
       }
     },
     "/v1/drive/uploads/{id}": {
@@ -2052,7 +2125,7 @@
       ],
       "get": {
         "operationId": "listDriveTrash",
-        "description": "Experimental Drive operation.",
+        "description": "Each item includes size_bytes and deleted_at in UTC Unix seconds. Size is null when the bounded scan cannot determine it.",
         "tags": [
           "Jadro Drive"
         ],
@@ -3058,6 +3131,102 @@
           },
           "503": {
             "description": "Latest run record cannot be read or validated"
+          }
+        }
+      }
+    },
+    "/v1/drive/trash/purge": {
+      "post": {
+        "summary": "Permanently remove selected Recycle Bin entries",
+        "description": "Requires an operator session and explicit confirmation. Operates on the selected Drive volume. Returns an individual HTTP status for each ID. A failed entry can be retried with its original ID.",
+        "parameters": [
+          {
+            "name": "Jadro-Drive-Volume",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "ids",
+                  "confirm"
+                ],
+                "properties": {
+                  "ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "uniqueItems": true
+                  },
+                  "confirm": {
+                    "const": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-entry purge results. Status 204 confirms deletion.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "status"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "status": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing confirmation, invalid ID or invalid batch"
+          },
+          "401": {
+            "description": "Operator session required"
+          },
+          "403": {
+            "description": "Operator access denied"
+          },
+          "501": {
+            "description": "Purge requires Linux"
+          },
+          "503": {
+            "description": "Storage unavailable"
           }
         }
       }
@@ -4186,6 +4355,20 @@
           },
           "path": {
             "type": "string"
+          },
+          "size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "deleted_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
           }
         },
         "required": [
@@ -4499,6 +4682,11 @@
                 "shares_backup_device": {
                   "type": "boolean",
                   "description": "Same physical failure domain as the backup repository."
+                },
+                "quota_bytes": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Logical workspace quota per operator on this volume."
                 }
               }
             }

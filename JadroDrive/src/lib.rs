@@ -61,7 +61,7 @@ impl<A: DriveAuth> DriveState<A> {
                     .map_err(|_| ApiError(StatusCode::BAD_REQUEST))
             })
             .transpose()?;
-        Ok((drives.select(selected)?, actor))
+        Ok((drives.select(&actor, selected)?, actor))
     }
 
     async fn operator(&self, headers: &HeaderMap) -> Api<String> {
@@ -90,7 +90,10 @@ where
         .route("/v1/drive/files", get(transfer::download::<A>))
         .route("/v1/drive/preview", get(transfer::preview::<A>))
         .route("/v1/drive/directories", post(operations::mkdir::<A>))
-        .route("/v1/drive/uploads", post(transfer::begin_upload::<A>))
+        .route(
+            "/v1/drive/uploads",
+            get(transfer::list_uploads::<A>).post(transfer::begin_upload::<A>),
+        )
         .route(
             "/v1/drive/uploads/{id}",
             get(transfer::upload_status::<A>).delete(transfer::cancel_upload::<A>),
@@ -114,5 +117,6 @@ where
             "/v1/drive/trash/{id}/restore",
             post(operations::restore::<A>),
         )
+        .route("/v1/drive/trash/purge", post(operations::purge::<A>))
         .with_state(DriveState { drive, auth })
 }
