@@ -68,10 +68,22 @@ for operation in (os.rename, os.link):
 winner.unlink()
 assert allocate("daemon", "first/reclaimed", 6 * 1024**2).wait(timeout=15) == 0
 sparse = mount / "first/sparse"
-with sparse.open("xb") as file:
-    file.truncate(64 * 1024**2)
+subprocess.run(["runuser", "-u", "nobody", "--", "truncate", "-s", "64M", str(sparse)], check=True)
 assert sparse.stat().st_blocks * 512 < sparse.stat().st_size
 sparse.unlink()
+inode_writer = '''
+import errno, pathlib, sys
+directory = pathlib.Path(sys.argv[1])
+for number in range(96):
+    try:
+        (directory / f"inode-{number}").touch(exist_ok=False)
+    except OSError as exc:
+        if exc.errno == errno.EDQUOT:
+            sys.exit(42)
+        raise
+'''
+result = subprocess.run(["runuser", "-u", "daemon", "--", "python3", "-c", inode_writer, str(mount / "first")])
+assert result.returncode == 42
 print("Concurrent writers shared one kernel quota; the second project stayed independent.")
 print("Cross-project rename/link failed and deletion released space. Sparse logical size exceeds allocation.")
 PY
