@@ -59,4 +59,6 @@ GET /v1/drive/uploads discovers resumable uploads for the selected volume and op
 
 Administrators can GET /v1/backups/retention for the requested policy and PUT a policy with confirm=true where the host enables the feature. The policy has daily, weekly, and monthly snapshot counts from 1 to 99. A null request means the host defaults apply. Show the requested policy separately from the effective counts published by the last verified backup inventory. Require a confirmation describing that retention can remove old snapshots.
 
+Drive volume discovery includes trash_retention_days. Null means automatic Recycle Bin retention is disabled. Show the duration and explain that legacy entries without a recorded deletion time remain available for manual purge.
+
 Send Jadro-File-SHA256 on upload completion to verify the full staged file before publication. Use a lowercase hexadecimal SHA-256. A mismatch returns 409 and leaves the upload staged. Set sha256=true on GET /v1/drive/files to request the same header for files up to 256 MiB. For ranged downloads it describes the whole file. Clients can hash larger downloads as they stream.

@@ -143,6 +143,7 @@ struct Entry {
     root: Root,
     operators: Option<std::collections::BTreeSet<String>>,
     quota_bytes: Option<u64>,
+    trash_retention_days: Option<u16>,
 }
 
 impl Entry {
@@ -264,6 +265,12 @@ impl Drives {
                     .is_none_or(|actors| actors.iter().all(|actor| valid_actor(actor))),
                 "invalid Drive volume operator"
             );
+            ensure!(
+                entry
+                    .trash_retention_days
+                    .is_none_or(|days| cfg!(target_os = "linux") && (1..=3650).contains(&days)),
+                "invalid Drive trash retention"
+            );
             let drive = Drive::new(entry.root.clone(), writes.clone(), entry.quota_bytes)?;
             configured.insert(id, (entry, drive));
         }
@@ -271,6 +278,12 @@ impl Drives {
             default,
             volumes: configured,
             operator_defaults,
+        })
+    }
+
+    pub(crate) fn trash_policies(&self) -> impl Iterator<Item = (&str, u16)> {
+        self.volumes.iter().filter_map(|(id, (entry, _))| {
+            entry.trash_retention_days.map(|days| (id.as_str(), days))
         })
     }
 
@@ -306,6 +319,7 @@ impl Configuration {
                     shares_backup_device: false,
                     operators: None,
                     quota_bytes: None,
+                    trash_retention_days: None,
                     root,
                 },
             )]),
@@ -334,7 +348,7 @@ pub(crate) async fn list<A: DriveAuth>(
                 json!({"id":id, "name":entry.name, "available":root.is_some(),
                    "capacity_bytes":space.map(|(total, _)| total),
                    "available_bytes":space.map(|(_, available)| available),
-                   "quota_bytes":drive.quota,"shares_backup_device":entry.shares_backup_device})
+                   "quota_bytes":drive.quota,"trash_retention_days":entry.trash_retention_days,"shares_backup_device":entry.shares_backup_device})
             })
             .collect();
         Json(json!({"default":drives.default_for(&actor),"available_bytes":available_bytes,"items":items}))

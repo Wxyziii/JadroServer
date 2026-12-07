@@ -4916,6 +4916,15 @@
                   "type": "integer",
                   "minimum": 1,
                   "description": "Logical workspace quota per operator on this volume."
+                },
+                "trash_retention_days": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 1,
+                  "maximum": 3650,
+                  "description": "Automatic Recycle Bin retention in days. Null means disabled."
                 }
               }
             }
