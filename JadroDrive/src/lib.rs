@@ -51,10 +51,33 @@ pub trait DriveAuth: Clone + Send + Sync + 'static {
 struct DriveState<A> {
     drive: Option<Drives>,
     auth: A,
+    scope: Option<SharedScope>,
+}
+
+#[derive(Clone)]
+struct SharedScope {
+    drive: Drive,
+    key: String,
+    actor: String,
 }
 
 impl<A: DriveAuth> DriveState<A> {
+    fn new(drive: Option<Drives>, auth: A) -> Self {
+        Self {
+            drive,
+            auth,
+            scope: None,
+        }
+    }
+
+    fn uploader(&self) -> Option<String> {
+        self.scope.as_ref().map(|scope| scope.actor.clone())
+    }
+
     async fn access(&self, headers: &HeaderMap) -> Api<(Drive, String)> {
+        if let Some(scope) = &self.scope {
+            return Ok((scope.drive.clone(), scope.key.clone()));
+        }
         let drives = self.drive.as_ref().ok_or(ApiError(StatusCode::NOT_FOUND))?;
         let actor = self.operator(headers).await?;
         let selected = headers
@@ -102,6 +125,51 @@ where
             "/v1/drive/shared/{id}/directories",
             post(shared::mkdir::<A>),
         )
+        .route(
+            "/v1/drive/shared/{workspace}/search",
+            get(shared::search::<A>),
+        )
+        .route(
+            "/v1/drive/shared/{workspace}/usage",
+            get(shared::usage::<A>),
+        )
+        .route(
+            "/v1/drive/shared/{workspace}/preview",
+            get(shared::preview::<A>),
+        )
+        .route(
+            "/v1/drive/shared/{workspace}/thumbnail",
+            get(shared::thumbnail::<A>),
+        )
+        .route("/v1/drive/shared/{workspace}/copy", post(shared::copy::<A>))
+        .route(
+            "/v1/drive/shared/{workspace}/move",
+            post(shared::move_entry::<A>),
+        )
+        .route(
+            "/v1/drive/shared/{workspace}/trash",
+            get(shared::trash::<A>).post(shared::recycle::<A>),
+        )
+        .route(
+            "/v1/drive/shared/{workspace}/trash/{id}/restore",
+            post(shared::restore::<A>),
+        )
+        .route(
+            "/v1/drive/shared/{workspace}/uploads",
+            get(shared::list_uploads::<A>).post(shared::begin_upload::<A>),
+        )
+        .route(
+            "/v1/drive/shared/{workspace}/uploads/{id}",
+            get(shared::upload_status::<A>).delete(shared::cancel_upload::<A>),
+        )
+        .route(
+            "/v1/drive/shared/{workspace}/uploads/{id}/bytes",
+            patch(shared::write_chunk::<A>).layer(DefaultBodyLimit::max(transfer::CHUNK)),
+        )
+        .route(
+            "/v1/drive/shared/{workspace}/uploads/{id}/complete",
+            post(shared::finish_upload::<A>),
+        )
         .route("/v1/drive/entries", get(listing::entries::<A>))
         .route("/v1/drive/search", get(listing::search::<A>))
         .route("/v1/drive/usage", get(quota::usage::<A>))
@@ -138,5 +206,5 @@ where
             post(operations::restore::<A>),
         )
         .route("/v1/drive/trash/purge", post(operations::purge::<A>))
-        .with_state(DriveState { drive, auth })
+        .with_state(DriveState::new(drive, auth))
 }

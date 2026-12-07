@@ -506,6 +506,44 @@ with urllib.request.urlopen(urllib.request.Request(base + share_path + "/files?p
     headers={"Authorization": "Bearer " + token}), context=tls, timeout=5) as response:
     assert response.read() == b"synthetic shared data"
 request(share_path + "/entries?path=../private", status=400)
+
+request(share_path + "/uploads", {"path": "nested/resume.txt", "size": 9}, status=403)
+token = writer_token
+upload = request(share_path + "/uploads", {"path": "nested/resume.txt", "size": 9}, status=201)
+upload_url = share_path + "/uploads/" + upload["id"]
+request("/v1/drive/uploads/" + upload["id"], status=404)
+token = session["token"]
+request(upload_url, status=404)
+assert request(share_path + "/uploads")["items"] == []
+token = writer_token
+def put_chunk(data, offset):
+    chunk = urllib.request.Request(base + upload_url + "/bytes", data=data, method="PATCH",
+        headers={"Authorization": "Bearer " + token, "Upload-Offset": str(offset),
+                 "Content-Type": "application/octet-stream"})
+    with urllib.request.urlopen(chunk, context=tls, timeout=5) as response:
+        assert response.status == 204
+        assert int(response.headers["Upload-Offset"]) == offset + len(data)
+put_chunk(b"resume", 0)
+assert request(upload_url)["offset"] == 6
+put_chunk(b"123", 6)
+checksum = hashlib.sha256(b"resume123").hexdigest()
+done = urllib.request.Request(base + upload_url + "/complete", data=b"", method="POST",
+    headers={"Authorization": "Bearer " + token, "Jadro-File-SHA256": checksum})
+with urllib.request.urlopen(done, context=tls, timeout=5) as response:
+    assert response.status == 201 and response.headers["Jadro-File-SHA256"] == checksum
+request(share_path + "/copy", {"source": "nested/resume.txt", "destination": "nested/copied.txt"}, status=201)
+request(share_path + "/move", {"source": "nested/copied.txt", "destination": "nested/moved.txt"}, status=204)
+trash = request(share_path + "/trash", {"path": "nested/moved.txt"}, status=201)
+request(share_path + "/trash/" + trash["id"] + "/restore", {}, status=204)
+token = reader_token
+assert request(share_path + "/preview?path=nested/moved.txt")["text"] == "resume123"
+assert len(request(share_path + "/search?contains=moved")["items"]) == 1
+part = urllib.request.Request(base + share_path + "/files?path=nested/resume.txt&sha256=true",
+    headers={"Authorization": "Bearer " + token, "Range": "bytes=6-8"})
+with urllib.request.urlopen(part, context=tls, timeout=5) as response:
+    assert response.status == 206 and response.read() == b"123"
+    assert response.headers["Jadro-File-SHA256"] == checksum
+request(share_path + "/thumbnail?path=nested/resume.txt", status=415)
 assert request("/v1/drive/entries")["items"] == []
 registry["shared_workspaces"][share_id]["users"] = {}
 config_path.write_text(json.dumps(registry))
@@ -525,7 +563,7 @@ request(reload_path, {}, status=409)
 registry["shared_workspaces"][share_id]["quota_bytes"] = 128
 config_path.write_text(json.dumps(registry))
 assert before_reload == core_pid()
-assert any(row["action"] == "drive.shared.policy.updated" for row in request("/v1/audit")["items"])
+assert any(row["action"] == "drive.shared.policy.updated" for row in request("/v1/audit?order=desc&limit=20")["items"])
 PY
 
 core_pid=$(systemctl show --property MainPID --value jadro-core)

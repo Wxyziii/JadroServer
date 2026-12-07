@@ -2,24 +2,28 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
     Json,
-    body::{Body, Bytes},
+    body::Bytes,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     response::Response,
 };
 use cap_std::fs::OpenOptions;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{ffi::OsStr, io::Write};
-use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 use crate::{
-    Drive, DriveAuth, DriveState, Drives,
+    Drive, DriveAuth, DriveState, Drives, SharedScope,
     error::{Api, ApiError, fs_error},
+    listing,
     listing::{Listing, list_directory},
-    paths::{Location, checked_path, identifier, open_directory, open_file, parent, publish},
+    operations,
+    paths::{Location, checked_path, identifier, open_directory, parent, publish},
+    quota,
     quota::ensure_quota,
+    storage::Upload,
+    thumbnail as images, transfer,
 };
 
 pub(crate) const PREFIX: &str = "shared-";
@@ -138,33 +142,6 @@ pub(crate) async fn entries<A: DriveAuth>(
         .await
 }
 
-pub(crate) async fn download<A: DriveAuth>(
-    State(state): State<DriveState<A>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Query(location): Query<Location>,
-) -> Api<Response> {
-    let (drive, _, key, _) = authorize(&state, &headers, &id, Access::Read).await?;
-    let path = checked_path(&location.path, false)?;
-    let (file, size) = drive
-        .work(key, false, move |workspace| {
-            let (dir, name) = parent(&workspace.files()?, &path)?;
-            let file = open_file(&dir, name)?;
-            let size = file.metadata().map_err(fs_error)?.len();
-            Ok((file.into_std(), size))
-        })
-        .await?;
-    use tokio::io::AsyncReadExt;
-    Response::builder()
-        .header(header::CONTENT_TYPE, "application/octet-stream")
-        .header(header::CONTENT_DISPOSITION, "attachment")
-        .header(header::CONTENT_LENGTH, size)
-        .body(Body::from_stream(ReaderStream::new(
-            tokio::fs::File::from_std(file).take(size),
-        )))
-        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
-}
-
 pub(crate) async fn mkdir<A: DriveAuth>(
     State(state): State<DriveState<A>>,
     headers: HeaderMap,
@@ -216,4 +193,170 @@ pub(crate) async fn upload<A: DriveAuth>(
             Ok(StatusCode::CREATED)
         })
         .await
+}
+
+async fn scoped<A: DriveAuth>(
+    mut state: DriveState<A>,
+    headers: &HeaderMap,
+    id: &str,
+    access: Access,
+) -> Api<State<DriveState<A>>> {
+    let (mut drive, share, key, actor) = authorize(&state, headers, id, access).await?;
+    drive.quota = share.quota_bytes;
+    state.scope = Some(SharedScope { drive, key, actor });
+    Ok(State(state))
+}
+
+pub(crate) async fn download<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path(workspace): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<transfer::Download>,
+) -> Api<Response> {
+    let state = scoped(state, &headers, &workspace, Access::Read).await?;
+    transfer::download(state, headers, Query(query)).await
+}
+
+pub(crate) async fn search<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path(workspace): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<listing::SearchQuery>,
+) -> Api<Json<Value>> {
+    let state = scoped(state, &headers, &workspace, Access::Read).await?;
+    listing::search(state, headers, Query(query)).await
+}
+
+pub(crate) async fn usage<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path(workspace): Path<String>,
+    headers: HeaderMap,
+) -> Api<Json<Value>> {
+    let state = scoped(state, &headers, &workspace, Access::Read).await?;
+    quota::usage(state, headers).await
+}
+
+pub(crate) async fn preview<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path(workspace): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<Location>,
+) -> Api<Json<Value>> {
+    let state = scoped(state, &headers, &workspace, Access::Read).await?;
+    transfer::preview(state, headers, Query(query)).await
+}
+
+pub(crate) async fn thumbnail<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path(workspace): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<Location>,
+) -> Api<Response> {
+    let state = scoped(state, &headers, &workspace, Access::Read).await?;
+    images::thumbnail(state, headers, Query(query)).await
+}
+
+pub(crate) async fn copy<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path(workspace): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<operations::Transfer>,
+) -> Api<StatusCode> {
+    let state = scoped(state, &headers, &workspace, Access::Write).await?;
+    operations::copy(state, headers, Json(body)).await
+}
+
+pub(crate) async fn move_entry<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path(workspace): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<operations::Transfer>,
+) -> Api<StatusCode> {
+    let state = scoped(state, &headers, &workspace, Access::Write).await?;
+    operations::move_entry(state, headers, Json(body)).await
+}
+
+pub(crate) async fn trash<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path(workspace): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<Listing>,
+) -> Api<Json<Value>> {
+    let state = scoped(state, &headers, &workspace, Access::Read).await?;
+    operations::recycle_list(state, headers, Query(query)).await
+}
+
+pub(crate) async fn recycle<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path(workspace): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Location>,
+) -> Api<(StatusCode, Json<operations::Trash>)> {
+    let state = scoped(state, &headers, &workspace, Access::Write).await?;
+    operations::recycle(state, headers, Json(body)).await
+}
+
+pub(crate) async fn restore<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path((workspace, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Api<StatusCode> {
+    let state = scoped(state, &headers, &workspace, Access::Write).await?;
+    operations::restore(state, Path(id), headers).await
+}
+
+pub(crate) async fn list_uploads<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path(workspace): Path<String>,
+    headers: HeaderMap,
+) -> Api<Json<Value>> {
+    let state = scoped(state, &headers, &workspace, Access::Write).await?;
+    transfer::list_uploads(state, headers).await
+}
+
+pub(crate) async fn begin_upload<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path(workspace): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Upload>,
+) -> Api<(StatusCode, Json<Value>)> {
+    let state = scoped(state, &headers, &workspace, Access::Write).await?;
+    transfer::begin_upload(state, headers, Json(body)).await
+}
+
+pub(crate) async fn upload_status<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path((workspace, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Api<Json<Value>> {
+    let state = scoped(state, &headers, &workspace, Access::Write).await?;
+    transfer::upload_status(state, Path(id), headers).await
+}
+
+pub(crate) async fn cancel_upload<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path((workspace, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Api<StatusCode> {
+    let state = scoped(state, &headers, &workspace, Access::Write).await?;
+    transfer::cancel_upload(state, Path(id), headers).await
+}
+
+pub(crate) async fn write_chunk<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path((workspace, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Api<Response> {
+    let state = scoped(state, &headers, &workspace, Access::Write).await?;
+    transfer::write_chunk(state, Path(id), headers, body).await
+}
+
+pub(crate) async fn finish_upload<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path((workspace, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Api<(StatusCode, HeaderMap)> {
+    let state = scoped(state, &headers, &workspace, Access::Write).await?;
+    transfer::finish_upload(state, Path(id), headers).await
 }

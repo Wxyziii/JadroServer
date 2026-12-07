@@ -182,6 +182,8 @@ impl Workspace {
 pub(crate) struct Upload {
     pub(crate) path: String,
     pub(crate) size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) uploader: Option<String>,
 }
 
 pub(crate) fn data_name(id: &str) -> String {
