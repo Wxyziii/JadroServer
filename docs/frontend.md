@@ -58,3 +58,5 @@ Drive volume discovery returns the authenticated operator’s allowed volumes, e
 GET /v1/drive/uploads discovers resumable uploads for the selected volume and operator, ordered by newest activity. It includes the destination path, declared size, current offset, and last update in Unix seconds. Use the existing upload status and cancellation routes with the returned ID.
 
 Administrators can GET /v1/backups/retention for the requested policy and PUT a policy with confirm=true where the host enables the feature. The policy has daily, weekly, and monthly snapshot counts from 1 to 99. A null request means the host defaults apply. Show the requested policy separately from the effective counts published by the last verified backup inventory. Require a confirmation describing that retention can remove old snapshots.
+
+Drive volume discovery includes trash_retention_days. Null means automatic Recycle Bin retention is disabled. Show the duration and explain that legacy entries without a recorded deletion time remain available for manual purge.
