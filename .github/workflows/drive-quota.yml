@@ -1,0 +1,22 @@
+name: Drive project quota staging
+on:
+  push:
+    paths: ['scripts/drive-quota-stage.sh', '.github/workflows/drive-quota.yml']
+  pull_request:
+    paths: ['scripts/drive-quota-stage.sh', '.github/workflows/drive-quota.yml']
+permissions:
+  contents: read
+jobs:
+  ext4:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y quota
+          bash -n scripts/drive-quota-stage.sh
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash scripts/drive-quota-stage.sh
