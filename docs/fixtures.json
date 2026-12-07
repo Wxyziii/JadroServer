@@ -325,5 +325,13 @@
     "headers": {
       "Jadro-File-SHA256": "7509e5bda0c762d2bac7f90d758b5b2263fa01ccbc542ab5e3df163be08e6ca9"
     }
+  },
+  "drive_thumbnail": {
+    "path": "thumbnail-fixture.png",
+    "source_width": 512,
+    "source_height": 2,
+    "width": 256,
+    "height": 1,
+    "content_type": "image/png"
   }
 }

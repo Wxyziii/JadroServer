@@ -3459,6 +3459,59 @@
           }
         }
       }
+    },
+    "/v1/drive/thumbnail": {
+      "get": {
+        "summary": "Render a private PNG thumbnail for a JPEG or PNG file",
+        "description": "Maximum input is 16 MiB, 16 million pixels and 8192 pixels per edge. Output fits within 256 by 256 pixels.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DriveVolume"
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Re-encoded PNG thumbnail",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Operator session required"
+          },
+          "403": {
+            "description": "Path or volume access denied"
+          },
+          "404": {
+            "description": "File not found"
+          },
+          "413": {
+            "description": "Image exceeds thumbnail limits"
+          },
+          "415": {
+            "description": "Unsupported or invalid JPEG or PNG"
+          },
+          "429": {
+            "description": "Thumbnail workers are busy"
+          },
+          "503": {
+            "description": "Volume unavailable"
+          }
+        }
+      }
     }
   },
   "components": {

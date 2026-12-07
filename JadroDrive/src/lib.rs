@@ -10,6 +10,7 @@ mod operations;
 mod paths;
 mod quota;
 mod storage;
+mod thumbnail;
 mod transfer;
 mod trash_retention;
 mod upload_cleanup;
@@ -91,6 +92,7 @@ where
         .route("/v1/drive/events", get(events::stream::<A>))
         .route("/v1/drive/files", get(transfer::download::<A>))
         .route("/v1/drive/preview", get(transfer::preview::<A>))
+        .route("/v1/drive/thumbnail", get(thumbnail::thumbnail::<A>))
         .route("/v1/drive/directories", post(operations::mkdir::<A>))
         .route(
             "/v1/drive/uploads",

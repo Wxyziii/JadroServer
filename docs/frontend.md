@@ -62,3 +62,5 @@ Administrators can GET /v1/backups/retention for the requested policy and PUT a 
 Drive volume discovery includes trash_retention_days. Null means automatic Recycle Bin retention is disabled. Show the duration and explain that legacy entries without a recorded deletion time remain available for manual purge.
 
 Send Jadro-File-SHA256 on upload completion to verify the full staged file before publication. Use a lowercase hexadecimal SHA-256. A mismatch returns 409 and leaves the upload staged. Set sha256=true on GET /v1/drive/files to request the same header for files up to 256 MiB. For ranged downloads it describes the whole file. Clients can hash larger downloads as they stream.
+
+GET /v1/drive/thumbnail returns a private PNG thumbnail of a JPEG or PNG at the supplied path in the selected volume. Thumbnails fit in 256 by 256 pixels. Fall back to a file icon on 413 or 415 and retry briefly on 429. Continue to use the existing text preview endpoint for plain text.
