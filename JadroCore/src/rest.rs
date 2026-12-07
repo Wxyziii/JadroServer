@@ -45,6 +45,10 @@ pub(super) fn router(core: Core) -> Router {
         ))
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
+        .route(
+            "/v1/drive/shared/policy/reload",
+            post(reload_drive_shared_policy),
+        )
         .route("/v1/enrollment", post(enrollment))
         .route("/v1/machines", get(machines))
         .route("/v1/audit", get(history))
@@ -71,6 +75,19 @@ pub(super) fn router(core: Core) -> Router {
             jadro_identity::protect_browser,
         ))
         .with_state(core.clone())
+}
+
+async fn reload_drive_shared_policy(
+    State(core): State<Core>,
+    headers: HeaderMap,
+) -> Api<StatusCode> {
+    let actor = core.identity.admin(&headers).await?;
+    let drives = core.drive.as_ref().ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    drives
+        .reload_shared_policy(&core.db, &actor)
+        .await
+        .map_err(ApiError)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn enrollment(State(core): State<Core>, headers: HeaderMap) -> Api<Json<Value>> {

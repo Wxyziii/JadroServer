@@ -1104,6 +1104,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "image",
+ "jadro-database",
  "rustix",
  "serde",
  "serde_json",

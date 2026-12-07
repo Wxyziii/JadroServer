@@ -68,3 +68,5 @@ GET /v1/drive/thumbnail returns a private PNG thumbnail of a JPEG or PNG at the 
 GET /v1/drive/shared discovers shared workspaces and the caller’s effective access. Follow /v1/drive/shared/{id}/entries, /files and /directories. Use the separate private Drive routes for private files. A revoked workspace disappears from discovery and returns 404.
 
 Shared workspaces expose resumable uploads, ranged download and its optional SHA-256 header, search, usage, text preview, thumbnails, rename, file copy, and Recycle Bin restoration under /v1/drive/shared/ID. Use the same payloads and limits as the private endpoints. The share selects its own volume. A writer’s upload reservations are visible and mutable only to that operator.
+
+Administrators can apply host-edited shared grants with POST /v1/drive/shared/policy/reload, then refresh shared workspace discovery. Membership changes are audited. HTTP 409 means the registry also changes topology, owner, name or quota and must be applied through a restart.
