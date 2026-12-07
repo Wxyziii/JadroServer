@@ -80,7 +80,7 @@ where
             get(status::<A>).delete(cancel::<A>),
         )
         .route("/v1/drive/copy-jobs/{id}/retry", post(retry::<A>))
-        .with_state((DriveState { drive, auth }, db))
+        .with_state((DriveState::new(drive, auth), db))
 }
 
 fn sql_error(error: sqlx::Error) -> ApiError {

@@ -3637,95 +3637,6 @@
         }
       }
     },
-    "/v1/drive/shared/{id}/files": {
-      "parameters": [
-        {
-          "name": "id",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "string",
-            "format": "uuid"
-          }
-        },
-        {
-          "name": "path",
-          "in": "query",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ],
-      "get": {
-        "summary": "Download a shared file",
-        "responses": {
-          "200": {
-            "description": "Whole file",
-            "content": {
-              "application/octet-stream": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Sign-in required"
-          },
-          "403": {
-            "description": "Permission denied"
-          },
-          "404": {
-            "description": "Workspace or file unavailable to the caller"
-          },
-          "503": {
-            "description": "Volume unavailable"
-          }
-        }
-      },
-      "post": {
-        "summary": "Publish a new shared file up to 4 MiB",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/octet-stream": {
-              "schema": {
-                "type": "string",
-                "format": "binary"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "File created"
-          },
-          "409": {
-            "description": "Destination exists"
-          },
-          "413": {
-            "description": "Body too large"
-          },
-          "507": {
-            "description": "Workspace quota exhausted"
-          },
-          "401": {
-            "description": "Sign-in required"
-          },
-          "403": {
-            "description": "Permission denied"
-          },
-          "404": {
-            "description": "Workspace or file unavailable to the caller"
-          },
-          "503": {
-            "description": "Volume unavailable"
-          }
-        }
-      }
-    },
     "/v1/drive/shared/{id}/directories": {
       "parameters": [
         {
@@ -3778,6 +3689,959 @@
             "description": "Volume unavailable"
           }
         }
+      }
+    },
+    "/v1/drive/shared/{workspace}/files": {
+      "parameters": [
+        {
+          "name": "workspace",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "sharedDownloadDrive",
+        "description": "Experimental Drive operation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "200": {
+            "description": "File attachment",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "Jadro-File-SHA256": {
+                "description": "SHA-256 of the entire file, encoded as lowercase hexadecimal.",
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          },
+          "206": {
+            "description": "File attachment",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "Jadro-File-SHA256": {
+                "description": "SHA-256 of the entire file, encoded as lowercase hexadecimal.",
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "Range not satisfiable"
+          },
+          "503": {
+            "description": "The selected volume is unavailable or read-only"
+          },
+          "413": {
+            "description": "Requested integrity check exceeds 256 MiB."
+          }
+        },
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sha256",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Compute a full-file digest for files up to 256 MiB, including when a range is requested."
+          }
+        ]
+      },
+      "post": {
+        "summary": "Publish a new shared file up to 4 MiB",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "File created"
+          },
+          "409": {
+            "description": "Destination exists"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "507": {
+            "description": "Workspace quota exhausted"
+          },
+          "401": {
+            "description": "Sign-in required"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "404": {
+            "description": "Workspace or file unavailable to the caller"
+          },
+          "503": {
+            "description": "Volume unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/drive/shared/{workspace}/search": {
+      "parameters": [
+        {
+          "name": "workspace",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "sharedSearchDrive",
+        "description": "Recursively match file and directory names. Pages use lexicographically ordered workspace-relative paths. Each request scans a maximum of 50000 entries beneath the selected root.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveSearchPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          },
+          "400": {
+            "description": "Invalid workspace path, cursor, search text, depth or page size"
+          },
+          "413": {
+            "description": "Search exceeded the entry scan budget. Select a smaller subtree or reduce max_depth."
+          },
+          "503": {
+            "description": "The selected volume is unavailable or read-only"
+          }
+        },
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024,
+              "default": ""
+            },
+            "description": "Search root relative to the signed-in operator workspace. Omit to search from the workspace root."
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "description": "An exclusive workspace-relative path cursor returned by the previous request with the same search parameters."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          },
+          {
+            "name": "contains",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Case-insensitive name substring. Surrounding whitespace is trimmed. The trimmed query must be 1–255 UTF-8 bytes."
+          },
+          {
+            "name": "max_depth",
+            "in": "query",
+            "description": "Maximum levels beneath the selected root. Use 1 to search a single directory.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16,
+              "default": 8
+            }
+          }
+        ]
+      }
+    },
+    "/v1/drive/shared/{workspace}/usage": {
+      "parameters": [
+        {
+          "name": "workspace",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "sharedGetDriveUsage",
+        "description": "Experimental Drive operation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveUsage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          },
+          "503": {
+            "description": "The selected volume is unavailable or read-only"
+          }
+        }
+      }
+    },
+    "/v1/drive/shared/{workspace}/preview": {
+      "parameters": [
+        {
+          "name": "workspace",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "sharedPreviewDrive",
+        "description": "Experimental Drive operation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DrivePreview"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          },
+          "503": {
+            "description": "The selected volume is unavailable or read-only"
+          }
+        },
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/drive/shared/{workspace}/thumbnail": {
+      "get": {
+        "summary": "Render a private PNG thumbnail for a JPEG or PNG file",
+        "description": "Maximum input is 16 MiB, 16 million pixels and 8192 pixels per edge. Output fits within 256 by 256 pixels.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DriveVolume"
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Re-encoded PNG thumbnail",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Operator session required"
+          },
+          "403": {
+            "description": "Path or volume access denied"
+          },
+          "404": {
+            "description": "File not found"
+          },
+          "413": {
+            "description": "Image exceeds thumbnail limits"
+          },
+          "415": {
+            "description": "Unsupported or invalid JPEG or PNG"
+          },
+          "429": {
+            "description": "Thumbnail workers are busy"
+          },
+          "503": {
+            "description": "Volume unavailable"
+          }
+        }
+      },
+      "parameters": [
+        {
+          "name": "workspace",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ]
+    },
+    "/v1/drive/shared/{workspace}/copy": {
+      "parameters": [
+        {
+          "name": "workspace",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "sharedCopyDriveFile",
+        "description": "Experimental Drive operation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          },
+          "503": {
+            "description": "The selected volume is unavailable or read-only"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DriveTransfer"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/drive/shared/{workspace}/move": {
+      "parameters": [
+        {
+          "name": "workspace",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "sharedMoveDriveEntry",
+        "description": "Linux only. Atomic no-overwrite move.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          },
+          "503": {
+            "description": "The selected volume is unavailable or read-only"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DriveTransfer"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/drive/shared/{workspace}/trash": {
+      "parameters": [
+        {
+          "name": "workspace",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "sharedListDriveTrash",
+        "description": "Each item includes size_bytes and deleted_at in UTC Unix seconds. Size is null when the bounded scan cannot determine it.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveTrashPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          },
+          "503": {
+            "description": "The selected volume is unavailable or read-only"
+          }
+        },
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ]
+      },
+      "post": {
+        "operationId": "sharedRecycleDriveEntry",
+        "description": "Linux only.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveTrash"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          },
+          "503": {
+            "description": "The selected volume is unavailable or read-only"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DriveLocation"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/drive/shared/{workspace}/trash/{id}/restore": {
+      "parameters": [
+        {
+          "name": "workspace",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "sharedRestoreDriveEntry",
+        "description": "Linux only.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          },
+          "503": {
+            "description": "The selected volume is unavailable or read-only"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/drive/shared/{workspace}/uploads": {
+      "parameters": [
+        {
+          "name": "workspace",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "sharedBeginDriveUpload",
+        "description": "Experimental Drive operation. On hosts with upload expiry enabled, starting an upload cleans up expired resumable parts for the same operator and volume.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveUpload"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          },
+          "503": {
+            "description": "The selected volume is unavailable or read-only"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DriveUploadInput"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "List staged uploads in the operator’s selected volume",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/DriveVolume"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Resumable uploads, newest activity first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "path",
+                          "size",
+                          "offset",
+                          "updated_at"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "path": {
+                            "type": "string"
+                          },
+                          "size": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "offset": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "updated_at": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "minimum": 0,
+                            "description": "Last update in Unix seconds"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Operator session required"
+          },
+          "403": {
+            "description": "Operator access denied"
+          },
+          "503": {
+            "description": "Storage unavailable"
+          }
+        }
+      }
+    },
+    "/v1/drive/shared/{workspace}/uploads/{id}": {
+      "parameters": [
+        {
+          "name": "workspace",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "sharedGetDriveUpload",
+        "description": "Experimental Drive operation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveUpload"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          },
+          "503": {
+            "description": "The selected volume is unavailable or read-only"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "sharedCancelDriveUpload",
+        "description": "Experimental Drive operation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          },
+          "503": {
+            "description": "The selected volume is unavailable or read-only"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/drive/shared/{workspace}/uploads/{id}/bytes": {
+      "parameters": [
+        {
+          "name": "workspace",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "patch": {
+        "operationId": "sharedWriteDriveChunk",
+        "description": "Experimental Drive operation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "204": {
+            "description": "Success",
+            "headers": {
+              "Upload-Offset": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          },
+          "409": {
+            "description": "Client offset did not match the stored offset",
+            "headers": {
+              "Upload-Offset": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The selected volume is unavailable or read-only"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Upload-Offset",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary",
+                "maxLength": 4194304
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/drive/shared/{workspace}/uploads/{id}/complete": {
+      "parameters": [
+        {
+          "name": "workspace",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "sharedFinishDriveUpload",
+        "description": "Experimental Drive operation.",
+        "tags": [
+          "Jadro Drive"
+        ],
+        "responses": {
+          "201": {
+            "description": "Success",
+            "headers": {
+              "Jadro-File-SHA256": {
+                "description": "SHA-256 of the entire file, encoded as lowercase hexadecimal.",
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          },
+          "503": {
+            "description": "The selected volume is unavailable or read-only"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Jadro-File-SHA256",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "description": "Expected SHA-256. Mismatch returns 409 and keeps the upload staged."
+          }
+        ]
       }
     }
   },
