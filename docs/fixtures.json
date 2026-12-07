@@ -317,5 +317,11 @@
       "weekly": 4,
       "monthly": 6
     }
+  },
+  "drive_file_integrity": {
+    "content": "hello world!",
+    "headers": {
+      "Jadro-File-SHA256": "7509e5bda0c762d2bac7f90d758b5b2263fa01ccbc542ab5e3df163be08e6ca9"
+    }
   }
 }
