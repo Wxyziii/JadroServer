@@ -66,3 +66,5 @@ Send Jadro-File-SHA256 on upload completion to verify the full staged file befor
 GET /v1/drive/thumbnail returns a private PNG thumbnail of a JPEG or PNG at the supplied path in the selected volume. Thumbnails fit in 256 by 256 pixels. Fall back to a file icon on 413 or 415 and retry briefly on 429. Continue to use the existing text preview endpoint for plain text.
 
 GET /v1/drive/shared discovers shared workspaces and the caller’s effective access. Follow /v1/drive/shared/{id}/entries, /files and /directories. Use the separate private Drive routes for private files. A revoked workspace disappears from discovery and returns 404.
+
+Administrators can apply host-edited shared grants with POST /v1/drive/shared/policy/reload, then refresh shared workspace discovery. Membership changes are audited. HTTP 409 means the registry also changes topology, owner, name or quota and must be applied through a restart.

@@ -1,4 +1,9 @@
-use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{Arc, RwLock},
+};
 
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -15,7 +20,7 @@ use crate::{
     error::{Api, ApiError},
 };
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Root {
     path: PathBuf,
@@ -134,7 +139,7 @@ fn capacity(_: &Dir) -> Option<(u64, u64)> {
     None
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     name: String,
@@ -173,8 +178,15 @@ pub struct Drives {
     default: String,
     volumes: BTreeMap<String, (Entry, Drive)>,
     operator_defaults: BTreeMap<String, String>,
-    pub(crate) shared_workspaces: BTreeMap<String, crate::shared::Share>,
-    pub(crate) shared_groups: crate::shared::Groups,
+    shared: Arc<RwLock<Arc<SharedPolicy>>>,
+    registry: Option<PathBuf>,
+    reload: Arc<tokio::sync::Mutex<()>>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct SharedPolicy {
+    pub(crate) workspaces: BTreeMap<String, crate::shared::Share>,
+    pub(crate) groups: crate::shared::Groups,
 }
 
 impl Drives {
@@ -183,6 +195,7 @@ impl Drives {
         let production = std::env::var_os("JADRO_DRIVE_MOUNT");
         let development = std::env::var_os("JADRO_DRIVE_DEV_ROOT");
         let registry = std::env::var_os("JADRO_DRIVE_VOLUMES_FILE");
+        let registry_path = registry.clone().map(PathBuf::from);
         let configuration = match (production, development, registry) {
             (None, None, None) => return Ok(None),
             (Some(path), None, None) => Configuration::single(Root {
@@ -217,7 +230,9 @@ impl Drives {
             }
             _ => anyhow::bail!("configure one Drive storage mode"),
         };
-        Ok(Some(Self::from_configuration(configuration)?))
+        let mut drives = Self::from_configuration(configuration)?;
+        drives.registry = registry_path;
+        Ok(Some(drives))
     }
 
     fn from_configuration(configuration: Configuration) -> Result<Self> {
@@ -316,9 +331,131 @@ impl Drives {
             default,
             volumes: configured,
             operator_defaults,
-            shared_workspaces,
-            shared_groups,
+            shared: Arc::new(RwLock::new(Arc::new(SharedPolicy {
+                workspaces: shared_workspaces,
+                groups: shared_groups,
+            }))),
+            registry: None,
+            reload: Arc::new(tokio::sync::Mutex::new(())),
         })
+    }
+
+    pub(crate) fn shared_policy(&self) -> Api<Arc<SharedPolicy>> {
+        self.shared
+            .read()
+            .map(|policy| policy.clone())
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
+    }
+
+    /// Reload the existing shared ACLs from the trusted host registry and audit the request.
+    pub async fn reload_shared_policy(
+        &self,
+        db: &sqlx::SqlitePool,
+        actor: &str,
+    ) -> Result<(), StatusCode> {
+        self.reload_shared_policy_inner(db, actor)
+            .await
+            .map_err(|error| error.0)
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn reload_shared_policy_inner(&self, db: &sqlx::SqlitePool, actor: &str) -> Api<()> {
+        use std::os::unix::fs::MetadataExt;
+        use tokio::io::AsyncReadExt;
+        let path = self
+            .registry
+            .as_ref()
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+        let _reload = self.reload.lock().await;
+        let file = tokio::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(
+                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+            )
+            .open(path)
+            .await
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+        let metadata = file
+            .metadata()
+            .await
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+        if !metadata.is_file() || metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
+            return Err(ApiError(StatusCode::FORBIDDEN));
+        }
+        let mut bytes = Vec::new();
+        file.take(65537)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+        if bytes.len() > 65536 {
+            return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
+        }
+        let config: Configuration = serde_json::from_slice(&bytes)
+            .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY))?;
+        if config.default != self.default
+            || config.operator_defaults != self.operator_defaults
+            || config.volumes.len() != self.volumes.len()
+            || config
+                .volumes
+                .iter()
+                .any(|(id, entry)| self.volumes.get(id).is_none_or(|(old, _)| old != entry))
+        {
+            return Err(ApiError(StatusCode::CONFLICT));
+        }
+        let old = self.shared_policy()?;
+        for (id, share) in &config.shared_workspaces {
+            let Some(previous) = old.workspaces.get(id) else {
+                return Err(ApiError(StatusCode::CONFLICT));
+            };
+            if previous.volume != share.volume
+                || previous.owner != share.owner
+                || previous.quota_bytes != share.quota_bytes
+                || previous.name != share.name
+            {
+                return Err(ApiError(StatusCode::CONFLICT));
+            }
+        }
+        if old.workspaces.len() != config.shared_workspaces.len() {
+            return Err(ApiError(StatusCode::CONFLICT));
+        }
+        let candidate = Self::from_configuration(config)
+            .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY))?
+            .shared_policy()?;
+        if candidate == old {
+            return Ok(());
+        }
+        let changed = candidate
+            .workspaces
+            .iter()
+            .filter(|(id, next)| old.workspaces.get(*id) != Some(*next))
+            .count();
+        let mut conn = db
+            .acquire()
+            .await
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+        jadro_database::audit(
+            &mut conn,
+            actor,
+            "drive.shared.policy.updated",
+            &format!(
+                "workspaces_changed={changed};groups_changed={}",
+                old.groups != candidate.groups
+            ),
+        )
+        .await
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+        *self
+            .shared
+            .write()
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))? = candidate;
+        Ok(())
+    }
+
+    /// Shared policy reload requires a Linux host-owned volume registry.
+    #[cfg(not(target_os = "linux"))]
+    async fn reload_shared_policy_inner(&self, _: &sqlx::SqlitePool, _: &str) -> Api<()> {
+        let _ = &self.reload;
+        Err(ApiError(StatusCode::NOT_IMPLEMENTED))
     }
 
     pub(crate) fn trash_policies(&self) -> impl Iterator<Item = (&str, u16)> {

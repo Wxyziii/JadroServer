@@ -31,7 +31,7 @@ pub(crate) enum Access {
     Write,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Share {
     pub(crate) name: String,
@@ -67,12 +67,13 @@ impl Share {
 
 fn select(drives: &Drives, actor: &str, id: &str, needed: Access) -> Api<(Drive, Share, String)> {
     let id = identifier(id)?;
-    let share = drives
-        .shared_workspaces
+    let policy = drives.shared_policy()?;
+    let share = policy
+        .workspaces
         .get(&id)
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let access = share
-        .access(actor, &drives.shared_groups)
+        .access(actor, &policy.groups)
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     if access < needed {
         return Err(ApiError(StatusCode::FORBIDDEN));
@@ -108,11 +109,12 @@ pub(crate) async fn discover<A: DriveAuth>(
         .drive
         .as_ref()
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    let items: Vec<_> = drives
-        .shared_workspaces
+    let policy = drives.shared_policy()?;
+    let items: Vec<_> = policy
+        .workspaces
         .iter()
         .filter_map(|(id, share)| {
-            let access = share.access(&actor, &drives.shared_groups)?;
+            let access = share.access(&actor, &policy.groups)?;
             drives.select(&actor, Some(&share.volume)).ok()?;
             Some(json!({"id":id,"name":share.name,"volume":share.volume,
                     "access":access,"owned":actor==share.owner,"quota_bytes":share.quota_bytes}))

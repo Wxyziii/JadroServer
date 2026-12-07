@@ -508,9 +508,24 @@ with urllib.request.urlopen(urllib.request.Request(base + share_path + "/files?p
 request(share_path + "/entries?path=../private", status=400)
 assert request("/v1/drive/entries")["items"] == []
 registry["shared_workspaces"][share_id]["users"] = {}
-apply_shares()
+config_path.write_text(json.dumps(registry))
+reload_path = "/v1/drive/shared/policy/reload"
+request(reload_path, {}, status=403)
+before_reload = core_pid()
+token = Path("/etc/jadro/core/admin-token").read_text().strip()
+request(reload_path, {}, status=204)
+assert core_pid() == before_reload
+token = reader_token
 assert request("/v1/drive/shared")["items"] == []
 request(share_path + "/entries", status=404)
+registry["shared_workspaces"][share_id]["quota_bytes"] = 129
+config_path.write_text(json.dumps(registry))
+token = Path("/etc/jadro/core/admin-token").read_text().strip()
+request(reload_path, {}, status=409)
+registry["shared_workspaces"][share_id]["quota_bytes"] = 128
+config_path.write_text(json.dumps(registry))
+assert before_reload == core_pid()
+assert any(row["action"] == "drive.shared.policy.updated" for row in request("/v1/audit")["items"])
 PY
 
 core_pid=$(systemctl show --property MainPID --value jadro-core)

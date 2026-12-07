@@ -3779,6 +3779,41 @@
           }
         }
       }
+    },
+    "/v1/drive/shared/policy/reload": {
+      "post": {
+        "summary": "Reload shared group and user permissions from the host registry",
+        "description": "Administrator-only. Publishes a validated policy whose volumes and workspace assignments match the active configuration.",
+        "responses": {
+          "204": {
+            "description": "Policy applied or already active"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required or registry is not root-owned and protected"
+          },
+          "404": {
+            "description": "Host volume registry is not configured"
+          },
+          "409": {
+            "description": "Topology changed and requires a restart"
+          },
+          "413": {
+            "description": "Registry exceeds size limit"
+          },
+          "422": {
+            "description": "Registry or grants invalid"
+          },
+          "501": {
+            "description": "Linux required"
+          },
+          "503": {
+            "description": "Registry or audit destination unavailable"
+          }
+        }
+      }
     }
   },
   "components": {
