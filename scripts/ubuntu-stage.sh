@@ -404,6 +404,25 @@ cap = 1024**3
 registry["volumes"]["test-secondary"]["operators"] = [primary_actor]
 registry["volumes"]["test-secondary"]["quota_bytes"] = cap
 registry["operator_defaults"] = {primary_actor: "test-secondary"}
+registry["volumes"]["primary"]["trash_retention_days"] = 1
+token = session["token"]
+trash_root = source_file.parent.parent / "trash"
+fixtures = {}
+for name, deleted_at in (("retention-expired", int(time.time()) - 172800),
+                         ("retention-fresh", int(time.time())), ("retention-legacy", None)):
+    path = source_file.parent / name
+    path.write_bytes(payload)
+    os.chown(path, owner.pw_uid, owner.pw_gid)
+    entry = request("/v1/drive/trash", {"path": name}, status=201)
+    fixtures[name] = entry["id"]
+    meta = trash_root / (entry["id"] + ".json")
+    saved = json.loads(meta.read_text())
+    if deleted_at is None:
+        saved.pop("deleted_at")
+    else:
+        saved["deleted_at"] = deleted_at
+    meta.write_text(json.dumps(saved))
+
 config_path.write_text(json.dumps(registry))
 subprocess.run(["systemctl", "restart", "jadro-core"], check=True)
 for _ in range(20):
@@ -419,6 +438,18 @@ views = request("/v1/drive/volumes")
 assert views["default"] == "test-secondary"
 assert next(v for v in views["items"] if v["id"] == "test-secondary")["quota_bytes"] == cap
 assert request("/v1/drive/usage")["quota_bytes"] == cap
+assert next(v for v in views["items"] if v["id"] == "primary")["trash_retention_days"] == 1
+expired_data = trash_root / (fixtures["retention-expired"] + ".data")
+expired_meta = trash_root / (fixtures["retention-expired"] + ".json")
+for _ in range(40):
+    if not expired_data.exists() and not expired_meta.exists():
+        break
+    time.sleep(.25)
+else:
+    raise AssertionError("Opted-in retention did not purge the expired entry")
+for kept in ("retention-fresh", "retention-legacy"):
+    assert (trash_root / (fixtures[kept] + ".data")).exists()
+
 request("/v1/drive/uploads", {"path": "over-volume-quota", "size": cap}, status=507)
 token = None
 token = request("/v1/session", denied)["token"]
