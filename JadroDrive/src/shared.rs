@@ -148,10 +148,8 @@ pub(crate) async fn download<A: DriveAuth>(
         .work(key, false, move |workspace| {
             let (dir, name) = parent(&workspace.files()?, &path)?;
             let file = open_file(&dir, name)?;
-            Ok((
-                file.try_clone().map_err(fs_error)?.into_std(),
-                file.metadata().map_err(fs_error)?.len(),
-            ))
+            let size = file.metadata().map_err(fs_error)?.len();
+            Ok((file.into_std(), size))
         })
         .await?;
     use tokio::io::AsyncReadExt;

@@ -493,6 +493,7 @@ apply_shares()
 token = reader_token
 assert request("/v1/drive/shared")["items"][0]["access"] == "read"
 request(share_path + "/directories", {"path": "nested"}, status=403)
+share_file(b"read-only writer", 403)
 token = writer_token
 assert request("/v1/drive/shared")["items"][0]["access"] == "write"
 request(share_path + "/directories", {"path": "nested"}, status=201)
