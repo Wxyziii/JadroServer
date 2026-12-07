@@ -333,5 +333,17 @@
     "width": 256,
     "height": 1,
     "content_type": "image/png"
+  },
+  "drive_shared_workspaces": {
+    "items": [
+      {
+        "id": "62a578ee-0bd1-4f81-8041-3bae236549b3",
+        "name": "Synthetic",
+        "volume": "primary",
+        "access": "read",
+        "owned": false,
+        "quota_bytes": 128
+      }
+    ]
   }
 }

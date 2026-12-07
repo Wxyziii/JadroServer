@@ -3512,6 +3512,273 @@
           }
         }
       }
+    },
+    "/v1/drive/shared": {
+      "get": {
+        "summary": "List shared workspaces visible to the operator",
+        "responses": {
+          "200": {
+            "description": "Visible workspaces",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/DriveSharedWorkspace"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in required"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "404": {
+            "description": "Workspace or file unavailable to the caller"
+          },
+          "503": {
+            "description": "Volume unavailable"
+          }
+        }
+      }
+    },
+    "/v1/drive/shared/{id}/entries": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "summary": "List entries in a shared directory",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Shared directory entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_after"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "next_after": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in required"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "404": {
+            "description": "Workspace or file unavailable to the caller"
+          },
+          "503": {
+            "description": "Volume unavailable"
+          }
+        }
+      }
+    },
+    "/v1/drive/shared/{id}/files": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "path",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Download a shared file",
+        "responses": {
+          "200": {
+            "description": "Whole file",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in required"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "404": {
+            "description": "Workspace or file unavailable to the caller"
+          },
+          "503": {
+            "description": "Volume unavailable"
+          }
+        }
+      },
+      "post": {
+        "summary": "Publish a new shared file up to 4 MiB",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "File created"
+          },
+          "409": {
+            "description": "Destination exists"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "507": {
+            "description": "Workspace quota exhausted"
+          },
+          "401": {
+            "description": "Sign-in required"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "404": {
+            "description": "Workspace or file unavailable to the caller"
+          },
+          "503": {
+            "description": "Volume unavailable"
+          }
+        }
+      }
+    },
+    "/v1/drive/shared/{id}/directories": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Create a shared directory",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "path"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Directory created"
+          },
+          "409": {
+            "description": "Directory exists"
+          },
+          "401": {
+            "description": "Sign-in required"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "404": {
+            "description": "Workspace or file unavailable to the caller"
+          },
+          "503": {
+            "description": "Volume unavailable"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5247,6 +5514,43 @@
           "items",
           "next_before"
         ]
+      },
+      "DriveSharedWorkspace": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "volume",
+          "access",
+          "owned",
+          "quota_bytes"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "volume": {
+            "type": "string"
+          },
+          "access": {
+            "type": "string",
+            "enum": [
+              "read",
+              "write"
+            ]
+          },
+          "owned": {
+            "type": "boolean"
+          },
+          "quota_bytes": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
       }
     },
     "parameters": {

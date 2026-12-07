@@ -161,6 +161,10 @@ struct Configuration {
     volumes: BTreeMap<String, Entry>,
     #[serde(default)]
     operator_defaults: BTreeMap<String, String>,
+    #[serde(default)]
+    shared_workspaces: BTreeMap<String, crate::shared::Share>,
+    #[serde(default)]
+    shared_groups: crate::shared::Groups,
 }
 
 /// Configured Drive volumes, each with an independent workspace and transfer stream.
@@ -169,6 +173,8 @@ pub struct Drives {
     default: String,
     volumes: BTreeMap<String, (Entry, Drive)>,
     operator_defaults: BTreeMap<String, String>,
+    pub(crate) shared_workspaces: BTreeMap<String, crate::shared::Share>,
+    pub(crate) shared_groups: crate::shared::Groups,
 }
 
 impl Drives {
@@ -219,6 +225,8 @@ impl Drives {
             default,
             volumes,
             operator_defaults,
+            shared_workspaces,
+            shared_groups,
         } = configuration;
         ensure!(
             volumes
@@ -231,6 +239,36 @@ impl Drives {
             ensure!(
                 valid_actor(actor) && volumes.get(volume).is_some_and(|entry| entry.allows(actor)),
                 "invalid Drive operator placement"
+            );
+        }
+        ensure!(
+            shared_workspaces.len() <= 128 && shared_groups.len() <= 128,
+            "too many Drive shares or groups"
+        );
+        let valid_id =
+            |id: &str| crate::paths::identifier(id).is_ok_and(|canonical| canonical == id);
+        for (id, members) in &shared_groups {
+            ensure!(
+                valid_id(id) && members.iter().all(|member| valid_id(member)),
+                "invalid Drive share group"
+            );
+        }
+        for (id, share) in &shared_workspaces {
+            ensure!(
+                valid_id(id)
+                    && valid_id(&share.owner)
+                    && !share.name.trim().is_empty()
+                    && share.name.len() <= 100
+                    && share.quota_bytes > 0
+                    && volumes
+                        .get(&share.volume)
+                        .is_some_and(|entry| entry.allows(&share.owner))
+                    && share.users.keys().all(|user| valid_id(user))
+                    && share
+                        .groups
+                        .keys()
+                        .all(|group| shared_groups.contains_key(group)),
+                "invalid shared Drive workspace"
             );
         }
         let mut paths = std::collections::BTreeSet::new();
@@ -278,6 +316,8 @@ impl Drives {
             default,
             volumes: configured,
             operator_defaults,
+            shared_workspaces,
+            shared_groups,
         })
     }
 
@@ -312,6 +352,8 @@ impl Configuration {
         Self {
             default: "primary".into(),
             operator_defaults: BTreeMap::new(),
+            shared_workspaces: BTreeMap::new(),
+            shared_groups: BTreeMap::new(),
             volumes: BTreeMap::from([(
                 "primary".into(),
                 Entry {

@@ -21,7 +21,7 @@ const MAX_SEARCH_DEPTH: u32 = 16;
 #[derive(Deserialize)]
 pub(crate) struct Listing {
     #[serde(default)]
-    path: String,
+    pub(crate) path: String,
     pub(crate) after: Option<String>,
     contains: Option<String>,
     pub(crate) limit: Option<u32>,
@@ -37,7 +37,7 @@ pub(crate) struct SearchQuery {
     max_depth: Option<u32>,
 }
 
-fn list_directory(dir: &Dir, query: &Listing) -> Api<Value> {
+pub(crate) fn list_directory(dir: &Dir, query: &Listing) -> Api<Value> {
     let limit = query.limit.unwrap_or(50).clamp(1, 100) as usize;
     let mut result = BTreeMap::new();
     let filter = query.contains.as_deref().unwrap_or_default().to_lowercase();
