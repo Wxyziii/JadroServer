@@ -9,11 +9,13 @@ import secrets
 import socket
 import sqlite3
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
+import zlib
 import urllib.request
 
 
@@ -285,6 +287,17 @@ def smoke(directory, binaries, stack):
                                   extra={"Range": "bytes=6-10"}, status=206, raw=True, with_headers=True)
     assert data == b"world" and range_headers["Content-Range"] == "bytes 6-10/12"
     assert request(drive + "/preview?path=docs/report.txt", drive_token)["text"] == "hello world!"
+    request(drive + "/thumbnail?path=docs/report.txt", drive_token, status=415)
+    def png_chunk(kind, contents):
+        return struct.pack(">I", len(contents)) + kind + contents + struct.pack(">I", zlib.crc32(kind + contents))
+    signature = bytes.fromhex("89504e470d0a1a0a")
+    image_fixture = workspace / "thumbnail-fixture.png"
+    image_fixture.write_bytes(signature + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 512, 2, 8, 2, 0, 0, 0)) +
+        png_chunk(b"IDAT", zlib.compress((b"\0" + b"\x40\x50\x60" * 512) * 2)) + png_chunk(b"IEND", b""))
+    scaled, png_headers = request(drive + "/thumbnail?path=thumbnail-fixture.png", drive_token, raw=True, with_headers=True)
+    assert scaled.startswith(signature) and struct.unpack(">II", scaled[16:24]) == (256, 1)
+    assert png_headers["Content-Type"] == "image/png" and png_headers["Cache-Control"] == "private, no-store"
+    image_fixture.unlink()
     assert request(drive + "/entries?path=docs&contains=report", drive_token)["items"][0]["name"] == "report.txt"
     request(drive + "/copy", drive_token, {"source":"docs/report.txt","destination":"copy.txt"}, status=201)
     assert request(drive + "/usage", drive_token)["files_bytes"] == 24

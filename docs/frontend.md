@@ -58,3 +58,5 @@ Drive volume discovery returns the authenticated operator’s allowed volumes, e
 GET /v1/drive/uploads discovers resumable uploads for the selected volume and operator, ordered by newest activity. It includes the destination path, declared size, current offset, and last update in Unix seconds. Use the existing upload status and cancellation routes with the returned ID.
 
 Administrators can GET /v1/backups/retention for the requested policy and PUT a policy with confirm=true where the host enables the feature. The policy has daily, weekly, and monthly snapshot counts from 1 to 99. A null request means the host defaults apply. Show the requested policy separately from the effective counts published by the last verified backup inventory. Require a confirmation describing that retention can remove old snapshots.
+
+GET /v1/drive/thumbnail returns a private PNG thumbnail of a JPEG or PNG at the supplied path in the selected volume. Thumbnails fit in 256 by 256 pixels. Fall back to a file icon on 413 or 415 and retry briefly on 429. Continue to use the existing text preview endpoint for plain text.

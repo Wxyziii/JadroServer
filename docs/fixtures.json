@@ -317,5 +317,13 @@
       "weekly": 4,
       "monthly": 6
     }
+  },
+  "drive_thumbnail": {
+    "path": "thumbnail-fixture.png",
+    "source_width": 512,
+    "source_height": 2,
+    "width": 256,
+    "height": 1,
+    "content_type": "image/png"
   }
 }
