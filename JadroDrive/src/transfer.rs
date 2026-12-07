@@ -13,6 +13,7 @@ use axum::{
 };
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::OpenOptions;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
@@ -20,6 +21,7 @@ use uuid::Uuid;
 use crate::{
     DriveAuth, DriveState,
     error::{Api, ApiError, fs_error},
+    migration::stream_digest,
     paths::{Location, checked_path, create_json, identifier, open_file, parent, publish},
     quota::ensure_quota,
     storage::{Upload, data_name, meta_name},
@@ -28,10 +30,19 @@ use crate::{
 pub(crate) const CHUNK: usize = 4 * 1024 * 1024;
 const MAX_UPLOAD: u64 = 10 * 1024 * 1024 * 1024;
 
+const FILE_SHA256: &str = "jadro-file-sha256";
+
+#[derive(Deserialize)]
+pub(crate) struct Download {
+    path: String,
+    #[serde(default)]
+    sha256: bool,
+}
+
 pub(crate) async fn download<A: DriveAuth>(
     State(state): State<DriveState<A>>,
     headers: HeaderMap,
-    Query(query): Query<Location>,
+    Query(query): Query<Download>,
 ) -> Api<Response> {
     let (drive, actor) = state.access(&headers).await?;
     let path = checked_path(&query.path, false)?;
@@ -40,7 +51,7 @@ pub(crate) async fn download<A: DriveAuth>(
         .map(|value| value.to_str().map(str::to_owned))
         .transpose()
         .map_err(|_| ApiError(StatusCode::RANGE_NOT_SATISFIABLE))?;
-    let (file, size, start, length) = drive
+    let (file, size, start, length, checksum) = drive
         .work(actor, false, move |workspace| {
             let (directory, name) = parent(&workspace.files()?, &path)?;
             let mut file = open_file(&directory, name)?;
@@ -51,8 +62,16 @@ pub(crate) async fn download<A: DriveAuth>(
                 .transpose()
                 .map_err(|_| ApiError(StatusCode::RANGE_NOT_SATISFIABLE))?
                 .unwrap_or((0, size));
+            let checksum = if query.sha256 {
+                if size > crate::operations::MAX_COPY {
+                    return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
+                }
+                Some(stream_digest(&mut file, std::io::sink(), size, |_| Ok(()))?)
+            } else {
+                None
+            };
             file.seek(SeekFrom::Start(start)).map_err(fs_error)?;
-            Ok((file.into_std(), size, start, length))
+            Ok((file.into_std(), size, start, length, checksum))
         })
         .await?;
     use tokio::io::AsyncReadExt;
@@ -73,6 +92,9 @@ pub(crate) async fn download<A: DriveAuth>(
             header::CONTENT_RANGE,
             format!("bytes {start}-{}/{size}", start + length - 1),
         );
+    }
+    if let Some(checksum) = checksum {
+        response = response.header(FILE_SHA256, checksum);
     }
     response
         .body(Body::from_stream(stream))
@@ -305,9 +327,25 @@ pub(crate) async fn finish_upload<A: DriveAuth>(
     State(state): State<DriveState<A>>,
     Path(id): Path<String>,
     headers: HeaderMap,
-) -> Api<StatusCode> {
+) -> Api<(StatusCode, HeaderMap)> {
     let (drive, actor) = state.access(&headers).await?;
     let id = identifier(&id)?;
+    let expected = headers
+        .get(FILE_SHA256)
+        .map(|value| {
+            let value = value
+                .to_str()
+                .map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
+            if value.len() != 64
+                || !value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            {
+                return Err(ApiError(StatusCode::BAD_REQUEST));
+            }
+            Ok(value.to_owned())
+        })
+        .transpose()?;
     let transfers = drive.transfers.clone();
     let owner = actor.clone();
     drive
@@ -316,13 +354,24 @@ pub(crate) async fn finish_upload<A: DriveAuth>(
             let uploads = workspace.uploads()?;
             let path = checked_path(&metadata.path, false)?;
             let (directory, name) = parent(&workspace.files()?, &path)?;
-            let actual = open_file(&uploads, data_name(&id))?
-                .metadata()
-                .map_err(fs_error)?
-                .len();
+            let mut file = open_file(&uploads, data_name(&id))?;
+            let actual = file.metadata().map_err(fs_error)?.len();
             if actual != metadata.size {
                 return Err(ApiError(StatusCode::CONFLICT));
             }
+            let mut headers = HeaderMap::new();
+            if let Some(expected) = expected {
+                let actual_digest = stream_digest(&mut file, std::io::sink(), actual, |_| Ok(()))?;
+                if actual_digest != expected {
+                    return Err(ApiError(StatusCode::CONFLICT));
+                }
+                headers.insert(
+                    FILE_SHA256,
+                    HeaderValue::from_str(&actual_digest)
+                        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?,
+                );
+            }
+            drop(file);
             publish(&uploads, OsStr::new(&data_name(&id)), &directory, &name)?;
             uploads.remove_file(meta_name(&id)).map_err(fs_error)?;
             let _ = transfers.send((
@@ -330,7 +379,7 @@ pub(crate) async fn finish_upload<A: DriveAuth>(
                 json!({"type":"drive.upload_completed",
                 "data":{"id":id,"offset":actual,"size":metadata.size}}),
             ));
-            Ok(StatusCode::CREATED)
+            Ok((StatusCode::CREATED, headers))
         })
         .await
 }

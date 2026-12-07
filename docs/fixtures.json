@@ -140,7 +140,8 @@
         "capacity_bytes": 2000000000,
         "available_bytes": 1100000000,
         "shares_backup_device": false,
-        "quota_bytes": 53687091200
+        "quota_bytes": 53687091200,
+        "trash_retention_days": null
       },
       {
         "id": "usb",
@@ -149,7 +150,8 @@
         "capacity_bytes": null,
         "available_bytes": null,
         "shares_backup_device": true,
-        "quota_bytes": 53687091200
+        "quota_bytes": 53687091200,
+        "trash_retention_days": null
       }
     ]
   },
@@ -316,6 +318,12 @@
       "daily": 8,
       "weekly": 4,
       "monthly": 6
+    }
+  },
+  "drive_file_integrity": {
+    "content": "hello world!",
+    "headers": {
+      "Jadro-File-SHA256": "7509e5bda0c762d2bac7f90d758b5b2263fa01ccbc542ab5e3df163be08e6ca9"
     }
   },
   "drive_thumbnail": {

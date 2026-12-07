@@ -12,6 +12,7 @@ mod quota;
 mod storage;
 mod thumbnail;
 mod transfer;
+mod trash_retention;
 mod upload_cleanup;
 mod volumes;
 
@@ -27,6 +28,7 @@ use axum::{
 use error::{Api, ApiError};
 pub use jobs::{copy_job_routes, run_copy_jobs};
 use storage::Drive;
+pub use trash_retention::run_trash_retention;
 pub use volumes::Drives;
 
 const MAX_LIST_ENTRIES: usize = 50_000;

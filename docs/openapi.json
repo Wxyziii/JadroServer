@@ -1710,6 +1710,15 @@
                   "format": "binary"
                 }
               }
+            },
+            "headers": {
+              "Jadro-File-SHA256": {
+                "description": "SHA-256 of the entire file, encoded as lowercase hexadecimal.",
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              }
             }
           },
           "default": {
@@ -1724,6 +1733,15 @@
                   "format": "binary"
                 }
               }
+            },
+            "headers": {
+              "Jadro-File-SHA256": {
+                "description": "SHA-256 of the entire file, encoded as lowercase hexadecimal.",
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              }
             }
           },
           "416": {
@@ -1731,6 +1749,9 @@
           },
           "503": {
             "description": "The selected volume is unavailable or read-only"
+          },
+          "413": {
+            "description": "Requested integrity check exceeds 256 MiB."
           }
         },
         "parameters": [
@@ -1749,6 +1770,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "sha256",
+            "in": "query",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Compute a full-file digest for files up to 256 MiB, including when a range is requested."
           }
         ]
       }
@@ -2026,7 +2056,16 @@
         ],
         "responses": {
           "201": {
-            "description": "Success"
+            "description": "Success",
+            "headers": {
+              "Jadro-File-SHA256": {
+                "description": "SHA-256 of the entire file, encoded as lowercase hexadecimal.",
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              }
+            }
           },
           "default": {
             "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
@@ -2043,6 +2082,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "Jadro-File-SHA256",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "description": "Expected SHA-256. Mismatch returns 409 and keeps the upload staged."
           }
         ]
       }
@@ -4921,6 +4969,15 @@
                   "type": "integer",
                   "minimum": 1,
                   "description": "Logical workspace quota per operator on this volume."
+                },
+                "trash_retention_days": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 1,
+                  "maximum": 3650,
+                  "description": "Automatic Recycle Bin retention in days. Null means disabled."
                 }
               }
             }

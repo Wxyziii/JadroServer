@@ -2,6 +2,7 @@
 import base64
 import contextlib
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -280,12 +281,18 @@ def smoke(directory, binaries, stack):
     request(upload_path + "/complete", drive_token, {}, status=409)
     assert collision.read_text() == "external writer"
     collision.unlink()
-    request(upload_path + "/complete", drive_token, {}, status=201)
+    checksum = hashlib.sha256(b"hello world!").hexdigest()
+    request(upload_path + "/complete", drive_token, {}, status=409, extra={"Jadro-File-SHA256": "0"*64})
+    assert request(upload_path, drive_token)["offset"] == 12
+    _, completed = request(upload_path + "/complete", drive_token, {}, status=201,
+                           extra={"Jadro-File-SHA256": checksum}, with_headers=True)
+    assert completed["Jadro-File-SHA256"] == checksum
     data = request(drive + "/files?path=docs/report.txt", drive_token, raw=True)
     assert data == b"hello world!"
-    data, range_headers = request(drive + "/files?path=docs/report.txt", drive_token,
+    data, range_headers = request(drive + "/files?path=docs/report.txt&sha256=true", drive_token,
                                   extra={"Range": "bytes=6-10"}, status=206, raw=True, with_headers=True)
     assert data == b"world" and range_headers["Content-Range"] == "bytes 6-10/12"
+    assert range_headers["Jadro-File-SHA256"] == checksum
     assert request(drive + "/preview?path=docs/report.txt", drive_token)["text"] == "hello world!"
     request(drive + "/thumbnail?path=docs/report.txt", drive_token, status=415)
     def png_chunk(kind, contents):

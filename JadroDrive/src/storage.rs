@@ -90,6 +90,24 @@ impl Drive {
         write: bool,
         operation: impl FnOnce(Workspace) -> Api<T> + Send + 'static,
     ) -> Api<T> {
+        self.work_with(actor, write, true, operation).await
+    }
+
+    pub(crate) async fn work_existing<T: Send + 'static>(
+        self,
+        actor: String,
+        operation: impl FnOnce(Workspace) -> Api<T> + Send + 'static,
+    ) -> Api<T> {
+        self.work_with(actor, true, false, operation).await
+    }
+
+    async fn work_with<T: Send + 'static>(
+        self,
+        actor: String,
+        write: bool,
+        create: bool,
+        operation: impl FnOnce(Workspace) -> Api<T> + Send + 'static,
+    ) -> Api<T> {
         let operation_slot = self
             .operations
             .clone()
@@ -108,17 +126,29 @@ impl Drive {
         };
         tokio::task::spawn_blocking(move || {
             let _slots = (operation_slot, write_slot);
-            operation(self.workspace(&actor)?)
+            let workspace = if create {
+                self.workspace(&actor)?
+            } else {
+                let users = self.open_users()?;
+                Workspace {
+                    home: users.open_dir_nofollow(&actor).map_err(fs_error)?,
+                }
+            };
+            operation(workspace)
         })
         .await
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
     }
 
-    pub(crate) fn workspace(&self, actor: &str) -> Api<Workspace> {
-        let users = self.root.users().map_err(|error| {
+    fn open_users(&self) -> Api<Dir> {
+        self.root.users().map_err(|error| {
             tracing::warn!(%error, "Drive storage unavailable");
             ApiError(StatusCode::SERVICE_UNAVAILABLE)
-        })?;
+        })
+    }
+
+    pub(crate) fn workspace(&self, actor: &str) -> Api<Workspace> {
+        let users = self.open_users()?;
         users.create_dir_all(actor).map_err(fs_error)?;
         let home = users.open_dir_nofollow(actor).map_err(fs_error)?;
         home.create_dir_all("files").map_err(fs_error)?;

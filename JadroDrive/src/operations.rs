@@ -122,7 +122,7 @@ pub(crate) struct Trash {
     pub(crate) id: String,
     path: String,
     #[serde(default)]
-    deleted_at: Option<u64>,
+    pub(crate) deleted_at: Option<u64>,
 }
 
 pub(crate) async fn recycle<A: DriveAuth>(
@@ -319,7 +319,7 @@ fn sync_trash(trash: &Dir) -> Api<()> {
         .map_err(fs_error)
 }
 
-fn purge_entry(trash: &Dir, id: &str) -> Api<()> {
+pub(crate) fn purge_entry(trash: &Dir, id: &str) -> Api<()> {
     let metadata = meta_name(id);
     let record = read_json::<Trash>(trash, &metadata)?;
     if record.id != id {
