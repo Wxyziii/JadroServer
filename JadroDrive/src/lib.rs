@@ -9,6 +9,7 @@ mod migration;
 mod operations;
 mod paths;
 mod quota;
+mod shared;
 mod storage;
 mod thumbnail;
 mod transfer;
@@ -69,7 +70,10 @@ impl<A: DriveAuth> DriveState<A> {
 
     async fn operator(&self, headers: &HeaderMap) -> Api<String> {
         let actor = self.auth.operator_id(headers).await.map_err(ApiError)?;
-        if actor.contains('/') || paths::checked_path(&actor, false).is_err() {
+        if actor.to_ascii_lowercase().starts_with(shared::PREFIX)
+            || actor.contains('/')
+            || paths::checked_path(&actor, false).is_err()
+        {
             return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR));
         }
         Ok(actor)
@@ -86,6 +90,18 @@ where
 {
     Router::new()
         .route("/v1/drive/volumes", get(volumes::list::<A>))
+        .route("/v1/drive/shared", get(shared::discover::<A>))
+        .route("/v1/drive/shared/{id}/entries", get(shared::entries::<A>))
+        .route(
+            "/v1/drive/shared/{id}/files",
+            get(shared::download::<A>)
+                .post(shared::upload::<A>)
+                .layer(DefaultBodyLimit::max(transfer::CHUNK)),
+        )
+        .route(
+            "/v1/drive/shared/{id}/directories",
+            post(shared::mkdir::<A>),
+        )
         .route("/v1/drive/entries", get(listing::entries::<A>))
         .route("/v1/drive/search", get(listing::search::<A>))
         .route("/v1/drive/usage", get(quota::usage::<A>))

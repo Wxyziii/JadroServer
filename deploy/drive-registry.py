@@ -102,6 +102,8 @@ def unregister(registry, args):
         raise RuntimeError("volume is not registered")
     if args.id == registry["default"] or args.id in registry.get("operator_defaults", {}).values():
         raise RuntimeError("reassign global and operator defaults before unregistering")
+    if any(share["volume"] == args.id for share in registry.get("shared_workspaces", {}).values()):
+        raise RuntimeError("reassign or remove shared workspaces before unregistering")
     ensure_idle(args.id)
     del registry["volumes"][args.id]
 

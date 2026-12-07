@@ -457,6 +457,60 @@ views = request("/v1/drive/volumes")
 assert views["default"] == "primary" and [v["id"] for v in views["items"]] == ["primary"]
 request("/v1/drive/entries", volume="test-secondary", status=403)
 request("/v1/drive/transfer-jobs", copy_spec, status=403)
+
+reader_token = token
+share_id = "62a578ee-0bd1-4f81-8041-3bae236549b3"
+group_id = "ba574183-05ea-4976-a193-e41bff830a01"
+token = Path("/etc/jadro/core/admin-token").read_text().strip()
+writer_credentials = {"username": "share-writer", "password": __import__("secrets").token_urlsafe(24)}
+writer = request("/v1/operators", writer_credentials | {"role": "member"}, status=201)
+token = None
+writer_token = request("/v1/session", writer_credentials)["token"]
+reader = request("/v1/session", denied)["operator_id"]
+registry["shared_groups"] = {group_id: [writer["id"]]}
+registry["shared_workspaces"] = {share_id: {"name": "Synthetic", "volume": "primary", "owner": primary_actor,
+     "quota_bytes": 128, "users": {reader: "read"}, "groups": {group_id: "write"}}}
+def apply_shares():
+    config_path.write_text(json.dumps(registry))
+    subprocess.run(["systemctl", "restart", "jadro-core"], check=True)
+    for _ in range(20):
+        try:
+            if request("/readyz")["status"] == "ready":
+                return
+        except urllib.error.URLError:
+            time.sleep(.25)
+    raise AssertionError("Core did not restart")
+def share_file(data, expected):
+    req = urllib.request.Request(base + share_path + "/files?path=nested/file.txt", data=data,
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/octet-stream"})
+    try:
+        with urllib.request.urlopen(req, context=tls, timeout=5) as response:
+            assert response.status == expected
+    except urllib.error.HTTPError as error:
+        assert error.code == expected, error
+share_path = "/v1/drive/shared/" + share_id
+apply_shares()
+token = reader_token
+assert request("/v1/drive/shared")["items"][0]["access"] == "read"
+request(share_path + "/directories", {"path": "nested"}, status=403)
+share_file(b"read-only writer", 403)
+token = writer_token
+assert request("/v1/drive/shared")["items"][0]["access"] == "write"
+request(share_path + "/directories", {"path": "nested"}, status=201)
+share_file(b"x" * 129, 507)
+share_file(b"synthetic shared data", 201)
+share_file(b"overwrite", 409)
+token = reader_token
+assert request(share_path + "/entries?path=nested")["items"][0]["name"] == "file.txt"
+with urllib.request.urlopen(urllib.request.Request(base + share_path + "/files?path=nested/file.txt",
+    headers={"Authorization": "Bearer " + token}), context=tls, timeout=5) as response:
+    assert response.read() == b"synthetic shared data"
+request(share_path + "/entries?path=../private", status=400)
+assert request("/v1/drive/entries")["items"] == []
+registry["shared_workspaces"][share_id]["users"] = {}
+apply_shares()
+assert request("/v1/drive/shared")["items"] == []
+request(share_path + "/entries", status=404)
 PY
 
 core_pid=$(systemctl show --property MainPID --value jadro-core)
