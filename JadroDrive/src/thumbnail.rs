@@ -1,6 +1,7 @@
 use std::io::{Cursor, Read};
 
 use axum::{
+    body::Body,
     extract::{Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
@@ -52,10 +53,10 @@ pub(crate) async fn thumbnail<A: DriveAuth>(
     Ok((
         [
             (header::CONTENT_TYPE, "image/png"),
-            (header::CACHE_CONTROL, "private, no-store"),
+            (header::CACHE_CONTROL, "no-store"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
-        png,
+        Body::from(png),
     )
         .into_response())
 }

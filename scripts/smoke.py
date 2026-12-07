@@ -303,7 +303,7 @@ def smoke(directory, binaries, stack):
         png_chunk(b"IDAT", zlib.compress((b"\0" + b"\x40\x50\x60" * 512) * 2)) + png_chunk(b"IEND", b""))
     scaled, png_headers = request(drive + "/thumbnail?path=thumbnail-fixture.png", drive_token, raw=True, with_headers=True)
     assert scaled.startswith(signature) and struct.unpack(">II", scaled[16:24]) == (256, 1)
-    assert png_headers["Content-Type"] == "image/png" and png_headers["Cache-Control"] == "private, no-store"
+    assert png_headers["Content-Type"] == "image/png" and png_headers["Cache-Control"] == "no-store"
     image_fixture.unlink()
     assert request(drive + "/entries?path=docs&contains=report", drive_token)["items"][0]["name"] == "report.txt"
     request(drive + "/copy", drive_token, {"source":"docs/report.txt","destination":"copy.txt"}, status=201)
