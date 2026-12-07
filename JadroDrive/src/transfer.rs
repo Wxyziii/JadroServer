@@ -156,9 +156,10 @@ pub(crate) async fn preview<A: DriveAuth>(
 pub(crate) async fn begin_upload<A: DriveAuth>(
     State(state): State<DriveState<A>>,
     headers: HeaderMap,
-    Json(upload): Json<Upload>,
+    Json(mut upload): Json<Upload>,
 ) -> Api<(StatusCode, Json<Value>)> {
     let (drive, actor) = state.access(&headers).await?;
+    upload.uploader = state.uploader();
     checked_path(&upload.path, false)?;
     if upload.size > MAX_UPLOAD {
         return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
@@ -194,10 +195,19 @@ pub(crate) async fn begin_upload<A: DriveAuth>(
         .await
 }
 
+fn check_uploader(upload: &Upload, uploader: &Option<String>) -> Api<()> {
+    if &upload.uploader == uploader {
+        Ok(())
+    } else {
+        Err(ApiError(StatusCode::NOT_FOUND))
+    }
+}
+
 pub(crate) async fn list_uploads<A: DriveAuth>(
     State(state): State<DriveState<A>>,
     headers: HeaderMap,
 ) -> Api<Json<Value>> {
+    let uploader = state.uploader();
     let (drive, actor) = state.access(&headers).await?;
     drive.work(actor, false, move |workspace| {
         let uploads = workspace.uploads()?;
@@ -217,6 +227,7 @@ pub(crate) async fn list_uploads<A: DriveAuth>(
                 Err(error) if error.0 == StatusCode::NOT_FOUND => continue,
                 Err(error) => return Err(error),
             };
+            if upload.uploader != uploader { continue; }
             let file = match open_file(&uploads, data_name(id)) {
                 Ok(file) => file,
                 Err(error) if error.0 == StatusCode::NOT_FOUND => continue,
@@ -240,11 +251,13 @@ pub(crate) async fn upload_status<A: DriveAuth>(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Api<Json<Value>> {
+    let uploader = state.uploader();
     let (drive, actor) = state.access(&headers).await?;
     let id = identifier(&id)?;
     drive
         .work(actor, false, move |workspace| {
             let upload = workspace.upload(&id)?;
+            check_uploader(&upload, &uploader)?;
             let offset = open_file(&workspace.uploads()?, data_name(&id))?
                 .metadata()
                 .map_err(fs_error)?
@@ -259,10 +272,14 @@ pub(crate) async fn cancel_upload<A: DriveAuth>(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Api<StatusCode> {
+    let uploader = state.uploader();
     let (drive, actor) = state.access(&headers).await?;
     let id = identifier(&id)?;
     drive
         .work(actor, true, move |workspace| {
+            if uploader.is_some() {
+                check_uploader(&workspace.upload(&id)?, &uploader)?;
+            }
             let uploads = workspace.uploads()?;
             uploads.remove_file(data_name(&id)).map_err(fs_error)?;
             uploads.remove_file(meta_name(&id)).map_err(fs_error)?;
@@ -277,6 +294,7 @@ pub(crate) async fn write_chunk<A: DriveAuth>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Api<Response> {
+    let uploader = state.uploader();
     let (drive, actor) = state.access(&headers).await?;
     let id = identifier(&id)?;
     let offset: u64 = headers
@@ -289,6 +307,7 @@ pub(crate) async fn write_chunk<A: DriveAuth>(
     drive
         .work(actor, true, move |workspace| {
             let upload = workspace.upload(&id)?;
+            check_uploader(&upload, &uploader)?;
             let mut file = workspace
                 .uploads()?
                 .open_with(
@@ -328,6 +347,7 @@ pub(crate) async fn finish_upload<A: DriveAuth>(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Api<(StatusCode, HeaderMap)> {
+    let uploader = state.uploader();
     let (drive, actor) = state.access(&headers).await?;
     let id = identifier(&id)?;
     let expected = headers
@@ -351,6 +371,7 @@ pub(crate) async fn finish_upload<A: DriveAuth>(
     drive
         .work(actor, true, move |workspace| {
             let metadata = workspace.upload(&id)?;
+            check_uploader(&metadata, &uploader)?;
             let uploads = workspace.uploads()?;
             let path = checked_path(&metadata.path, false)?;
             let (directory, name) = parent(&workspace.files()?, &path)?;

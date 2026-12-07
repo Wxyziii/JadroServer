@@ -66,3 +66,5 @@ Send Jadro-File-SHA256 on upload completion to verify the full staged file befor
 GET /v1/drive/thumbnail returns a private PNG thumbnail of a JPEG or PNG at the supplied path in the selected volume. Thumbnails fit in 256 by 256 pixels. Fall back to a file icon on 413 or 415 and retry briefly on 429. Continue to use the existing text preview endpoint for plain text.
 
 GET /v1/drive/shared discovers shared workspaces and the caller’s effective access. Follow /v1/drive/shared/{id}/entries, /files and /directories. Use the separate private Drive routes for private files. A revoked workspace disappears from discovery and returns 404.
+
+Shared workspaces expose resumable uploads, ranged download and its optional SHA-256 header, search, usage, text preview, thumbnails, rename, file copy, and Recycle Bin restoration under /v1/drive/shared/ID. Use the same payloads and limits as the private endpoints. The share selects its own volume. A writer’s upload reservations are visible and mutable only to that operator.
