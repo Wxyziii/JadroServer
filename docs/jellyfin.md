@@ -9,3 +9,7 @@ Complete the server wizard via localhost or an SSH local tunnel. Use a generated
 Keep the listener on loopback. A synthetic playback acceptance check identified an endpoint that served media without a session. External access needs a verified authentication layer with resource-level authorization before any LAN or Tailscale listener is enabled. Playback and library tests must use generated or otherwise authorized media. The health endpoint itself does not constitute an authentication check.
 
 For rollback, stop only jadro-jellyfin. Preserve the config and media directories. Restore the previous pinned image and a compatible backup of config if applicable. Start with the same private mounts and loopback binding. Verify authenticated playback before restoring client access.
+
+## Service monitoring
+
+Install the health service and timer into the system unit directory. Enable the timer and append jadro-jellyfin-health.service to the Agent's existing JADRO_MONITORED_UNITS list. The check makes a bounded loopback request and requires Jellyfin to report Healthy. Its failed state uses the existing Agent service-failure notification path. Revalidate the effective watched-unit list and monitor after the next normal Agent restart.
