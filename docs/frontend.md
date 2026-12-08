@@ -6,7 +6,7 @@ Use HTTPS REST under /v1. Existing bootstrap and machine-scoped bearer credentia
 
 - Native clients send username and password to POST /v1/session, then send the returned token as an Authorization bearer. Store the token in OS credential storage. DELETE /v1/session revokes it.
 - Same-origin browsers send the same JSON with browser set to true. Core returns an HttpOnly, Secure, SameSite=Strict cookie and a response without a bearer. Set JADRO_BROWSER_ORIGIN to the exact HTTPS origin and serve or proxy the browser client on that origin. Browser session establishment, mutations and WebSocket upgrades require a matching Origin. DELETE /v1/session also clears the browser cookie.
-- New sessions expire 180 days after login. Sessions issued before the change retain their original expiration. WebSocket sessions use the same expiration as REST. Existing WebSockets recheck access at most every five seconds without events, and on event delivery. Use REST to reconcile after reconnect.
+- Browser and legacy native sessions expire 180 days after login. Sessions issued before the change retain their original expiration. WebSocket sessions use the same expiration as REST. Existing WebSockets recheck access at most every five seconds without events, and on event delivery. Use REST to reconcile after reconnect.
 
 A local provisioning example after starting Core with an admin token file and a trusted loopback CA:
 
@@ -53,7 +53,7 @@ New Agents provide sampled_at in Unix seconds from the Agent clock, uptime_secon
 
 Recycle Bin entries include size_bytes and deleted_at. On Linux, show an irreversible deletion confirmation for the explicit IDs, then POST them with confirm=true to /v1/drive/trash/purge. Keep failed IDs for retry. See the Drive API contract for batch limits and per-entry statuses.
 
-Drive volume discovery returns the authenticated operator’s allowed volumes, each volume’s quota_bytes, and the default to use when Jadro-Drive-Volume is omitted. A direct request to a configured but restricted volume receives HTTP 403. Refresh discovery when a previously allowed volume is denied.
+Drive volume discovery returns the authenticated operatorâ€™s allowed volumes, each volumeâ€™s quota_bytes, and the default to use when Jadro-Drive-Volume is omitted. A direct request to a configured but restricted volume receives HTTP 403. Refresh discovery when a previously allowed volume is denied.
 
 GET /v1/drive/uploads discovers resumable uploads for the selected volume and operator, ordered by newest activity. It includes the destination path, declared size, current offset, and last update in Unix seconds. Use the existing upload status and cancellation routes with the returned ID.
 
@@ -65,9 +65,9 @@ Send Jadro-File-SHA256 on upload completion to verify the full staged file befor
 
 GET /v1/drive/thumbnail returns a private PNG thumbnail of a JPEG or PNG at the supplied path in the selected volume. Thumbnails fit in 256 by 256 pixels. Fall back to a file icon on 413 or 415 and retry briefly on 429. Continue to use the existing text preview endpoint for plain text.
 
-GET /v1/drive/shared discovers shared workspaces and the caller’s effective access. Follow /v1/drive/shared/{id}/entries, /files and /directories. Use the separate private Drive routes for private files. A revoked workspace disappears from discovery and returns 404.
+GET /v1/drive/shared discovers shared workspaces and the callerâ€™s effective access. Follow /v1/drive/shared/{id}/entries, /files and /directories. Use the separate private Drive routes for private files. A revoked workspace disappears from discovery and returns 404.
 
-Shared workspaces expose resumable uploads, ranged download and its optional SHA-256 header, search, usage, text preview, thumbnails, rename, file copy, and Recycle Bin restoration under /v1/drive/shared/ID. Use the same payloads and limits as the private endpoints. The share selects its own volume. A writer’s upload reservations are visible and mutable only to that operator.
+Shared workspaces expose resumable uploads, ranged download and its optional SHA-256 header, search, usage, text preview, thumbnails, rename, file copy, and Recycle Bin restoration under /v1/drive/shared/ID. Use the same payloads and limits as the private endpoints. The share selects its own volume. A writerâ€™s upload reservations are visible and mutable only to that operator.
 
 Administrators can apply host-edited shared grants with POST /v1/drive/shared/policy/reload, then refresh shared workspace discovery. Membership changes are audited. HTTP 409 means the registry also changes topology, owner, name or quota and must be applied through a restart.
 

@@ -1047,10 +1047,148 @@
         ]
       }
     },
+    "/v1/session/refresh": {
+      "post": {
+        "operationId": "refreshDeviceSession",
+        "description": "Native only. Rotate the refresh token and replace the previous access token. Reuse revokes the device. Send only one refresh at a time.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceRefresh"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Rotated device credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, expired, revoked or reused refresh token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Browser Origin or session cookie present",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/devices": {
+      "get": {
+        "operationId": "listTrustedDevices",
+        "description": "Operators see their active devices. Administrators see all active devices.",
+        "responses": {
+          "200": {
+            "description": "Active devices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operator session required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/devices/{id}": {
+      "delete": {
+        "operationId": "revokeTrustedDevice",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Device and access tokens revoked"
+          },
+          "401": {
+            "description": "Missing credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operator session required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Device missing or inaccessible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/session": {
       "post": {
         "operationId": "createSession",
-        "description": "Browser mode requires the configured HTTPS Origin. The bearer token is present only in native mode.",
+        "description": "Browser mode requires the configured HTTPS Origin. Native clients may request a trusted device by sending device.name. Its access token lasts eight hours and its rotating refresh credential has a sliding 180-day expiry.",
         "responses": {
           "200": {
             "description": "Success",
@@ -1090,6 +1228,26 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid device name or browser mode with a device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Active device limit reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Rate limit exceeded",
             "content": {
@@ -1115,7 +1273,7 @@
       },
       "delete": {
         "operationId": "revokeSession",
-        "description": "Revoke the presented session. Browser mode requires the configured Origin.",
+        "description": "Revoke the presented session and its trusted device, if attached. Browser mode requires the configured Origin.",
         "responses": {
           "204": {
             "description": "Success"
@@ -5295,6 +5453,83 @@
           "role"
         ]
       },
+      "DeviceInput": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Trimmed name, 1 to 96 UTF-8 bytes, no control characters."
+          }
+        }
+      },
+      "DeviceRefresh": {
+        "type": "object",
+        "required": [
+          "refresh_token"
+        ],
+        "properties": {
+          "refresh_token": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "TrustedDevice": {
+        "type": "object",
+        "required": [
+          "id",
+          "operator_id",
+          "name",
+          "created_at",
+          "last_used_at",
+          "expires_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "operator_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          },
+          "last_used_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          }
+        }
+      },
+      "DeviceList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrustedDevice"
+            }
+          }
+        }
+      },
       "SessionInput": {
         "type": "object",
         "required": [
@@ -5308,6 +5543,9 @@
           "password": {
             "type": "string",
             "format": "password"
+          },
+          "device": {
+            "$ref": "#/components/schemas/DeviceInput"
           },
           "browser": {
             "type": "boolean",
@@ -5336,7 +5574,21 @@
           "expires_in_seconds": {
             "type": "integer",
             "format": "int64",
-            "description": "Lifetime of a newly issued operator session, in seconds (180 days).",
+            "description": "Lifetime in seconds. Trusted devices receive an eight-hour access token. Other sign-ins receive a 180-day session.",
+            "example": 15552000
+          },
+          "device_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "refresh_token": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Native trusted-device credential. Store in the OS credential store."
+          },
+          "refresh_expires_in_seconds": {
+            "type": "integer",
+            "format": "int64",
             "example": 15552000
           },
           "token": {
