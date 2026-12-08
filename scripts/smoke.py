@@ -485,6 +485,19 @@ def smoke(directory, binaries, stack):
         raise AssertionError("Muted event stream did not deliver the marker job")
     request(preferences, muted, {"infrastructure_enabled":True}, method="PUT", status=204)
     assert request(path + "/notifications", muted)["items"]
+    groups = "/v1/groups"
+    request(groups, drive_token, status=403)
+    group = request(groups, admin, {"name":"Household","members":[drive_user["id"]]}, status=201)
+    group_url = groups + "/" + group["id"]
+    assert request(groups, admin)["items"] == [group]
+    request(groups, admin, {"name":"household"}, status=409)
+    request(group_url, drive_token, {"members":[]}, method="PATCH", status=403)
+    request(group_url, admin, {"members":[member["id"]],"name":"Must roll back"}, method="PATCH", status=400)
+    assert request(groups, admin)["items"] == [group]
+    assert request(group_url, admin, {"members":[],"name":"Renamed"}, method="PATCH") == {
+        "id":group["id"],"members":[],"name":"Renamed"}
+    request(group_url, admin, method="DELETE", status=204)
+    assert request(groups, admin)["items"] == []
     if docker_image:
         workloads = path + "/workloads"
         def advertised():
