@@ -447,9 +447,6 @@ def smoke(directory, binaries, stack):
     latest = request(path + "/telemetry", admin)["next_after"]
     agent = launch("jadro-agent")
     wait(lambda: request(path + f"/telemetry?after={latest}", admin)["items"])
-    with contextlib.closing(sqlite3.connect(database)) as db:
-        db.execute("UPDATE machines SET last_seen=unixepoch()-720 WHERE id=?", (machine["id"],))
-        db.commit()
     muted_credentials = {"username":"muted-member","password":password}
     muted_member = request("/v1/operators", admin, muted_credentials | {"role":"member"}, status=201)
     muted = request("/v1/session", body=muted_credentials)["token"]
@@ -461,6 +458,9 @@ def smoke(directory, binaries, stack):
     muted_events = connect_events(stack, http, path, muted, tls)
     request(preferences, muted, {"infrastructure_enabled":False}, method="PUT", status=204)
     assert request(preferences, muted) == {"infrastructure_enabled":False}
+    with contextlib.closing(sqlite3.connect(database)) as db:
+        db.execute("UPDATE machines SET last_seen=unixepoch()-720 WHERE id=?", (machine["id"],))
+        db.commit()
     stop(agent)
     def offline():
         records = request(path + "/notifications", admin)["items"]
