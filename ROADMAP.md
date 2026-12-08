@@ -1,5 +1,7 @@
 # Development task board
 
+For the owner priorities, family/mobile release sequence and deferred feature proposals, see [Future development roadmap](docs/future-roadmap.md). The engineering milestones below remain the existing task board.
+
 | Milestone | Work | Acceptance |
 | --- | --- | --- |
 | 1. Vertical slice | TLS enrollment, machine grants, CPU/RAM/disk/network telemetry, durable diagnostic jobs, events, health and audit | Isolated smoke test |
