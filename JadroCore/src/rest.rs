@@ -515,7 +515,14 @@ async fn events(
                 },
                 event = receiver.recv() => match event {
                     Ok(event) if event.machine == machine => {
-                        if core.identity.authorize(&headers,&machine,false).await.is_err() { break; }
+                        let Ok(actor) = core.identity.authorize(&headers,&machine,false).await else { break };
+                        if event.kind == "notification.created" {
+                            match core.identity.infrastructure_notifications(&actor).await {
+                                Ok(true) => {}
+                                Ok(false) => continue,
+                                Err(_) => break,
+                            }
+                        }
                         let body = json!({"type":event.kind,"machine_id":event.machine,"data":event.data});
                         if !matches!(tokio::time::timeout(Duration::from_secs(5),
                             socket.send(Message::Text(body.to_string().into()))).await, Ok(Ok(()))) { break; }
@@ -562,8 +569,11 @@ async fn notifications(
     headers: HeaderMap,
     Query(page): Query<HistoryPage>,
 ) -> Api<Json<Value>> {
-    core.identity.authorize(&headers, &machine, false).await?;
+    let actor = core.identity.authorize(&headers, &machine, false).await?;
     let (cursor, since, until) = page.bounds()?;
+    if !core.identity.infrastructure_notifications(&actor).await? {
+        return Ok(page.response(Vec::new(), None));
+    }
     let query = page.query(
         "SELECT id,recorded_at,kind,target FROM notifications WHERE machine_id=?",
         "recorded_at",

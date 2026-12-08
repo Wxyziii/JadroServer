@@ -102,6 +102,9 @@
       }
     ]
   },
+  "notification_preferences": {
+    "infrastructure_enabled": false
+  },
   "notification_event": {
     "type": "notification.created",
     "machine_id": "00000000-0000-4000-8000-000000000001",
