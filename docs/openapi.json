@@ -101,6 +101,83 @@
         }
       }
     },
+    "/v1/identity/notification-preferences": {
+      "get": {
+        "operationId": "getNotificationPreferences",
+        "description": "Get preferences for the current operator.",
+        "responses": {
+          "200": {
+            "description": "Current preferences",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationPreferences"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operator session required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "updateNotificationPreferences",
+        "description": "Update the current operator's infrastructure notification subscription. This grants no access to resources.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationPreferences"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Preferences updated"
+          },
+          "401": {
+            "description": "Missing credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operator session required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/identity/capabilities": {
       "get": {
         "operationId": "getEffectiveAccountCapabilities",
@@ -5802,6 +5879,19 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "NotificationPreferences": {
+        "type": "object",
+        "required": [
+          "infrastructure_enabled"
+        ],
+        "properties": {
+          "infrastructure_enabled": {
+            "type": "boolean",
+            "default": true,
+            "description": "Include infrastructure notifications on authorized machine history and WebSockets."
           }
         }
       },

@@ -450,6 +450,17 @@ def smoke(directory, binaries, stack):
     with contextlib.closing(sqlite3.connect(database)) as db:
         db.execute("UPDATE machines SET last_seen=unixepoch()-720 WHERE id=?", (machine["id"],))
         db.commit()
+    muted_credentials = {"username":"muted-member","password":password}
+    muted_member = request("/v1/operators", admin, muted_credentials | {"role":"member"}, status=201)
+    muted = request("/v1/session", body=muted_credentials)["token"]
+    request(f"/v1/operators/{muted_member['id']}/machines/{machine['id']}", admin,
+            {"capability":"monitor"}, method="PUT", status=204)
+    preferences = "/v1/identity/notification-preferences"
+    assert request(preferences, muted) == {"infrastructure_enabled":True}
+    request(preferences, operator["token"], status=403)
+    muted_events = connect_events(stack, http, path, muted, tls)
+    request(preferences, muted, {"infrastructure_enabled":False}, method="PUT", status=204)
+    assert request(preferences, muted) == {"infrastructure_enabled":False}
     stop(agent)
     def offline():
         records = request(path + "/notifications", admin)["items"]
@@ -462,6 +473,18 @@ def smoke(directory, binaries, stack):
     event = latest["items"][0]
     assert latest["next_before"] == event["id"]
     assert event["kind"] == "machine.online"
+    assert request(path + "/notifications", muted)["items"] == []
+    request(path + "/notifications", drive_token, status=403)
+    marker_job = request(path + "/jobs", admin, {"action":"system-summary"}, status=202)
+    for _ in range(35):
+        frame = read_event(muted_events)
+        assert frame["type"] != "notification.created"
+        if frame["type"] == "job.updated" and frame["data"]["id"] == marker_job["id"]:
+            break
+    else:
+        raise AssertionError("Muted event stream did not deliver the marker job")
+    request(preferences, muted, {"infrastructure_enabled":True}, method="PUT", status=204)
+    assert request(path + "/notifications", muted)["items"]
     if docker_image:
         workloads = path + "/workloads"
         def advertised():
