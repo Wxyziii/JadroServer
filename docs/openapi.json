@@ -1281,6 +1281,184 @@
         }
       }
     },
+    "/v1/device-invitations": {
+      "post": {
+        "operationId": "createDeviceInvitation",
+        "description": "An authenticated operator invites a new device for their own account. The invitation expires within ten minutes and is bound to the issuing session.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "One-time invitation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceInvitation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid device name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operator session required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Invitation limit or session changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/device-invitations/redeem": {
+      "post": {
+        "operationId": "redeemDeviceInvitation",
+        "security": [],
+        "description": "Native client only. Exchange a one-time invitation for a trusted device session.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceInvitationRedemption"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Trusted device credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, expired, revoked or consumed invitation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Browser Origin or session cookie present",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Active device limit reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/device-invitations/{id}": {
+      "delete": {
+        "operationId": "revokeDeviceInvitation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Invitation revoked"
+          },
+          "401": {
+            "description": "Missing credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operator session required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Invitation missing or inaccessible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/devices": {
       "get": {
         "operationId": "listTrustedDevices",
@@ -1735,7 +1913,7 @@
             "description": "Drive disabled"
           }
         },
-        "description": "Lists allowed volumes and the callerâ€™s default volume. Space totals cover allowed online volumes."
+        "description": "Lists allowed volumes and the callerĂ˘â‚¬â„˘s default volume. Space totals cover allowed online volumes."
       }
     },
     "/v1/drive/entries": {
@@ -1884,7 +2062,7 @@
               "type": "string",
               "minLength": 1
             },
-            "description": "Case-insensitive name substring. Surrounding whitespace is trimmed. The trimmed query must be 1â€“255 UTF-8 bytes."
+            "description": "Case-insensitive name substring. Surrounding whitespace is trimmed. The trimmed query must be 1Ă˘â‚¬â€ś255 UTF-8 bytes."
           },
           {
             "name": "max_depth",
@@ -2168,7 +2346,7 @@
         }
       },
       "get": {
-        "summary": "List staged uploads in the operatorâ€™s selected volume",
+        "summary": "List staged uploads in the operatorĂ˘â‚¬â„˘s selected volume",
         "parameters": [
           {
             "$ref": "#/components/parameters/DriveVolume"
@@ -4279,7 +4457,7 @@
               "type": "string",
               "minLength": 1
             },
-            "description": "Case-insensitive name substring. Surrounding whitespace is trimmed. The trimmed query must be 1â€“255 UTF-8 bytes."
+            "description": "Case-insensitive name substring. Surrounding whitespace is trimmed. The trimmed query must be 1Ă˘â‚¬â€ś255 UTF-8 bytes."
           },
           {
             "name": "max_depth",
@@ -4709,7 +4887,7 @@
         }
       },
       "get": {
-        "summary": "List staged uploads in the operatorâ€™s selected volume",
+        "summary": "List staged uploads in the operatorĂ˘â‚¬â„˘s selected volume",
         "parameters": [
           {
             "$ref": "#/components/parameters/DriveVolume"
@@ -5637,6 +5815,41 @@
           "username",
           "role"
         ]
+      },
+      "DeviceInvitation": {
+        "type": "object",
+        "required": [
+          "id",
+          "invitation_token",
+          "expires_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "invitation_token": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          }
+        }
+      },
+      "DeviceInvitationRedemption": {
+        "type": "object",
+        "required": [
+          "invitation_token"
+        ],
+        "properties": {
+          "invitation_token": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
       },
       "DeviceInput": {
         "type": "object",

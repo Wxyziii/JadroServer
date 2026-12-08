@@ -271,6 +271,32 @@ def smoke(directory, binaries, stack):
     request("/v1/devices/" + revoked["device_id"], native, method="DELETE", status=204)
     request("/v1/session/refresh", body={"refresh_token": revoked["refresh_token"]}, status=401)
     disabled_device = request("/v1/session", body=device_login)
+    invites = "/v1/device-invitations"
+    request(invites, admin, {"name":"Test phone"}, status=403)
+    invite = request(invites, native, {"name":"Test phone"}, status=201)
+    redeem = invites + "/redeem"
+    payload = {"invitation_token": invite["invitation_token"]}
+    request(invites + "/" + invite["id"], drive_token, method="DELETE", status=404)
+    request(redeem, body=payload, extra={"Origin": origin}, status=403)
+    paired = request(redeem, body=payload)
+    assert paired["operator_id"] == member["id"] and paired["role"] == "member"
+    request(redeem, body=payload, status=401)
+    request("/v1/session", paired["token"], method="DELETE", status=204)
+    concurrent = request(invites, native, {"name":"Concurrent phone"}, status=201)
+    concurrent_payload = {"invitation_token": concurrent["invitation_token"]}
+    with ThreadPoolExecutor(max_workers=2) as tasks:
+        attempts = [tasks.submit(request, redeem, body=concurrent_payload, status=(200, 401)) for _ in range(2)]
+        assert sorted(attempt.result() for attempt in attempts) == [200, 401]
+    pending = request(invites, native, {"name":"Pending phone"}, status=201)
+    request(invites + "/" + pending["id"], native, method="DELETE", status=204)
+    request(redeem, body={"invitation_token": pending["invitation_token"]}, status=401)
+    expired = request(invites, native, {"name":"Expired phone"}, status=201)
+    with contextlib.closing(sqlite3.connect(database)) as connection:
+        connection.execute("UPDATE identity_device_invitations SET expires_at=0 WHERE id=?", (expired["id"],))
+        connection.commit()
+    request(redeem, body={"invitation_token": expired["invitation_token"]}, status=401)
+    password_invite = request(invites, native, {"name":"Password reset fixture"}, status=201)
+
 
     request(drive + "/entries", token=admin, status=403)
     request(drive + "/directories", drive_token, {"path": "docs"}, status=201)
@@ -315,6 +341,7 @@ def smoke(directory, binaries, stack):
     request(password_url, native, password_change | {"current_password": secrets.token_urlsafe(24)}, method="PUT", status=401)
     request(password_url, native, password_change, method="PUT", status=204)
     request("/v1/devices", native, status=403)
+    request(redeem, body={"invitation_token": password_invite["invitation_token"]}, status=401)
     request("/v1/session", body=credentials, status=401)
     request("/v1/session/refresh", body={"refresh_token": disabled_device["refresh_token"]}, status=401)
     disabled_device = request("/v1/session", body=device_login | {"password": next_password})
