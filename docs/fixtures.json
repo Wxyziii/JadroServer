@@ -42,6 +42,25 @@
     "username": "fixture-member",
     "role": "member"
   },
+  "operator_page": {
+    "items": [
+      {
+        "id": "00000000-0000-4000-8000-000000000003",
+        "username": "fixture-member",
+        "role": "member",
+        "disabled_at": null
+      }
+    ],
+    "next_after": null
+  },
+  "operator_machine_assignments": {
+    "items": [
+      {
+        "machine_id": "00000000-0000-4000-8000-000000000001",
+        "capability": "monitor"
+      }
+    ]
+  },
   "browser_session": {
     "operator_id": "00000000-0000-4000-8000-000000000003",
     "role": "member",

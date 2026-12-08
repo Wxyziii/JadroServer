@@ -12,4 +12,10 @@ Core stores digests for active and consumed refresh tokens. Rotation, reuse dete
 
 See the [OpenAPI contract](openapi.json) and [deterministic fixtures](fixtures.json). Migration 0010 adds trusted-device tables and a nullable session reference. Existing credentials and expiry values are preserved. Follow the database snapshot procedure in [deployment](deployment.md). Keep ingress closed during rollback and review device revocations and refresh activity since the snapshot before reopening it.
 
-Password changes, invitations, household role templates and granular permissions are tracked as subsequent identity work.
+## Account management
+
+Administrators can list accounts with `GET /v1/operators`. Use `next_after` as the next page's `after` parameter. A non-null `disabled_at` is a Unix timestamp. `GET /v1/operators/{id}/machines` lists the account's explicit machine assignments.
+
+An operator can change their own password with `PUT /v1/operators/me/password` and a JSON object with `current_password` and `new_password`. An authenticated operator session and the current password are required. The new password must differ and be 12 to 256 UTF-8 bytes. A successful 204 invalidates all the account's sessions and trusted devices. Clear local credentials and return to sign-in. Existing WebSockets detect the revocation on their next authorization check. Core audits the self-service change.
+
+Invitations, household role templates and granular permissions are tracked as subsequent identity work.
