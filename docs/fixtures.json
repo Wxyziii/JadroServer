@@ -61,6 +61,18 @@
       }
     ]
   },
+  "identity_groups": {
+    "items": [
+      {
+        "id": "00000000-0000-4000-8000-000000000007",
+        "name": "Household",
+        "members": [
+          "00000000-0000-4000-8000-000000000006"
+        ]
+      }
+    ],
+    "next_after": null
+  },
   "family_capabilities": {
     "operator_id": "00000000-0000-4000-8000-000000000006",
     "account_template": "family",

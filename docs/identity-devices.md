@@ -31,3 +31,7 @@ Create a household member with `POST /v1/operators`, `"role":"member"`, and `"ac
 Clients can call `GET /v1/identity/capabilities` to decide which modules to show. The reported templates are the bootstrap owner, legacy administrator, legacy operator, and family member. Media reports unavailable until a provider is integrated. Individual resource authorization still applies.
 
 Guest and delegated administrator templates, granular overrides and Media library permissions remain subsequent identity work.
+
+## Managed groups
+
+Administrators can list and create managed groups at /v1/groups, and rename, replace membership or delete a group at /v1/groups/{id}. Pass next_after as after to continue a list. Names are unique with SQLite ASCII case folding. Member IDs must identify active operators. A membership update replaces the complete roster when members is present and preserves it when omitted. An invalid member rolls back the entire update, including a rename. Core audits every successful mutation. These group records are available for new authorization integrations. Existing host-managed workspace groups retain their current permissions.

@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 mod accounts;
 mod devices;
+mod groups;
 mod invitations;
 mod notifications;
 
@@ -60,6 +61,7 @@ impl Identity {
             .merge(accounts::routes())
             .merge(invitations::routes())
             .merge(notifications::routes())
+            .merge(groups::routes())
             .route(
                 "/v1/machines/{machine}/credential",
                 post(credential).delete(revoke_agent),
