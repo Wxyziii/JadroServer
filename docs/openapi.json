@@ -5335,7 +5335,9 @@
           },
           "expires_in_seconds": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "Lifetime of a newly issued operator session, in seconds (180 days).",
+            "example": 15552000
           },
           "token": {
             "type": "string"

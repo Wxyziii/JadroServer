@@ -207,7 +207,10 @@ def smoke(directory, binaries, stack):
     member = request("/v1/operators", admin, {"username": "smoke-member", "password": password, "role": "member"}, status=201)
     credentials = {"username": member["username"], "password": password}
     request("/v1/session", body=credentials | {"password": secrets.token_urlsafe(24)}, status=401)
-    native = request("/v1/session", body=credentials)["token"]
+    lifetime = 180 * 24 * 60 * 60
+    signed_in = request("/v1/session", body=credentials)
+    assert signed_in["expires_in_seconds"] == lifetime
+    native = signed_in["token"]
     assert request("/v1/machines", native)["items"] == []
     request("/v1/backups/status", native, status=403)
     request("/v1/backups/status", operator["token"], status=403)
@@ -221,6 +224,8 @@ def smoke(directory, binaries, stack):
     signed_in, headers = request("/v1/session", body=credentials | {"browser": True},
                                  extra={"Origin": origin}, with_headers=True)
     assert "token" not in signed_in
+    assert signed_in["expires_in_seconds"] == lifetime
+    assert f"Max-Age={lifetime}" in headers["Set-Cookie"].split("; ")
     cookie = headers["Set-Cookie"].split(";")[0]
     assert all(flag in headers["Set-Cookie"] for flag in ("__Host-", "Secure", "HttpOnly", "SameSite=Strict"))
     request(path + "/telemetry", extra={"Cookie": cookie})

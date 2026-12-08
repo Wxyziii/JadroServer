@@ -6,7 +6,7 @@ Use HTTPS REST under /v1. Existing bootstrap and machine-scoped bearer credentia
 
 - Native clients send username and password to POST /v1/session, then send the returned token as an Authorization bearer. Store the token in OS credential storage. DELETE /v1/session revokes it.
 - Same-origin browsers send the same JSON with browser set to true. Core returns an HttpOnly, Secure, SameSite=Strict cookie and a response without a bearer. Set JADRO_BROWSER_ORIGIN to the exact HTTPS origin and serve or proxy the browser client on that origin. Browser session establishment, mutations and WebSocket upgrades require a matching Origin. DELETE /v1/session also clears the browser cookie.
-- Sessions expire eight hours after login. Existing WebSockets recheck access at most every five seconds without events, and on event delivery. Use REST to reconcile after reconnect.
+- New sessions expire 180 days after login. Sessions issued before the change retain their original expiration. WebSocket sessions use the same expiration as REST. Existing WebSockets recheck access at most every five seconds without events, and on event delivery. Use REST to reconcile after reconnect.
 
 A local provisioning example after starting Core with an admin token file and a trusted loopback CA:
 
