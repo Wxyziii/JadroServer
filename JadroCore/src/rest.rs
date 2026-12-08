@@ -51,6 +51,7 @@ pub(super) fn router(core: Core) -> Router {
         )
         .route("/v1/enrollment", post(enrollment))
         .route("/v1/machines", get(machines))
+        .route("/v1/identity/capabilities", get(account_capabilities))
         .route("/v1/audit", get(history))
         .route("/v1/grants/{id}", delete(revoke))
         .route("/v1/machines/{machine}/grants", post(grant))
@@ -176,6 +177,21 @@ impl Page {
     }
 }
 
+async fn account_capabilities(State(core): State<Core>, headers: HeaderMap) -> Api<Json<Value>> {
+    let (operator, template, infrastructure) = core.identity.account_access(&headers).await?;
+    let admin = matches!(template.as_str(), "owner" | "administrator");
+    Ok(Json(json!({
+        "operator_id":operator,
+        "account_template":template,
+        "permissions":{
+            "drive":core.drive.is_some() && operator != "bootstrap-admin",
+            "media":false,
+            "infrastructure":infrastructure,
+            "administration":admin
+        }
+    })))
+}
+
 async fn machines(
     State(core): State<Core>,
     headers: HeaderMap,
@@ -194,7 +210,8 @@ async fn machines(
     };
     let rows = sqlx::query(
         "SELECT rowid,* FROM machines WHERE rowid>? AND
-        (? OR id IN (SELECT machine_id FROM operator_machines WHERE operator_id=?))
+        (? OR id IN (SELECT m.machine_id FROM operator_machines m JOIN operators o ON o.id=m.operator_id
+            WHERE m.operator_id=? AND o.account_template IS NULL AND o.disabled_at IS NULL))
         ORDER BY rowid LIMIT ?",
     )
     .bind(page.after())

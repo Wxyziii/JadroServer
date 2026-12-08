@@ -89,6 +89,25 @@ impl Identity {
         .await?)
     }
 
+    /// Return the effective account template and machine access for frontend navigation.
+    pub async fn account_access(&self, headers: &HeaderMap) -> Api<(String, String, bool)> {
+        let hash = Self::header_hash(headers)?;
+        if self.is_admin(&hash) {
+            return Ok(("bootstrap-admin".into(), "owner".into(), true));
+        }
+        sqlx::query_as(
+            "SELECT o.id,coalesce(o.account_template,CASE o.role WHEN 'admin' THEN 'administrator' ELSE 'operator' END),
+             o.role='admin' OR (o.account_template IS NULL AND
+                EXISTS (SELECT 1 FROM operator_machines WHERE operator_id=o.id))
+             FROM sessions s JOIN operators o ON o.id=s.operator_id
+             WHERE s.token_hash=? AND s.expires_at>unixepoch() AND o.disabled_at IS NULL",
+        )
+        .bind(&hash)
+        .fetch_optional(&self.db)
+        .await?
+        .ok_or(ApiError(StatusCode::FORBIDDEN))
+    }
+
     pub async fn admin(&self, headers: &HeaderMap) -> Api<String> {
         let hash = Self::header_hash(headers)?;
         if self.is_admin(&hash) {
@@ -110,7 +129,8 @@ impl Identity {
                 return Ok(id);
             }
             let capability = sqlx::query_scalar::<_, String>(
-                "SELECT capability FROM operator_machines WHERE operator_id=? AND machine_id=?",
+                "SELECT m.capability FROM operator_machines m JOIN operators o ON o.id=m.operator_id
+                 WHERE m.operator_id=? AND m.machine_id=? AND o.account_template IS NULL AND o.disabled_at IS NULL",
             )
             .bind(&id)
             .bind(machine)
@@ -251,6 +271,7 @@ struct NewOperator {
     username: String,
     password: String,
     role: String,
+    account_template: Option<String>,
 }
 
 fn valid_username(value: &str) -> bool {
@@ -273,6 +294,10 @@ async fn create(
     if !valid_username(&input.username)
         || !valid_password(&input.password)
         || !matches!(input.role.as_str(), "admin" | "member")
+        || input
+            .account_template
+            .as_deref()
+            .is_some_and(|template| template != "family" || input.role != "member")
     {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
@@ -291,18 +316,19 @@ async fn create(
 
     let id = Uuid::new_v4().to_string();
     let mut tx = identity.db.begin().await?;
-    let inserted = sqlx::query("INSERT INTO operators(id,username,password_hash,role) VALUES(?,?,?,?) ON CONFLICT(username) DO NOTHING")
-        .bind(&id).bind(&input.username).bind(password).bind(&input.role)
+    let inserted = sqlx::query("INSERT INTO operators(id,username,password_hash,role,account_template) VALUES(?,?,?,?,?) ON CONFLICT(username) DO NOTHING")
+        .bind(&id).bind(&input.username).bind(password).bind(&input.role).bind(&input.account_template)
         .execute(&mut *tx).await?;
     if inserted.rows_affected() == 0 {
         return Err(ApiError(StatusCode::CONFLICT));
     }
     audit(&mut tx, &actor, "operator.created", &id).await?;
     tx.commit().await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({"id":id,"username":input.username,"role":input.role})),
-    ))
+    let mut account = json!({"id":id,"username":input.username,"role":input.role});
+    if let Some(template) = input.account_template {
+        account["account_template"] = json!(template);
+    }
+    Ok((StatusCode::CREATED, Json(account)))
 }
 
 #[derive(Deserialize)]
@@ -507,7 +533,7 @@ async fn assign(
     let assigned = sqlx::query(
         "INSERT INTO operator_machines(operator_id,machine_id,capability)
         SELECT o.id,m.id,? FROM operators o CROSS JOIN machines m
-        WHERE o.id=? AND m.id=? AND o.disabled_at IS NULL
+        WHERE o.id=? AND m.id=? AND o.disabled_at IS NULL AND o.account_template IS NULL
         ON CONFLICT(operator_id,machine_id) DO UPDATE SET capability=excluded.capability",
     )
     .bind(&scope.capability)

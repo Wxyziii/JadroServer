@@ -24,4 +24,10 @@ An operator can issue an invitation for their own account with `POST /v1/device-
 
 A native client sends `{"invitation_token":"..."}` to `POST /v1/device-invitations/redeem` over the same trusted HTTPS connection without an Origin header or cookie. Keep the secret out of URLs, networking logs and analytics. The successful response has the same shape as a trusted sign-in. A consumed, revoked or expired invitation returns 401. A full device list returns 409 and leaves the invitation available until it expires. Requests never choose or replace the account bound to an invitation. Migration 0011 stores invitation digests and ties pending invitations to their issuing sessions.
 
-Household role templates and granular permissions are tracked as subsequent identity work.
+## Family account isolation
+
+Create a household member with `POST /v1/operators`, `"role":"member"`, and `"account_template":"family"`. Their private Drive and explicitly shared workspaces use the existing workspace and volume policies. The server rejects infrastructure assignment and denies direct access to machine telemetry, infrastructure notifications, jobs and workload administration. Existing accounts keep their current grants. Migration 0012 leaves the account template unset on existing rows.
+
+Clients can call `GET /v1/identity/capabilities` to decide which modules to show. The reported templates are the bootstrap owner, legacy administrator, legacy operator, and family member. Media reports unavailable until a provider is integrated. Individual resource authorization still applies.
+
+Guest and delegated administrator templates, granular overrides and Media library permissions remain subsequent identity work.

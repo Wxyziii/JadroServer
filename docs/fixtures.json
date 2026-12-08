@@ -61,6 +61,16 @@
       }
     ]
   },
+  "family_capabilities": {
+    "operator_id": "00000000-0000-4000-8000-000000000006",
+    "account_template": "family",
+    "permissions": {
+      "drive": true,
+      "media": false,
+      "infrastructure": false,
+      "administration": false
+    }
+  },
   "browser_session": {
     "operator_id": "00000000-0000-4000-8000-000000000003",
     "role": "member",

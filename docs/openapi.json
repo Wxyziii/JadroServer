@@ -101,6 +101,44 @@
         }
       }
     },
+    "/v1/identity/capabilities": {
+      "get": {
+        "operationId": "getEffectiveAccountCapabilities",
+        "description": "Report module entry permissions for the caller. Workspace and machine resources remain individually authorized.",
+        "responses": {
+          "200": {
+            "description": "Effective account permissions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountCapabilities"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operator session required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/machines": {
       "get": {
         "operationId": "listMachines",
@@ -5767,6 +5805,51 @@
           }
         }
       },
+      "AccountCapabilities": {
+        "type": "object",
+        "required": [
+          "operator_id",
+          "account_template",
+          "permissions"
+        ],
+        "properties": {
+          "operator_id": {
+            "type": "string"
+          },
+          "account_template": {
+            "type": "string",
+            "enum": [
+              "owner",
+              "administrator",
+              "operator",
+              "family"
+            ]
+          },
+          "permissions": {
+            "type": "object",
+            "required": [
+              "drive",
+              "media",
+              "infrastructure",
+              "administration"
+            ],
+            "properties": {
+              "drive": {
+                "type": "boolean"
+              },
+              "media": {
+                "type": "boolean"
+              },
+              "infrastructure": {
+                "type": "boolean"
+              },
+              "administration": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
       "OperatorInput": {
         "type": "object",
         "properties": {
@@ -5778,6 +5861,13 @@
             "format": "password",
             "minLength": 12,
             "maxLength": 256
+          },
+          "account_template": {
+            "type": "string",
+            "enum": [
+              "family"
+            ],
+            "description": "Family requires the member role. Omit to preserve the legacy operator model."
           },
           "role": {
             "type": "string",
@@ -5801,6 +5891,13 @@
           },
           "username": {
             "type": "string"
+          },
+          "account_template": {
+            "type": "string",
+            "enum": [
+              "family"
+            ],
+            "description": "Family requires the member role. Omit to preserve the legacy operator model."
           },
           "role": {
             "type": "string",
