@@ -4,8 +4,14 @@ Core enables the read-only catalogue when JADRO_MEDIA_BINDINGS_FILE points to a 
 
 GET /v1/media/libraries lists visible libraries. GET /v1/media/items supports kind, library, q, genre, sort, offset and limit. A library filter must identify one of the caller's visible libraries. The next_offset value is null on the final page. Responses omit upstream paths, raw provider data and tokens. Every request validates the Jadro session and the bound Jellyfin identity before querying local Jellyfin. Remove a binding atomically to deny subsequent requests. A request already authorized may finish.
 
-Core only contacts the Jellyfin service on loopback. Missing bindings or invalid provider identities deny access. A stopped provider produces a service error, rather than fixture content. Playback, progress and favourites are pending. Existing navigation does not advertise media playback based on this catalogue alone.
+Core only contacts the Jellyfin service on loopback. Missing bindings or invalid provider identities deny access. A stopped provider produces a service error, rather than fixture content. Playback sessions are pending. Existing navigation does not advertise media playback based on this catalogue alone.
 
 See the OpenAPI contract and deterministic fixtures for integration. No WebSocket or Protobuf changes are needed for these reads.
 
-GET /v1/media/home reads Continue Watching and recently added titles for the bound Jellyfin user. Featured shows up to six recently added movies or series. GET /v1/media/items/{id} uses the provider’s per-item authorization endpoint and returns 404 for inaccessible items; series include separate seasons and episodes arrays and a children_truncated flag when there are more than 100 children. Media item progress is a ratio from zero to one when the provider supplies a runtime. It is null when unavailable. Progress here reflects Jellyfin's existing user data. These endpoints do not write progress or start playback.
+GET /v1/media/home reads Continue Watching and recently added titles for the bound Jellyfin user. Featured shows up to six recently added movies or series. GET /v1/media/items/{id} uses the provider’s per-item authorization endpoint and returns 404 for inaccessible items; series include separate seasons and episodes arrays and a children_truncated flag when there are more than 100 children. Media item progress is a ratio from zero to one when the provider supplies a runtime. It is null when unavailable. Progress here reflects Jellyfin's existing user data. These read endpoints do not start playback.
+
+## Personal playback state
+
+PUT /v1/media/items/{id}/progress accepts position_ms, watched, or both. The position uses milliseconds and cannot exceed the verified runtime. Core checks visibility before updating the bound Jellyfin user's state. Non-playable containers such as series cannot receive positions or watched flags from this endpoint.
+
+PUT and DELETE /v1/media/list/{id} set or clear the item as a favorite. GET /v1/media/list returns the caller's favorites. GET /v1/media/history returns watched titles ordered by the provider's play date. Both lists accept offset and limit and return next_offset. Bindings for the same Jellyfin user cannot be shared by two Jadro operators; both are denied until the duplicate mapping is removed. Client tokens and paths remain private.
