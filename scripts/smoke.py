@@ -312,7 +312,7 @@ def smoke(directory, binaries, stack):
     next_password = secrets.token_urlsafe(24)
     password_change = {"current_password": password, "new_password": next_password}
     request(password_url, admin, password_change, method="PUT", status=403)
-    request(password_url, native, password_change | {"current_password": next_password}, method="PUT", status=401)
+    request(password_url, native, password_change | {"current_password": secrets.token_urlsafe(24)}, method="PUT", status=401)
     request(password_url, native, password_change, method="PUT", status=204)
     request("/v1/devices", native, status=403)
     request("/v1/session", body=credentials, status=401)
