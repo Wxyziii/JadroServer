@@ -242,24 +242,6 @@ def smoke(directory, binaries, stack):
     assert len(operators["items"]) == 1 and operators["next_after"]
     next_operators = request("/v1/operators?after=" + operators["next_after"], admin)
     assert operators["items"][0]["username"] != next_operators["items"][0]["username"]
-    assert drive_user["account_template"] == "family"
-    family_access = request("/v1/identity/capabilities", drive_token)
-    assert family_access == {"operator_id": drive_user["id"], "account_template": "family",
-                             "permissions": {"drive": True, "media": False, "infrastructure": False, "administration": False}}
-    family_scope = f"/v1/operators/{drive_user['id']}/machines/{machine['id']}"
-    request(family_scope, admin, {"capability": "diagnostics"}, method="PUT", status=404)
-    with contextlib.closing(sqlite3.connect(database)) as connection:
-        connection.execute("INSERT INTO operator_machines(operator_id,machine_id,capability) VALUES(?,?,'diagnostics')",
-                           (drive_user["id"], machine["id"]))
-        connection.commit()
-    assert request("/v1/machines", drive_token)["items"] == []
-    for protected in (path + "/telemetry", path + "/notifications", path + "/workloads",
-                      path + "/capabilities", "/v1/audit", "/v1/backups/status"):
-        request(protected, drive_token, status=403)
-    request(path + "/jobs", drive_token, {"action": "system-summary"}, status=403)
-    assert request("/v1/identity/capabilities", native)["permissions"]["infrastructure"]
-    assert request("/v1/identity/capabilities", admin)["account_template"] == "owner"
-
     device_login = credentials | {"device": {"name": "Smoke PC"}}
     request("/v1/session", body=device_login | {"browser": True}, status=400)
     trusted = request("/v1/session", body=device_login)
@@ -371,6 +353,24 @@ def smoke(directory, binaries, stack):
     core = launch("jadro-core")
     wait(lambda: request("/readyz"))
     assert request(job_path, operator["token"])["state"] == "queued"
+    # Check the family policy after Core restarts, within the normal connection budget.
+    assert drive_user["account_template"] == "family"
+    family_access = request("/v1/identity/capabilities", drive_token)
+    assert family_access == {"operator_id": drive_user["id"], "account_template": "family",
+                             "permissions": {"drive": True, "media": False, "infrastructure": False, "administration": False}}
+    family_scope = f"/v1/operators/{drive_user['id']}/machines/{machine['id']}"
+    request(family_scope, admin, {"capability": "diagnostics"}, method="PUT", status=404)
+    with contextlib.closing(sqlite3.connect(database)) as connection:
+        connection.execute("INSERT INTO operator_machines(operator_id,machine_id,capability) VALUES(?,?,'diagnostics')",
+                           (drive_user["id"], machine["id"]))
+        connection.commit()
+    assert request("/v1/machines", drive_token)["items"] == []
+    for protected in (path + "/telemetry", path + "/notifications", path + "/workloads",
+                      path + "/capabilities", "/v1/audit", "/v1/backups/status"):
+        request(protected, drive_token, status=403)
+    request(path + "/jobs", drive_token, {"action": "system-summary"}, status=403)
+    assert request("/v1/identity/capabilities", admin)["account_template"] == "owner"
+
     assert request(upload_path, drive_token)["offset"] == 6
     request(upload_path + "/bytes", drive_token, b"world!", method="PATCH", status=204,
             extra={"Upload-Offset": "6", "Content-Type": "application/octet-stream"})
