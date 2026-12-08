@@ -1074,6 +1074,7 @@ dependencies = [
  "jadro-database",
  "jadro-drive",
  "jadro-identity",
+ "jadro-media",
  "jadro-monitor",
  "jadro-network",
  "jadro-protocol",
@@ -1131,6 +1132,23 @@ dependencies = [
  "sqlx",
  "subtle",
  "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "jadro-media"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "jadro-common",
+ "jadro-identity",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
  "uuid",
 ]
 

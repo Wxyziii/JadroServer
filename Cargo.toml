@@ -3,7 +3,7 @@ resolver = "3"
 members = [
     "JadroCore", "JadroAgent", "JadroIdentity", "JadroDrive",
     "JadroContainers", "JadroBackup", "JadroMonitor", "JadroNetwork",
-    "JadroDatabase", "JadroProtocol", "JadroCommon",
+    "JadroDatabase", "JadroProtocol", "JadroCommon", "JadroMedia",
 ]
 default-members = ["JadroCore", "JadroAgent"]
 
