@@ -89,6 +89,7 @@ async fn fetch<T: serde::de::DeserializeOwned>(path: &str, token: &str) -> Api<T
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
                     return Err(ApiError(StatusCode::FORBIDDEN));
                 }
+                StatusCode::NOT_FOUND => return Err(ApiError(StatusCode::NOT_FOUND)),
                 _ => return Err(invalid_upstream()),
             }
             let body = Limited::new(response.into_body(), UPSTREAM_LIMIT)
@@ -340,17 +341,13 @@ async fn detail(
     let binding = media.grant(&headers).await?;
     let id = Uuid::parse_str(&id).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
     let user = &binding.jellyfin_user_id;
-    let path = format!(
-        "/Items?UserId={user}&Ids={}&Fields=Overview,Genres&EnableUserData=true",
-        id.simple()
-    );
-    let result: ResultPage = fetch(&path, &binding.token).await?;
-    let mut item = result
-        .items
-        .into_iter()
-        .find(|item| Uuid::parse_str(&item.id).ok() == Some(id))
-        .and_then(format_item)
-        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let path = format!("/Items/{}?UserId={user}", id.simple());
+    let result: Item = fetch(&path, &binding.token).await?;
+    let mut item = if Uuid::parse_str(&result.id).ok() == Some(id) {
+        format_item(result).ok_or(ApiError(StatusCode::NOT_FOUND))?
+    } else {
+        return Err(invalid_upstream());
+    };
     if item["kind"] == "series" {
         let path = format!(
             "/Items?UserId={user}&ParentId={}&Recursive=true&IncludeItemTypes=Season,Episode&Limit=100&Fields=Overview,Genres&EnableUserData=true",
