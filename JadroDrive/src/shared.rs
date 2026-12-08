@@ -360,3 +360,17 @@ pub(crate) async fn finish_upload<A: DriveAuth>(
     let state = scoped(state, &headers, &workspace, Access::Write).await?;
     transfer::finish_upload(state, Path(id), headers).await
 }
+
+pub(crate) fn job_workspace(
+    drives: &Drives,
+    actor: &str,
+    workspace: &str,
+    volume: &str,
+) -> Api<(Drive, String)> {
+    let (mut drive, share, key) = select(drives, actor, workspace, Access::Write)?;
+    if share.volume != volume {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    drive.quota = share.quota_bytes;
+    Ok((drive, key))
+}
