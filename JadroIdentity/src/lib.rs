@@ -24,6 +24,7 @@ use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
+mod accounts;
 mod devices;
 
 /// Operator session and authorization service, shared by Core routes.
@@ -54,6 +55,7 @@ impl Identity {
             )
             .route("/v1/session", post(login).delete(logout))
             .merge(devices::routes())
+            .merge(accounts::routes())
             .route(
                 "/v1/machines/{machine}/credential",
                 post(credential).delete(revoke_agent),
@@ -450,6 +452,18 @@ async fn logout(State(identity): State<Identity>, headers: HeaderMap) -> Api<Res
     Ok(response)
 }
 
+async fn revoke_operator_sessions(db: &mut sqlx::SqliteConnection, operator: &str) -> Api<()> {
+    sqlx::query("DELETE FROM sessions WHERE operator_id=?")
+        .bind(operator)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query("DELETE FROM identity_devices WHERE operator_id=?")
+        .bind(operator)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 async fn disable(
     State(identity): State<Identity>,
     Path(id): Path<String>,
@@ -466,14 +480,7 @@ async fn disable(
     if deleted.rows_affected() == 0 {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
-    sqlx::query("DELETE FROM sessions WHERE operator_id=?")
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM identity_devices WHERE operator_id=?")
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
+    revoke_operator_sessions(&mut tx, &id).await?;
     audit(&mut tx, &actor, "operator.disabled", &id).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)

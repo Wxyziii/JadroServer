@@ -217,6 +217,9 @@ def smoke(directory, binaries, stack):
     scope = f"/v1/operators/{member['id']}/machines/{machine['id']}"
     request(scope, admin, {"capability": "monitor"}, method="PUT", status=204)
     assert request("/v1/machines", native)["items"][0]["id"] == machine["id"]
+    assignments = f"/v1/operators/{member['id']}/machines"
+    assert request(assignments, admin)["items"] == [{"machine_id": machine["id"], "capability": "monitor"}]
+    request(assignments, native, status=403)
     assert request(path + "/telemetry", native)["items"]
     request(path + "/jobs", native, {"action": "system-summary"}, status=403)
     request("/v1/session", body=credentials | {"browser": True}, status=403)
@@ -234,6 +237,11 @@ def smoke(directory, binaries, stack):
     drive = "/v1/drive"
     drive_user = request("/v1/operators", admin, {"username": "drive-user", "password": password, "role": "member"}, status=201)
     drive_token = request("/v1/session", body={"username": drive_user["username"], "password": password})["token"]
+    request("/v1/operators", native, status=403)
+    operators = request("/v1/operators?limit=1", admin)
+    assert len(operators["items"]) == 1 and operators["next_after"]
+    next_operators = request("/v1/operators?after=" + operators["next_after"], admin)
+    assert operators["items"][0]["username"] != next_operators["items"][0]["username"]
     device_login = credentials | {"device": {"name": "Smoke PC"}}
     request("/v1/session", body=device_login | {"browser": True}, status=400)
     trusted = request("/v1/session", body=device_login)
@@ -300,8 +308,18 @@ def smoke(directory, binaries, stack):
     request(path + "/telemetry", extra={"Cookie": cookie}, status=403)
     request(scope, admin, method="DELETE", status=204)
     request(path + "/telemetry", native, status=403)
-    request(f"/v1/operators/{member['id']}", admin, method="DELETE", status=204)
+    password_url = "/v1/operators/me/password"
+    next_password = secrets.token_urlsafe(24)
+    password_change = {"current_password": password, "new_password": next_password}
+    request(password_url, admin, password_change, method="PUT", status=403)
+    request(password_url, native, password_change | {"current_password": next_password}, method="PUT", status=401)
+    request(password_url, native, password_change, method="PUT", status=204)
+    request("/v1/devices", native, status=403)
     request("/v1/session", body=credentials, status=401)
+    request("/v1/session/refresh", body={"refresh_token": disabled_device["refresh_token"]}, status=401)
+    disabled_device = request("/v1/session", body=device_login | {"password": next_password})
+    request(f"/v1/operators/{member['id']}", admin, method="DELETE", status=204)
+    request("/v1/session", body=credentials | {"password": next_password}, status=401)
     request("/v1/session/refresh", body={"refresh_token": disabled_device["refresh_token"]}, status=401)
     job_path = path + "/jobs/" + queued["id"]
     stop(core)

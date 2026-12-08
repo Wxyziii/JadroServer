@@ -782,7 +782,192 @@
         }
       }
     },
+    "/v1/operators/{id}/machines": {
+      "get": {
+        "operationId": "listOperatorMachineAssignments",
+        "description": "Administrator only.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Machine assignments",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssignmentList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing credential or incorrect current password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Operator not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/operators/me/password": {
+      "put": {
+        "operationId": "changeOwnPassword",
+        "description": "Verify the current password, change it and revoke all operator sessions and trusted devices.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Password changed. Sign in again."
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing credential or incorrect current password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/operators": {
+      "get": {
+        "operationId": "listOperators",
+        "description": "Administrator only. Includes disabled operators without credential material.",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Operator page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing credential or incorrect current password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "operationId": "createOperator",
         "description": "Administrator only.",
@@ -1550,7 +1735,7 @@
             "description": "Drive disabled"
           }
         },
-        "description": "Lists allowed volumes and the caller’s default volume. Space totals cover allowed online volumes."
+        "description": "Lists allowed volumes and the callerâ€™s default volume. Space totals cover allowed online volumes."
       }
     },
     "/v1/drive/entries": {
@@ -1699,7 +1884,7 @@
               "type": "string",
               "minLength": 1
             },
-            "description": "Case-insensitive name substring. Surrounding whitespace is trimmed. The trimmed query must be 1–255 UTF-8 bytes."
+            "description": "Case-insensitive name substring. Surrounding whitespace is trimmed. The trimmed query must be 1â€“255 UTF-8 bytes."
           },
           {
             "name": "max_depth",
@@ -1983,7 +2168,7 @@
         }
       },
       "get": {
-        "summary": "List staged uploads in the operator’s selected volume",
+        "summary": "List staged uploads in the operatorâ€™s selected volume",
         "parameters": [
           {
             "$ref": "#/components/parameters/DriveVolume"
@@ -4094,7 +4279,7 @@
               "type": "string",
               "minLength": 1
             },
-            "description": "Case-insensitive name substring. Surrounding whitespace is trimmed. The trimmed query must be 1–255 UTF-8 bytes."
+            "description": "Case-insensitive name substring. Surrounding whitespace is trimmed. The trimmed query must be 1â€“255 UTF-8 bytes."
           },
           {
             "name": "max_depth",
@@ -4524,7 +4709,7 @@
         }
       },
       "get": {
-        "summary": "List staged uploads in the operator’s selected volume",
+        "summary": "List staged uploads in the operatorâ€™s selected volume",
         "parameters": [
           {
             "$ref": "#/components/parameters/DriveVolume"
@@ -5527,6 +5712,99 @@
             "items": {
               "$ref": "#/components/schemas/TrustedDevice"
             }
+          }
+        }
+      },
+      "OperatorList": {
+        "type": "object",
+        "required": [
+          "items",
+          "next_after"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Operator"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "disabled_at"
+                  ],
+                  "properties": {
+                    "disabled_at": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "int64"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AssignmentList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "machine_id",
+                "capability"
+              ],
+              "properties": {
+                "machine_id": {
+                  "type": "string"
+                },
+                "capability": {
+                  "type": "string",
+                  "enum": [
+                    "monitor",
+                    "diagnostics"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "PasswordChange": {
+        "type": "object",
+        "required": [
+          "current_password",
+          "new_password"
+        ],
+        "properties": {
+          "current_password": {
+            "type": "string",
+            "format": "password",
+            "minLength": 12,
+            "maxLength": 256,
+            "description": "Length is counted in UTF-8 bytes."
+          },
+          "new_password": {
+            "type": "string",
+            "format": "password",
+            "minLength": 12,
+            "maxLength": 256,
+            "description": "Length is counted in UTF-8 bytes."
           }
         }
       },
