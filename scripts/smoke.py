@@ -291,8 +291,9 @@ def smoke(directory, binaries, stack):
     request(invites + "/" + pending["id"], native, method="DELETE", status=204)
     request(redeem, body={"invitation_token": pending["invitation_token"]}, status=401)
     expired = request(invites, native, {"name":"Expired phone"}, status=201)
-    with sqlite3.connect(database) as connection:
+    with contextlib.closing(sqlite3.connect(database)) as connection:
         connection.execute("UPDATE identity_device_invitations SET expires_at=0 WHERE id=?", (expired["id"],))
+        connection.commit()
     request(redeem, body={"invitation_token": expired["invitation_token"]}, status=401)
     password_invite = request(invites, native, {"name":"Password reset fixture"}, status=201)
 
