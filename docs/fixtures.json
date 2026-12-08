@@ -45,7 +45,7 @@
   "browser_session": {
     "operator_id": "00000000-0000-4000-8000-000000000003",
     "role": "member",
-    "expires_in_seconds": 28800
+    "expires_in_seconds": 15552000
   },
   "notification_event": {
     "type": "notification.created",

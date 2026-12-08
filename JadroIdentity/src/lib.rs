@@ -127,7 +127,7 @@ impl Identity {
 }
 
 const COOKIE: &str = "__Host-jadro-session";
-const LIFETIME: i64 = 8 * 60 * 60;
+const LIFETIME: i64 = 180 * 24 * 60 * 60;
 const COOKIE_FLAGS: &str = "Path=/; Secure; HttpOnly; SameSite=Strict";
 
 #[derive(Clone)]
