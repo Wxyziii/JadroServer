@@ -75,6 +75,11 @@
     "refresh_token": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "refresh_expires_in_seconds": 15552000
   },
+  "device_invitation": {
+    "id": "00000000-0000-4000-8000-000000000005",
+    "invitation_token": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "expires_at": 1796515800
+  },
   "trusted_devices": {
     "items": [
       {

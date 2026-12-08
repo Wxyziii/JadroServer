@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 mod accounts;
 mod devices;
+mod invitations;
 
 /// Operator session and authorization service, shared by Core routes.
 #[derive(Clone)]
@@ -56,6 +57,7 @@ impl Identity {
             .route("/v1/session", post(login).delete(logout))
             .merge(devices::routes())
             .merge(accounts::routes())
+            .merge(invitations::routes())
             .route(
                 "/v1/machines/{machine}/credential",
                 post(credential).delete(revoke_agent),

@@ -18,4 +18,10 @@ Administrators can list accounts with `GET /v1/operators`. Use `next_after` as t
 
 An operator can change their own password with `PUT /v1/operators/me/password` and a JSON object with `current_password` and `new_password`. An authenticated operator session and the current password are required. The new password must differ and be 12 to 256 UTF-8 bytes. A successful 204 invalidates all the account's sessions and trusted devices. Clear local credentials and return to sign-in. Existing WebSockets detect the revocation on their next authorization check. Core audits the self-service change.
 
-Invitations, household role templates and granular permissions are tracked as subsequent identity work.
+## Device invitations
+
+An operator can issue an invitation for their own account with `POST /v1/device-invitations` and `{"name":"New phone"}`. The response contains the invitation ID, one-time secret and expiration. At most eight invitations are active per operator. An invitation expires within ten minutes or when the issuing session expires, whichever comes first. Signing out, refreshing the issuing device session, changing the password or disabling the account also invalidates its pending invitations. An operator can revoke a pending invitation for their account with `DELETE /v1/device-invitations/{id}`.
+
+A native client sends `{"invitation_token":"..."}` to `POST /v1/device-invitations/redeem` over the same trusted HTTPS connection without an Origin header or cookie. Keep the secret out of URLs, networking logs and analytics. The successful response has the same shape as a trusted sign-in. A consumed, revoked or expired invitation returns 401. A full device list returns 409 and leaves the invitation available until it expires. Requests never choose or replace the account bound to an invitation. Migration 0011 stores invitation digests and ties pending invitations to their issuing sessions.
+
+Household role templates and granular permissions are tracked as subsequent identity work.
