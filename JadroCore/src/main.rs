@@ -35,13 +35,10 @@ impl DriveAuth for Core {
         &self,
         headers: &axum::http::HeaderMap,
     ) -> Result<String, axum::http::StatusCode> {
-        let hash = Identity::header_hash(headers).map_err(|error| error.0)?;
         self.identity
-            .session(&hash)
+            .drive_operator(headers)
             .await
-            .map_err(|error| error.0)?
-            .map(|(id, _)| id)
-            .ok_or(axum::http::StatusCode::FORBIDDEN)
+            .map_err(|error| error.0)
     }
 }
 
