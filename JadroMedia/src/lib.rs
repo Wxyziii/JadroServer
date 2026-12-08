@@ -312,7 +312,7 @@ async fn home(State(media): State<Media>, headers: HeaderMap) -> Api<Json<Value>
     let binding = media.grant(&headers).await?;
     let user = &binding.jellyfin_user_id;
     let resume = format!(
-        "/Items/Resume?UserId={user}&Limit=12&MediaTypes=Video&Fields=Overview,Genres&EnableUserData=true"
+        "/Items?UserId={user}&Limit=12&Recursive=true&MediaTypes=Video&Filters=IsResumable&SortBy=DatePlayed&SortOrder=Descending&Fields=Overview,Genres&EnableUserData=true"
     );
     let recent = format!(
         "/Items?UserId={user}&Limit=24&Recursive=true&IncludeItemTypes=Movie,Series,Episode&SortBy=DateCreated&SortOrder=Descending&Fields=Overview,Genres&EnableUserData=true"
