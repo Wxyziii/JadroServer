@@ -15,6 +15,8 @@ struct Operator {
     username: String,
     role: String,
     disabled_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_template: Option<String>,
 }
 
 async fn list(
@@ -33,7 +35,7 @@ async fn list(
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
     let mut items = sqlx::query_as::<_, Operator>(
-        "SELECT id,username,role,disabled_at FROM operators WHERE username>?
+        "SELECT id,username,role,disabled_at,account_template FROM operators WHERE username>?
          ORDER BY username LIMIT ?",
     )
     .bind(page.after.unwrap_or_default())

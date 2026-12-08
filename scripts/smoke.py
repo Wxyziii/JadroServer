@@ -235,7 +235,7 @@ def smoke(directory, binaries, stack):
     request("/v1/session", extra={"Cookie": cookie, "Origin": "https://other.example"}, method="DELETE", status=403)
 
     drive = "/v1/drive"
-    drive_user = request("/v1/operators", admin, {"username": "drive-user", "password": password, "role": "member"}, status=201)
+    drive_user = request("/v1/operators", admin, {"username": "drive-user", "password": password, "role": "member", "account_template": "family"}, status=201)
     drive_token = request("/v1/session", body={"username": drive_user["username"], "password": password})["token"]
     request("/v1/operators", native, status=403)
     operators = request("/v1/operators?limit=1", admin)
@@ -353,6 +353,24 @@ def smoke(directory, binaries, stack):
     core = launch("jadro-core")
     wait(lambda: request("/readyz"))
     assert request(job_path, operator["token"])["state"] == "queued"
+    # Check the family policy after Core restarts, within the normal connection budget.
+    assert drive_user["account_template"] == "family"
+    family_access = request("/v1/identity/capabilities", drive_token)
+    assert family_access == {"operator_id": drive_user["id"], "account_template": "family",
+                             "permissions": {"drive": True, "media": False, "infrastructure": False, "administration": False}}
+    family_scope = f"/v1/operators/{drive_user['id']}/machines/{machine['id']}"
+    request(family_scope, admin, {"capability": "diagnostics"}, method="PUT", status=404)
+    with contextlib.closing(sqlite3.connect(database)) as connection:
+        connection.execute("INSERT INTO operator_machines(operator_id,machine_id,capability) VALUES(?,?,'diagnostics')",
+                           (drive_user["id"], machine["id"]))
+        connection.commit()
+    assert request("/v1/machines", drive_token)["items"] == []
+    for protected in (path + "/telemetry", path + "/notifications", path + "/workloads",
+                      path + "/capabilities", "/v1/audit", "/v1/backups/status"):
+        request(protected, drive_token, status=403)
+    request(path + "/jobs", drive_token, {"action": "system-summary"}, status=403)
+    assert request("/v1/identity/capabilities", admin)["account_template"] == "owner"
+
     assert request(upload_path, drive_token)["offset"] == 6
     request(upload_path + "/bytes", drive_token, b"world!", method="PATCH", status=204,
             extra={"Upload-Offset": "6", "Content-Type": "application/octet-stream"})
