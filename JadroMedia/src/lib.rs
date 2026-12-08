@@ -16,6 +16,7 @@ use tokio::{io::AsyncReadExt, net::TcpStream, time::timeout};
 use uuid::Uuid;
 
 const UPSTREAM: &str = "127.0.0.1:18096";
+const AUTH_CLIENT: &str = r#"MediaBrowser Client="JadroServer", Device="Media Broker", DeviceId="jadro-media-broker", Version="1""#;
 const UPSTREAM_LIMIT: usize = 2 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -73,7 +74,10 @@ async fn fetch<T: serde::de::DeserializeOwned>(path: &str, token: &str) -> Api<T
             let request = Request::get(path)
                 .header("host", UPSTREAM)
                 .header("connection", "close")
-                .header("x-emby-token", token)
+                .header(
+                    "authorization",
+                    format!(r#"{AUTH_CLIENT}, Token="{token}""#),
+                )
                 .body(Empty::<Bytes>::new())
                 .map_err(|_| invalid_upstream())?;
             let response = sender
