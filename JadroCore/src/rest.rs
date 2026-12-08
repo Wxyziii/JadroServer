@@ -38,6 +38,7 @@ pub(super) fn router(core: Core) -> Router {
                 && std::env::var("JADRO_BACKUP_MANAGE_RETENTION").as_deref() == Ok("1"),
         ))
         .merge(core.identity.clone().routes())
+        .merge(jadro_media::routes(core.identity.clone()))
         .merge(jadro_backup::destination_routes(core.identity.clone()))
         .merge(jadro_backup::routes(
             core.identity.clone(),

@@ -87,6 +87,36 @@
     ],
     "next_after": null
   },
+  "media_libraries": {
+    "items": [
+      {
+        "id": "00000000000040008000000000000009",
+        "title": "Fixture Movies",
+        "kind": "movies"
+      }
+    ]
+  },
+  "media_catalog": {
+    "items": [
+      {
+        "id": "0000000000004000800000000000000a",
+        "kind": "movie",
+        "title": "Fixture Film",
+        "year": 2026,
+        "overview": "Synthetic catalogue entry.",
+        "genres": [
+          "Drama"
+        ],
+        "availability": [
+          {
+            "provider": "jellyfin",
+            "quality": null
+          }
+        ]
+      }
+    ],
+    "next_offset": null
+  },
   "family_capabilities": {
     "operator_id": "00000000-0000-4000-8000-000000000006",
     "account_template": "family",
