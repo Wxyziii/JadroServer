@@ -61,6 +61,20 @@
       }
     ]
   },
+  "account_profile": {
+    "id": "00000000-0000-4000-8000-000000000006",
+    "username": "fixture-family",
+    "display_name": "fixture-family",
+    "account_type": "family",
+    "capabilities": [
+      "devices.self",
+      "drive.personal",
+      "drive.shared"
+    ],
+    "groups": [
+      "00000000-0000-4000-8000-000000000007"
+    ]
+  },
   "identity_groups": {
     "items": [
       {
