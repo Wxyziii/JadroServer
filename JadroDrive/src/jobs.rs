@@ -39,6 +39,7 @@ struct NewCopy {
     operation: Operation,
     #[serde(default)]
     kind: EntryKind,
+    workspace: Option<String>,
 }
 
 #[derive(Serialize, FromRow)]
@@ -52,6 +53,8 @@ struct Job {
     destination_path: String,
     operation: String,
     kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace: Option<String>,
     source_recycle_id: Option<String>,
     state: String,
     bytes_copied: i64,
@@ -108,8 +111,22 @@ async fn submit<A: DriveAuth>(
         .as_ref()
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let actor = state.operator(&headers).await?;
-    drive.select(&actor, Some(&data.source.volume))?;
-    drive.select(&actor, Some(&data.destination.volume))?;
+    let workspace = data
+        .workspace
+        .as_deref()
+        .map(crate::paths::identifier)
+        .transpose()?;
+    if let Some(workspace) = &workspace {
+        if data.source.volume != data.destination.volume
+            || matches!(data.operation, Operation::Move)
+        {
+            return Err(ApiError(StatusCode::BAD_REQUEST));
+        }
+        crate::shared::job_workspace(drive, &actor, workspace, &data.source.volume)?;
+    } else {
+        drive.select(&actor, Some(&data.source.volume))?;
+        drive.select(&actor, Some(&data.destination.volume))?;
+    }
     let source = checked_path(&data.source.path, false)?;
     let destination = checked_path(&data.destination.path, false)?;
     let kind = match data.kind {
@@ -136,17 +153,28 @@ async fn submit<A: DriveAuth>(
     };
     let id = Uuid::new_v4().to_string();
     let job = sqlx::query_as(
-        "INSERT INTO drive_copy_jobs(id,actor,source_volume,source_path,destination_volume,destination_path,operation,kind)
-         SELECT ?,?,?,?,?,?,?,?
+        "INSERT INTO drive_copy_jobs(id,actor,source_volume,source_path,destination_volume,destination_path,operation,kind,workspace)
+         SELECT ?,?,?,?,?,?,?,?,?
          WHERE (SELECT count(*) FROM drive_copy_jobs WHERE state IN ('queued','running','publishing'))<32
          AND (SELECT count(*) FROM drive_copy_jobs WHERE actor=? AND state IN ('queued','running','publishing'))<4
          RETURNING *",
     )
         .bind(&id).bind(&actor).bind(data.source.volume).bind(data.source.path)
-        .bind(data.destination.volume).bind(data.destination.path).bind(operation).bind(kind).bind(&actor)
+        .bind(data.destination.volume).bind(data.destination.path).bind(operation).bind(kind).bind(workspace).bind(&actor)
         .fetch_optional(&db).await.map_err(sql_error)?
         .ok_or(ApiError(StatusCode::TOO_MANY_REQUESTS))?;
     Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+fn visible(drives: Option<&Drives>, actor: &str, job: &Job) -> Api<()> {
+    if let Some(workspace) = &job.workspace {
+        drives
+            .and_then(|drives| {
+                crate::shared::job_workspace(drives, actor, workspace, &job.source_volume).ok()
+            })
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    }
+    Ok(())
 }
 
 async fn list<A: DriveAuth>(
@@ -154,14 +182,18 @@ async fn list<A: DriveAuth>(
     headers: HeaderMap,
 ) -> Api<Json<Vec<Job>>> {
     let actor = state.operator(&headers).await?;
-    sqlx::query_as(
+    let jobs: Vec<Job> = sqlx::query_as(
         "SELECT * FROM drive_copy_jobs WHERE actor=? ORDER BY created_at DESC,rowid DESC LIMIT 50",
     )
     .bind(&actor)
     .fetch_all(&db)
     .await
-    .map(Json)
-    .map_err(sql_error)
+    .map_err(sql_error)?;
+    Ok(Json(
+        jobs.into_iter()
+            .filter(|job| visible(state.drive.as_ref(), &actor, job).is_ok())
+            .collect(),
+    ))
 }
 
 async fn status<A: DriveAuth>(
@@ -170,7 +202,9 @@ async fn status<A: DriveAuth>(
     Path(id): Path<String>,
 ) -> Api<Json<Job>> {
     let actor = state.operator(&headers).await?;
-    find(&db, &actor, &id).await.map(Json)
+    let job = find(&db, &actor, &id).await?;
+    visible(state.drive.as_ref(), &actor, &job)?;
+    Ok(Json(job))
 }
 
 async fn cancel<A: DriveAuth>(
@@ -179,6 +213,8 @@ async fn cancel<A: DriveAuth>(
     Path(id): Path<String>,
 ) -> Api<Json<Job>> {
     let actor = state.operator(&headers).await?;
+    let job = find(&db, &actor, &id).await?;
+    visible(state.drive.as_ref(), &actor, &job)?;
     let updated = sqlx::query_as(
         "UPDATE drive_copy_jobs SET cancel_requested=1,updated_at=unixepoch()
          WHERE id=? AND actor=? AND state IN ('queued','running') RETURNING *",
@@ -202,6 +238,7 @@ async fn retry<A: DriveAuth>(
 ) -> Api<(StatusCode, Json<Job>)> {
     let actor = state.operator(&headers).await?;
     let job = find(&db, &actor, &id).await?;
+    visible(state.drive.as_ref(), &actor, &job)?;
     if job.state != "failed" {
         return Err(ApiError(StatusCode::CONFLICT));
     }
@@ -313,15 +350,23 @@ async fn run(drive: &Drives, db: &SqlitePool, job: Job) -> Result<(), sqlx::Erro
     let handle = tokio::runtime::Handle::current();
     let mut last_check = None::<Instant>;
     let mut started = None::<Instant>;
+    let workspace = job.workspace.clone();
+    let policy = drive.clone();
+    let requester = job.actor.clone();
+    let volume = request.source.volume.clone();
     let control = Control {
         limit: MAX_BACKGROUND_COPY,
         job: Some(job.id.clone()),
+        workspace: job.workspace,
         check: Box::new(move |checkpoint| {
             let publishing = matches!(checkpoint, Checkpoint::Publishing { .. });
             if !publishing
                 && last_check.is_some_and(|last| last.elapsed() < Duration::from_millis(500))
             {
                 return Ok(());
+            }
+            if let Some(workspace) = &workspace {
+                crate::shared::job_workspace(&policy, &requester, workspace, &volume)?;
             }
             last_check = Some(Instant::now());
             let started = started.get_or_insert_with(Instant::now);
@@ -440,6 +485,10 @@ mod tests {
         .execute(&db)
         .await
         .unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0009_drive_shared_jobs.sql"))
+            .execute(&db)
+            .await
+            .unwrap();
         for (id, state, cancel) in [
             ("before", "running", false),
             ("during", "publishing", false),

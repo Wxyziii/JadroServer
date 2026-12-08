@@ -2806,6 +2806,11 @@
                       "directory"
                     ],
                     "default": "file"
+                  },
+                  "workspace": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "For a copy within a single shared workspace. Both volume fields must identify its assigned volume."
                   }
                 }
               }
@@ -3117,6 +3122,11 @@
                       "directory"
                     ],
                     "default": "file"
+                  },
+                  "workspace": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "For a copy within a single shared workspace. Both volume fields must identify its assigned volume."
                   }
                 }
               }
@@ -6333,6 +6343,10 @@
               "file",
               "directory"
             ]
+          },
+          "workspace": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },

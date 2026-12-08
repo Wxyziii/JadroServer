@@ -544,6 +544,23 @@ with urllib.request.urlopen(part, context=tls, timeout=5) as response:
     assert response.status == 206 and response.read() == b"123"
     assert response.headers["Jadro-File-SHA256"] == checksum
 request(share_path + "/thumbnail?path=nested/resume.txt", status=415)
+
+shared_copy = {"workspace": share_id,
+   "source": {"volume": "primary", "path": "nested/resume.txt"},
+   "destination": {"volume": "primary", "path": "nested/background.txt"}}
+request("/v1/drive/transfer-jobs", shared_copy, status=403)
+token = writer_token
+job = request("/v1/drive/transfer-jobs", shared_copy, status=202)
+assert wait_copy(job, "succeeded")["workspace"] == share_id
+assert wait_copy(job, "succeeded")["sha256"] == checksum
+directory_copy = {"workspace": share_id, "kind":"directory",
+   "source": {"volume":"primary","path":"nested"},
+   "destination": {"volume":"primary","path":"cloned"}}
+tree_job = request("/v1/drive/transfer-jobs", directory_copy, status=202)
+assert wait_copy(tree_job, "succeeded")["bytes_copied"] > 0
+assert request(share_path + "/preview?path=cloned/background.txt")["text"] == "resume123"
+request("/v1/drive/entries?path=cloned", status=404)
+token = reader_token
 assert request("/v1/drive/entries")["items"] == []
 registry["shared_workspaces"][share_id]["users"] = {}
 config_path.write_text(json.dumps(registry))
@@ -564,6 +581,14 @@ registry["shared_workspaces"][share_id]["quota_bytes"] = 128
 config_path.write_text(json.dumps(registry))
 assert before_reload == core_pid()
 assert any(row["action"] == "drive.shared.policy.updated" for row in request("/v1/audit?order=desc&limit=20")["items"])
+registry["shared_groups"][group_id] = []
+config_path.write_text(json.dumps(registry))
+request(reload_path, {}, status=204)
+token = writer_token
+request("/v1/drive/copy-jobs/" + job["id"], status=404)
+assert all(item["id"] != job["id"] for item in request("/v1/drive/copy-jobs"))
+request("/v1/drive/transfer-jobs", shared_copy, status=404)
+
 PY
 
 core_pid=$(systemctl show --property MainPID --value jadro-core)
