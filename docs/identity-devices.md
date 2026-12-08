@@ -35,3 +35,7 @@ Guest and delegated administrator templates, granular overrides and Media librar
 ## Managed groups
 
 Administrators can list and create managed groups at /v1/groups, and rename, replace membership or delete a group at /v1/groups/{id}. Pass next_after as after to continue a list. Names are unique with SQLite ASCII case folding. Member IDs must identify active operators. A membership update replaces the complete roster when members is present and preserves it when omitted. An invalid member rolls back the entire update, including a rename. Core audits every successful mutation. These group records are available for new authorization integrations. Existing host-managed workspace groups retain their current permissions.
+
+## Effective account profile
+
+GET /v1/account returns the caller's identity, account type, effective module capabilities and managed group IDs. Legacy member accounts report operator so their assigned machine access remains distinguishable from household accounts. Until display names are editable, display_name equals username. Bootstrap administration reports owner and has no operator group or personal Drive access. A machine grant alone receives 403. Lists and content endpoints still enforce their resource policies. Media authorization is absent until a provider is configured.

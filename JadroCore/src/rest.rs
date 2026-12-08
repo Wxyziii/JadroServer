@@ -52,6 +52,7 @@ pub(super) fn router(core: Core) -> Router {
         .route("/v1/enrollment", post(enrollment))
         .route("/v1/machines", get(machines))
         .route("/v1/identity/capabilities", get(account_capabilities))
+        .route("/v1/account", get(account_profile))
         .route("/v1/audit", get(history))
         .route("/v1/grants/{id}", delete(revoke))
         .route("/v1/machines/{machine}/grants", post(grant))
@@ -175,6 +176,71 @@ impl Page {
     fn after(&self) -> i64 {
         self.after.unwrap_or(0).max(0)
     }
+}
+
+async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Json<Value>> {
+    let (id, template, infrastructure) = core.identity.account_access(&headers).await?;
+    let account_admin = matches!(template.as_str(), "owner" | "administrator");
+    let identity = id != "bootstrap-admin";
+    let mut capabilities = Vec::new();
+    if account_admin {
+        capabilities.extend([
+            "server.overview",
+            "server.admin",
+            "machines.manage",
+            "workloads.manage",
+            "audit.view",
+            "backups.manage",
+            "accounts.manage",
+            "devices.manage",
+        ]);
+    }
+    if infrastructure {
+        capabilities.extend([
+            "machines.view",
+            "monitor.view",
+            "notifications.infrastructure",
+        ]);
+        let diagnostics = account_admin
+            || sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM operator_machines WHERE operator_id=? AND capability='diagnostics')",
+            )
+            .bind(&id)
+            .fetch_one(&core.db)
+            .await?;
+        if diagnostics {
+            capabilities.push("diagnostics.run");
+        }
+    }
+    let (username, groups) = if identity {
+        capabilities.push("devices.self");
+        if core.drive.is_some() {
+            capabilities.extend(["drive.personal", "drive.shared"]);
+        }
+        let username: String =
+            sqlx::query_scalar("SELECT username FROM operators WHERE id=? AND disabled_at IS NULL")
+                .bind(&id)
+                .fetch_optional(&core.db)
+                .await?
+                .ok_or(ApiError(StatusCode::FORBIDDEN))?;
+        let groups: Vec<String> = sqlx::query_scalar(
+            "SELECT group_id FROM identity_group_members WHERE operator_id=? ORDER BY group_id",
+        )
+        .bind(&id)
+        .fetch_all(&core.db)
+        .await?;
+        (username, groups)
+    } else {
+        (id.clone(), Vec::new())
+    };
+    Ok(Json(json!({
+        "id":id,
+        "username":username,
+        "display_name":username,
+        "account_type":template,
+        "capabilities":capabilities,
+        "groups":groups
+    })))
 }
 
 async fn account_capabilities(State(core): State<Core>, headers: HeaderMap) -> Api<Json<Value>> {

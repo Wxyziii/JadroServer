@@ -489,6 +489,13 @@ def smoke(directory, binaries, stack):
     request(groups, drive_token, status=403)
     group = request(groups, admin, {"name":"Household","members":[drive_user["id"]]}, status=201)
     group_url = groups + "/" + group["id"]
+    account = request("/v1/account", drive_token)
+    assert account == {"id":drive_user["id"],"username":"drive-user","display_name":"drive-user",
+                       "account_type":"family","capabilities":["devices.self","drive.personal","drive.shared"],
+                       "groups":[group["id"]]}
+    request("/v1/account", operator["token"], status=403)
+    assert request("/v1/account", admin)["account_type"] == "owner"
+
     assert request(groups, admin)["items"] == [group]
     request(groups, admin, {"name":"household"}, status=409)
     request(group_url, drive_token, {"members":[]}, method="PATCH", status=403)
@@ -496,6 +503,7 @@ def smoke(directory, binaries, stack):
     assert request(groups, admin)["items"] == [group]
     assert request(group_url, admin, {"members":[],"name":"Renamed"}, method="PATCH") == {
         "id":group["id"],"members":[],"name":"Renamed"}
+    assert request("/v1/account", drive_token)["groups"] == []
     request(group_url, admin, method="DELETE", status=204)
     assert request(groups, admin)["items"] == []
     if docker_image:

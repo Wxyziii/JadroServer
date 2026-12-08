@@ -178,6 +178,44 @@
         }
       }
     },
+    "/v1/account": {
+      "get": {
+        "operationId": "getAccountProfile",
+        "description": "Returns effective module capabilities and managed group IDs for the signed-in caller. Machine and workspace resources are still individually authorized.",
+        "responses": {
+          "200": {
+            "description": "Account profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountProfile"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operator session required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/identity/capabilities": {
       "get": {
         "operationId": "getEffectiveAccountCapabilities",
@@ -6158,6 +6196,51 @@
             "type": "boolean",
             "default": true,
             "description": "Include infrastructure notifications on authorized machine history and WebSockets."
+          }
+        }
+      },
+      "AccountProfile": {
+        "type": "object",
+        "required": [
+          "id",
+          "username",
+          "display_name",
+          "account_type",
+          "capabilities",
+          "groups"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "account_type": {
+            "type": "string",
+            "enum": [
+              "owner",
+              "administrator",
+              "operator",
+              "family"
+            ]
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         }
       },
