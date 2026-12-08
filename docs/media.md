@@ -7,3 +7,5 @@ GET /v1/media/libraries lists visible libraries. GET /v1/media/items supports ki
 Core only contacts the Jellyfin service on loopback. Missing bindings or invalid provider identities deny access. A stopped provider produces a service error, rather than fixture content. Playback, progress and favourites are pending. Existing navigation does not advertise media playback based on this catalogue alone.
 
 See the OpenAPI contract and deterministic fixtures for integration. No WebSocket or Protobuf changes are needed for these reads.
+
+GET /v1/media/home reads Continue Watching and recently added titles for the bound Jellyfin user. Featured shows up to six recently added movies or series. GET /v1/media/items/{id} uses the provider’s per-item authorization endpoint and returns 404 for inaccessible items; series include separate seasons and episodes arrays and a children_truncated flag when there are more than 100 children. Media item progress is a ratio from zero to one when the provider supplies a runtime. It is null when unavailable. Progress here reflects Jellyfin's existing user data. These endpoints do not write progress or start playback.

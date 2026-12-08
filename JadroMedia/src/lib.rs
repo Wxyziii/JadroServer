@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::get,
 };
@@ -89,6 +89,7 @@ async fn fetch<T: serde::de::DeserializeOwned>(path: &str, token: &str) -> Api<T
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
                     return Err(ApiError(StatusCode::FORBIDDEN));
                 }
+                StatusCode::NOT_FOUND => return Err(ApiError(StatusCode::NOT_FOUND)),
                 _ => return Err(invalid_upstream()),
             }
             let body = Limited::new(response.into_body(), UPSTREAM_LIMIT)
@@ -161,6 +162,48 @@ struct Item {
     #[serde(default)]
     genres: Vec<String>,
     collection_type: Option<String>,
+    index_number: Option<u32>,
+    parent_index_number: Option<u32>,
+    run_time_ticks: Option<u64>,
+    user_data: Option<PlaybackData>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct PlaybackData {
+    #[serde(default)]
+    playback_position_ticks: u64,
+    #[serde(default)]
+    played: bool,
+}
+
+fn format_item(item: Item) -> Option<Value> {
+    let kind = match item.kind.as_str() {
+        "Movie" => "movie",
+        "Series" => "series",
+        "Season" => "season",
+        "Episode" => "episode",
+        "Audio" => "audio",
+        _ => return None,
+    };
+    let id = Uuid::parse_str(&item.id).ok()?.simple().to_string();
+    let (position, played) = item
+        .user_data
+        .map(|data| (data.playback_position_ticks, data.played))
+        .unwrap_or_default();
+    let progress = if played {
+        Some(1.0)
+    } else {
+        item.run_time_ticks
+            .filter(|duration| *duration > 0)
+            .map(|duration| (position as f64 / duration as f64).min(1.0))
+    };
+    Some(
+        json!({"id":id,"kind":kind,"title":item.name,"year":item.production_year,
+        "overview":item.overview,"genres":item.genres,"number":item.index_number,
+        "season_number":item.parent_index_number,"progress":progress,"played":played,
+        "availability":[{"provider":"jellyfin","quality":null}]}),
+    )
 }
 
 #[derive(Deserialize)]
@@ -252,26 +295,7 @@ async fn catalog(
     };
     let page: ResultPage = fetch(&format!("/Items?{query}"), &binding.token).await?;
     let count = page.items.len() as u32;
-    let items: Vec<Value> = page
-        .items
-        .into_iter()
-        .filter_map(|item| {
-            let kind = match item.kind.as_str() {
-                "Movie" => "movie",
-                "Series" => "series",
-                "Season" => "season",
-                "Episode" => "episode",
-                "Audio" => "audio",
-                _ => return None,
-            };
-            let id = Uuid::parse_str(&item.id).ok()?.simple().to_string();
-            Some(
-                json!({"id":id,"kind":kind,"title":item.name,"year":item.production_year,
-            "overview":item.overview,"genres":item.genres,
-            "availability":[{"provider":"jellyfin","quality":null}]}),
-            )
-        })
-        .collect();
+    let items: Vec<Value> = page.items.into_iter().filter_map(format_item).collect();
     let next = (count > 0 && offset + count < page.total_record_count).then_some(offset + count);
     Ok(Json(json!({"items":items,"next_offset":next})))
 }
@@ -282,6 +306,65 @@ async fn views(binding: &Binding) -> Api<ResultPage> {
         &binding.token,
     )
     .await
+}
+
+async fn home(State(media): State<Media>, headers: HeaderMap) -> Api<Json<Value>> {
+    let binding = media.grant(&headers).await?;
+    let user = &binding.jellyfin_user_id;
+    let resume = format!(
+        "/Items?UserId={user}&Limit=12&Recursive=true&MediaTypes=Video&Filters=IsResumable&SortBy=DatePlayed&SortOrder=Descending&Fields=Overview,Genres&EnableUserData=true"
+    );
+    let recent = format!(
+        "/Items?UserId={user}&Limit=24&Recursive=true&IncludeItemTypes=Movie,Series,Episode&SortBy=DateCreated&SortOrder=Descending&Fields=Overview,Genres&EnableUserData=true"
+    );
+    let (resume, recent): (ResultPage, ResultPage) = tokio::try_join!(
+        fetch(&resume, &binding.token),
+        fetch(&recent, &binding.token)
+    )?;
+    let continue_watching: Vec<_> = resume.items.into_iter().filter_map(format_item).collect();
+    let recently_added: Vec<_> = recent.items.into_iter().filter_map(format_item).collect();
+    let featured: Vec<_> = recently_added
+        .iter()
+        .filter(|item| matches!(item["kind"].as_str(), Some("movie" | "series")))
+        .take(6)
+        .collect();
+    Ok(Json(
+        json!({"continue_watching":continue_watching,"recently_added":recently_added,"featured":featured}),
+    ))
+}
+
+async fn detail(
+    State(media): State<Media>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Api<Json<Value>> {
+    let binding = media.grant(&headers).await?;
+    let id = Uuid::parse_str(&id).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
+    let user = &binding.jellyfin_user_id;
+    let path = format!("/Items/{}?UserId={user}", id.simple());
+    let result: Item = fetch(&path, &binding.token).await?;
+    let mut item = if Uuid::parse_str(&result.id).ok() == Some(id) {
+        format_item(result).ok_or(ApiError(StatusCode::NOT_FOUND))?
+    } else {
+        return Err(invalid_upstream());
+    };
+    if item["kind"] == "series" {
+        let path = format!(
+            "/Items?UserId={user}&ParentId={}&Recursive=true&IncludeItemTypes=Season,Episode&Limit=100&Fields=Overview,Genres&EnableUserData=true",
+            id.simple()
+        );
+        let children: ResultPage = fetch(&path, &binding.token).await?;
+        item["children_truncated"] =
+            json!(children.total_record_count as usize > children.items.len());
+        let (seasons, episodes): (Vec<_>, Vec<_>) = children
+            .items
+            .into_iter()
+            .filter_map(format_item)
+            .partition(|child| child["kind"] == "season");
+        item["seasons"] = json!(seasons);
+        item["episodes"] = json!(episodes);
+    }
+    Ok(Json(item))
 }
 
 async fn libraries(State(media): State<Media>, headers: HeaderMap) -> Api<Json<Value>> {
@@ -305,6 +388,8 @@ pub fn routes<S: Clone + Send + Sync + 'static>(identity: Identity) -> Router<S>
     };
     Router::new()
         .route("/v1/media/items", get(catalog))
+        .route("/v1/media/home", get(home))
+        .route("/v1/media/items/{id}", get(detail))
         .route("/v1/media/libraries", get(libraries))
         .with_state(Media {
             identity,

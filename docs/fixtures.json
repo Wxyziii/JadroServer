@@ -115,10 +115,61 @@
             "provider": "jellyfin",
             "quality": null
           }
-        ]
+        ],
+        "number": null,
+        "season_number": null,
+        "progress": 0.0,
+        "played": false
       }
     ],
     "next_offset": null
+  },
+  "media_home": {
+    "continue_watching": [],
+    "recently_added": [
+      {
+        "id": "0000000000004000800000000000000a",
+        "kind": "movie",
+        "title": "Fixture Film",
+        "year": 2026,
+        "overview": "Synthetic catalogue entry.",
+        "genres": [
+          "Drama"
+        ],
+        "availability": [
+          {
+            "provider": "jellyfin",
+            "quality": null
+          }
+        ],
+        "number": null,
+        "season_number": null,
+        "progress": 0.0,
+        "played": false
+      }
+    ],
+    "featured": [
+      {
+        "id": "0000000000004000800000000000000a",
+        "kind": "movie",
+        "title": "Fixture Film",
+        "year": 2026,
+        "overview": "Synthetic catalogue entry.",
+        "genres": [
+          "Drama"
+        ],
+        "availability": [
+          {
+            "provider": "jellyfin",
+            "quality": null
+          }
+        ],
+        "number": null,
+        "season_number": null,
+        "progress": 0.0,
+        "played": false
+      }
+    ]
   },
   "family_capabilities": {
     "operator_id": "00000000-0000-4000-8000-000000000006",
