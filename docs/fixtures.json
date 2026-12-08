@@ -96,6 +96,10 @@
       }
     ]
   },
+  "media_progress": {
+    "position_ms": 2000,
+    "watched": false
+  },
   "media_catalog": {
     "items": [
       {
@@ -116,7 +120,8 @@
         "number": null,
         "season_number": null,
         "progress": 0.0,
-        "played": false
+        "played": false,
+        "favorite": false
       }
     ],
     "next_offset": null
@@ -142,7 +147,8 @@
         "number": null,
         "season_number": null,
         "progress": 0.0,
-        "played": false
+        "played": false,
+        "favorite": false
       }
     ],
     "featured": [
@@ -164,7 +170,8 @@
         "number": null,
         "season_number": null,
         "progress": 0.0,
-        "played": false
+        "played": false,
+        "favorite": false
       }
     ]
   },
