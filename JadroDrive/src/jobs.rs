@@ -396,7 +396,7 @@ async fn run(drive: &Drives, db: &SqlitePool, job: Job) -> Result<(), sqlx::Erro
             sqlx::query(
                 "UPDATE drive_copy_jobs SET state=CASE
                      WHEN state='publishing' THEN 'interrupted'
-                     WHEN cancel_requested OR EXISTS(SELECT 1 FROM operators WHERE id=actor AND disabled_at IS NOT NULL)
+                     WHEN cancel_requested OR EXISTS(SELECT 1 FROM operators WHERE id=actor AND (disabled_at IS NOT NULL OR drive_enabled=0))
                         THEN 'cancelled'
                      ELSE 'failed' END,
                  error_status=?,bytes_per_second=NULL,updated_at=unixepoch() WHERE id=? AND state IN ('running','publishing')",
@@ -438,7 +438,7 @@ async fn checkpoint_job(
          total_bytes=coalesce(?,total_bytes),sha256=coalesce(?,sha256),
          source_recycle_id=coalesce(?,source_recycle_id),bytes_per_second=?,updated_at=unixepoch()
          WHERE id=? AND state='running' AND NOT cancel_requested
-         AND EXISTS(SELECT 1 FROM operators WHERE id=actor AND disabled_at IS NULL)",
+         AND EXISTS(SELECT 1 FROM operators WHERE id=actor AND disabled_at IS NULL AND drive_enabled=1)",
     )
     .bind(phase)
     .bind(bytes)
@@ -465,8 +465,8 @@ mod tests {
     async fn only_prepublication_jobs_requeue_and_cancel_prevents_publication() {
         let db = SqlitePool::connect("sqlite::memory:").await.unwrap();
         sqlx::raw_sql(
-            "CREATE TABLE operators (id TEXT PRIMARY KEY, disabled_at INTEGER);
-             INSERT INTO operators VALUES ('operator',NULL);",
+            "CREATE TABLE operators (id TEXT PRIMARY KEY, disabled_at INTEGER, drive_enabled INTEGER NOT NULL DEFAULT 1);
+             INSERT INTO operators(id,disabled_at) VALUES ('operator',NULL);",
         )
         .execute(&db)
         .await
@@ -512,6 +512,26 @@ mod tests {
         )
         .await;
         assert!(denied.is_err());
+        sqlx::query("UPDATE operators SET drive_enabled=0 WHERE id='operator'")
+            .execute(&db)
+            .await
+            .unwrap();
+        let revoked = checkpoint_job(
+            &db,
+            "before",
+            Checkpoint::Publishing {
+                bytes: 1,
+                sha256: "digest".into(),
+                source_recycle_id: None,
+            },
+            None,
+        )
+        .await;
+        assert!(revoked.is_err());
+        sqlx::query("UPDATE operators SET drive_enabled=1 WHERE id='operator'")
+            .execute(&db)
+            .await
+            .unwrap();
         recover(&db, None).await.unwrap();
         assert_eq!(
             find(&db, "operator", "before").await.unwrap().state,
@@ -527,7 +547,7 @@ mod tests {
                 .unwrap()
                 .cancel_requested
         );
-        sqlx::query("INSERT INTO operators VALUES ('other',NULL)")
+        sqlx::query("INSERT INTO operators(id,disabled_at) VALUES ('other',NULL)")
             .execute(&db)
             .await
             .unwrap();

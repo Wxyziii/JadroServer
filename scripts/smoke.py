@@ -506,6 +506,15 @@ def smoke(directory, binaries, stack):
     assert request("/v1/account", drive_token)["groups"] == []
     request(group_url, admin, method="DELETE", status=204)
     assert request(groups, admin)["items"] == []
+    permission = f"/v1/operators/{drive_user['id']}/permissions/drive"
+    request(permission, drive_token, {"enabled":False}, method="PUT", status=403)
+    assert request(permission, admin) == {"enabled":True}
+    request(permission, admin, {"enabled":False}, method="PUT", status=204)
+    request("/v1/drive/entries", drive_token, status=403)
+    request("/v1/drive/shared", drive_token, status=403)
+    assert "drive.personal" not in request("/v1/account", drive_token)["capabilities"]
+    request(permission, admin, {"enabled":True}, method="PUT", status=204)
+    assert request("/v1/drive/entries", drive_token)["items"]
     if docker_image:
         workloads = path + "/workloads"
         def advertised():

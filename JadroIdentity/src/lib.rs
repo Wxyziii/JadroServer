@@ -29,6 +29,7 @@ mod devices;
 mod groups;
 mod invitations;
 mod notifications;
+mod permissions;
 
 /// Operator session and authorization service, shared by Core routes.
 #[derive(Clone)]
@@ -62,6 +63,7 @@ impl Identity {
             .merge(invitations::routes())
             .merge(notifications::routes())
             .merge(groups::routes())
+            .merge(permissions::routes())
             .route(
                 "/v1/machines/{machine}/credential",
                 post(credential).delete(revoke_agent),

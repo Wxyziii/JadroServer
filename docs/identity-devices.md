@@ -39,3 +39,7 @@ Administrators can list and create managed groups at /v1/groups, and rename, rep
 ## Effective account profile
 
 GET /v1/account returns the caller's identity, account type, effective module capabilities and managed group IDs. Legacy member accounts report operator so their assigned machine access remains distinguishable from household accounts. Until display names are editable, display_name equals username. Bootstrap administration reports owner and has no operator group or personal Drive access. A machine grant alone receives 403. Lists and content endpoints still enforce their resource policies. Media authorization is absent until a provider is configured.
+
+## Drive module permission
+
+Administrators can read or set an active operator's Drive access at /v1/operators/{id}/permissions/drive. PUT accepts the enabled boolean and returns 204. Existing accounts default to enabled. Disabling denies private and shared requests, removes their Drive capabilities, prevents background jobs from entering publication at the next checkpoint, and closes existing Drive event streams on their next authorization check. An operation already publishing may finish. Re-enabling restores entry subject to the current volume and workspace policies. Other account modules and session credentials are unaffected. Core audits both changes.

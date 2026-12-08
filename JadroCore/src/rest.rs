@@ -215,7 +215,7 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
     }
     let (username, groups) = if identity {
         capabilities.push("devices.self");
-        if core.drive.is_some() {
+        if core.drive.is_some() && core.identity.drive_allowed(&id).await? {
             capabilities.extend(["drive.personal", "drive.shared"]);
         }
         let username: String =
@@ -251,7 +251,7 @@ async fn account_capabilities(State(core): State<Core>, headers: HeaderMap) -> A
         "operator_id":operator,
         "account_template":template,
         "permissions":{
-            "drive":core.drive.is_some() && operator != "bootstrap-admin",
+            "drive":core.drive.is_some() && core.identity.drive_allowed(&operator).await?,
             "media":false,
             "infrastructure":infrastructure,
             "administration":admin
