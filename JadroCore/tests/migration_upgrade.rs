@@ -5,7 +5,11 @@ use sqlx::{migrate::Migrator, sqlite::SqlitePoolOptions};
 #[tokio::test]
 async fn upgrades_phase_one_and_phase_two_without_losing_existing_records() {
     let combined = &jadro_database::MIGRATOR;
-    for applied_versions in [&[1][..], &[1, 2, 3, 5][..]] {
+    for applied_versions in [
+        &[1][..],
+        &[1, 2, 3, 5][..],
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9][..],
+    ] {
         let previous = Migrator {
             migrations: Cow::Owned(
                 combined
@@ -39,6 +43,15 @@ async fn upgrades_phase_one_and_phase_two_without_losing_existing_records() {
             .await
             .unwrap();
         }
+        if applied_versions.contains(&9) {
+            sqlx::raw_sql(
+                "INSERT INTO operators(id,username,role,password_hash) VALUES('legacy','legacy','member','existing-password-hash');
+                 INSERT INTO sessions(token_hash,operator_id,expires_at) VALUES('existing-session-hash','legacy',2000000000);",
+            )
+            .execute(&db)
+            .await
+            .unwrap();
+        }
         combined.run(&db).await.unwrap();
         combined.run(&db).await.unwrap();
 
@@ -63,13 +76,26 @@ async fn upgrades_phase_one_and_phase_two_without_losing_existing_records() {
                 .unwrap();
             assert_eq!(target, "existing.service");
         }
+        if applied_versions.contains(&9) {
+            let legacy: (String, i64, Option<String>) = sqlx::query_as(
+                "SELECT password_hash,expires_at,device_id FROM sessions JOIN operators
+                 ON operators.id=sessions.operator_id WHERE token_hash='existing-session-hash'",
+            )
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            assert_eq!(
+                legacy,
+                ("existing-password-hash".into(), 2_000_000_000, None)
+            );
+        }
         let versions: Vec<i64> = sqlx::query_scalar(
             "SELECT version FROM _sqlx_migrations WHERE success ORDER BY version",
         )
         .fetch_all(&db)
         .await
         .unwrap();
-        assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
             .fetch_one(&db)
             .await

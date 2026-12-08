@@ -234,6 +234,36 @@ def smoke(directory, binaries, stack):
     drive = "/v1/drive"
     drive_user = request("/v1/operators", admin, {"username": "drive-user", "password": password, "role": "member"}, status=201)
     drive_token = request("/v1/session", body={"username": drive_user["username"], "password": password})["token"]
+    device_login = credentials | {"device": {"name": "Smoke PC"}}
+    request("/v1/session", body=device_login | {"browser": True}, status=400)
+    trusted = request("/v1/session", body=device_login)
+    assert trusted["expires_in_seconds"] == 28800
+    assert trusted["refresh_expires_in_seconds"] == lifetime
+    assert [item["id"] for item in request("/v1/devices", native)["items"]] == [trusted["device_id"]]
+    request("/v1/devices", operator["token"], status=403)
+    assert request("/v1/devices", drive_token)["items"] == []
+    assert len(request("/v1/devices", admin)["items"]) == 1
+    device_path = "/v1/devices/" + trusted["device_id"]
+    request(device_path, drive_token, method="DELETE", status=404)
+    refresh_payload = {"refresh_token": trusted["refresh_token"]}
+    request("/v1/session/refresh", body=refresh_payload, extra={"Origin": origin}, status=403)
+    renewed = request("/v1/session/refresh", body=refresh_payload)
+    assert renewed["device_id"] == trusted["device_id"]
+    assert renewed["refresh_token"] != trusted["refresh_token"]
+    request(path + "/telemetry", trusted["token"], status=403)
+    request(path + "/telemetry", renewed["token"])
+    request("/v1/session/refresh", body=refresh_payload, status=401)
+    request(path + "/telemetry", renewed["token"], status=403)
+    request("/v1/session/refresh", body={"refresh_token": renewed["refresh_token"]}, status=401)
+    assert request("/v1/devices", native)["items"] == []
+    assert any(item["action"] == "device.refresh_reused" and item["target"] == trusted["device_id"]
+               for item in request("/v1/audit?order=desc&limit=10", admin)["items"])
+
+    revoked = request("/v1/session", body=device_login)
+    request("/v1/devices/" + revoked["device_id"], native, method="DELETE", status=204)
+    request("/v1/session/refresh", body={"refresh_token": revoked["refresh_token"]}, status=401)
+    disabled_device = request("/v1/session", body=device_login)
+
     request(drive + "/entries", token=admin, status=403)
     request(drive + "/directories", drive_token, {"path": "docs"}, status=201)
     request(drive + "/directories", drive_token, {"path": "../outside"}, status=400)
@@ -272,6 +302,7 @@ def smoke(directory, binaries, stack):
     request(path + "/telemetry", native, status=403)
     request(f"/v1/operators/{member['id']}", admin, method="DELETE", status=204)
     request("/v1/session", body=credentials, status=401)
+    request("/v1/session/refresh", body={"refresh_token": disabled_device["refresh_token"]}, status=401)
     job_path = path + "/jobs/" + queued["id"]
     stop(core)
     core = launch("jadro-core")

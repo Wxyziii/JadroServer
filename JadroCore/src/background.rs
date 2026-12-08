@@ -61,6 +61,7 @@ pub(super) async fn maintain(db: SqlitePool, retention_seconds: i64, audit_secon
             "DELETE FROM enrollment WHERE expires_at<unixepoch()",
             "DELETE FROM grants WHERE expires_at<unixepoch()",
             "DELETE FROM sessions WHERE expires_at<unixepoch()",
+            "DELETE FROM identity_devices WHERE expires_at<=unixepoch()",
             "DELETE FROM service_status WHERE last_seen < unixepoch()-?",
             "DELETE FROM notifications WHERE id IN (SELECT id FROM notifications WHERE recorded_at < unixepoch()-? LIMIT 10000)",
             "DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE at < unixepoch()-? LIMIT 10000)",

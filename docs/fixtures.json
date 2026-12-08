@@ -47,6 +47,27 @@
     "role": "member",
     "expires_in_seconds": 15552000
   },
+  "trusted_device_session": {
+    "operator_id": "00000000-0000-4000-8000-000000000003",
+    "role": "member",
+    "token": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "expires_in_seconds": 28800,
+    "device_id": "00000000-0000-4000-8000-000000000004",
+    "refresh_token": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "refresh_expires_in_seconds": 15552000
+  },
+  "trusted_devices": {
+    "items": [
+      {
+        "id": "00000000-0000-4000-8000-000000000004",
+        "operator_id": "00000000-0000-4000-8000-000000000003",
+        "name": "Fixture desktop",
+        "created_at": 1796515200,
+        "last_used_at": 1796515200,
+        "expires_at": 1812067200
+      }
+    ]
+  },
   "notification_event": {
     "type": "notification.created",
     "machine_id": "00000000-0000-4000-8000-000000000001",

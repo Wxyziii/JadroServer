@@ -24,6 +24,8 @@ use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
+mod devices;
+
 /// Operator session and authorization service, shared by Core routes.
 #[derive(Clone)]
 pub struct Identity {
@@ -51,6 +53,7 @@ impl Identity {
                 put(assign).delete(unassign),
             )
             .route("/v1/session", post(login).delete(logout))
+            .merge(devices::routes())
             .route(
                 "/v1/machines/{machine}/credential",
                 post(credential).delete(revoke_agent),
@@ -304,6 +307,7 @@ struct Login {
     password: String,
     #[serde(default)]
     browser: bool,
+    device: Option<devices::DeviceInput>,
 }
 
 async fn login(
@@ -311,6 +315,11 @@ async fn login(
     headers: HeaderMap,
     Json(input): Json<Login>,
 ) -> Api<Response> {
+    if let Some(device) = &input.device
+        && (input.browser || headers.contains_key(header::ORIGIN) || !device.valid())
+    {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
     if input.browser {
         check_origin(&identity.login, &headers)?;
     }
@@ -344,18 +353,39 @@ async fn login(
     })
     .await
     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-    let (id, role, _) = record
+    let (id, role, password_hash) = record
         .filter(|_| verified)
         .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
     let key = token();
     let mut tx = identity.db.begin().await?;
+    if let Some(device) = input.device {
+        // Begin with a write to serialize against account changes without changing account data.
+        sqlx::query("DELETE FROM identity_devices WHERE operator_id=? AND expires_at<=unixepoch()")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        let unchanged: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM operators WHERE id=? AND password_hash=? AND disabled_at IS NULL)",
+        )
+        .bind(&id)
+        .bind(&password_hash)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !unchanged {
+            return Err(ApiError(StatusCode::UNAUTHORIZED));
+        }
+        let session = devices::register(&mut tx, id, role, device).await?;
+        tx.commit().await?;
+        return Ok(Json(session).into_response());
+    }
     let issued = sqlx::query(
         "INSERT INTO sessions(token_hash,operator_id,expires_at)
-        SELECT ?,id,unixepoch()+? FROM operators WHERE id=? AND disabled_at IS NULL",
+        SELECT ?,id,unixepoch()+? FROM operators WHERE id=? AND password_hash=? AND disabled_at IS NULL",
     )
     .bind(digest(&key))
     .bind(LIFETIME)
     .bind(&id)
+    .bind(&password_hash)
     .execute(&mut *tx)
     .await?;
     if issued.rows_affected() == 0 {
@@ -392,13 +422,20 @@ async fn login(
 async fn logout(State(identity): State<Identity>, headers: HeaderMap) -> Api<Response> {
     let hash = Identity::header_hash(&headers)?;
     let mut tx = identity.db.begin().await?;
-    if let Some(id) = sqlx::query_scalar::<_, String>(
-        "DELETE FROM sessions WHERE token_hash=? RETURNING operator_id",
+    if let Some((id, device)) = sqlx::query_as::<_, (String, Option<String>)>(
+        "DELETE FROM sessions WHERE token_hash=? RETURNING operator_id,device_id",
     )
     .bind(hash)
     .fetch_optional(&mut *tx)
     .await?
     {
+        if let Some(device) = device {
+            sqlx::query("DELETE FROM identity_devices WHERE id=?")
+                .bind(&device)
+                .execute(&mut *tx)
+                .await?;
+            audit(&mut tx, &id, "device.revoked", &device).await?;
+        }
         audit(&mut tx, &id, "session.revoked", &id).await?;
     }
     tx.commit().await?;
@@ -430,6 +467,10 @@ async fn disable(
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
     sqlx::query("DELETE FROM sessions WHERE operator_id=?")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM identity_devices WHERE operator_id=?")
         .bind(&id)
         .execute(&mut *tx)
         .await?;
