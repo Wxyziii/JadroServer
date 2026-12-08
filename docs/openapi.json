@@ -322,6 +322,170 @@
         }
       }
     },
+    "/v1/media/home": {
+      "get": {
+        "operationId": "getMediaHome",
+        "responses": {
+          "200": {
+            "description": "Personal media home",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaHome"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operator or library access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Invalid media provider response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Media provider or bindings unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Media provider timed out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/media/items/{id}": {
+      "get": {
+        "operationId": "getMediaItem",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Media item",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid item ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Inaccessible or missing item",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operator or library access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Invalid media provider response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Media provider or bindings unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Media provider timed out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/media/items": {
       "get": {
         "operationId": "listMediaItems",
@@ -6470,6 +6634,113 @@
           }
         }
       },
+      "MediaItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "year",
+          "overview",
+          "genres",
+          "availability",
+          "number",
+          "season_number",
+          "progress",
+          "played"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "overview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "genres": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "availability": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "provider",
+                "quality"
+              ],
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "enum": [
+                    "jellyfin"
+                  ]
+                },
+                "quality": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "number": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "season_number": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "progress": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "played": {
+            "type": "boolean"
+          },
+          "seasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItem"
+            }
+          },
+          "episodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItem"
+            }
+          },
+          "children_truncated": {
+            "type": "boolean"
+          }
+        }
+      },
       "MediaItemPage": {
         "type": "object",
         "required": [
@@ -6480,69 +6751,7 @@
           "items": {
             "type": "array",
             "items": {
-              "type": "object",
-              "required": [
-                "id",
-                "kind",
-                "title",
-                "year",
-                "overview",
-                "genres",
-                "availability"
-              ],
-              "properties": {
-                "id": {
-                  "type": "string"
-                },
-                "kind": {
-                  "type": "string"
-                },
-                "title": {
-                  "type": "string"
-                },
-                "year": {
-                  "type": [
-                    "integer",
-                    "null"
-                  ]
-                },
-                "overview": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "genres": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "availability": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "required": [
-                      "provider",
-                      "quality"
-                    ],
-                    "properties": {
-                      "provider": {
-                        "type": "string",
-                        "enum": [
-                          "jellyfin"
-                        ]
-                      },
-                      "quality": {
-                        "type": [
-                          "string",
-                          "null"
-                        ]
-                      }
-                    }
-                  }
-                }
-              }
+              "$ref": "#/components/schemas/MediaItem"
             }
           },
           "next_offset": {
@@ -6550,6 +6759,34 @@
               "integer",
               "null"
             ]
+          }
+        }
+      },
+      "MediaHome": {
+        "type": "object",
+        "required": [
+          "continue_watching",
+          "recently_added",
+          "featured"
+        ],
+        "properties": {
+          "continue_watching": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItem"
+            }
+          },
+          "recently_added": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItem"
+            }
+          },
+          "featured": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItem"
+            }
           }
         }
       },
