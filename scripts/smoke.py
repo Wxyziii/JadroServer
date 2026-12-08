@@ -10,7 +10,6 @@ import secrets
 import socket
 import sqlite3
 import ssl
-import sqlite3
 import struct
 import subprocess
 import sys
@@ -283,6 +282,11 @@ def smoke(directory, binaries, stack):
     assert paired["operator_id"] == member["id"] and paired["role"] == "member"
     request(redeem, body=payload, status=401)
     request("/v1/session", paired["token"], method="DELETE", status=204)
+    concurrent = request(invites, native, {"name":"Concurrent phone"}, status=201)
+    concurrent_payload = {"invitation_token": concurrent["invitation_token"]}
+    with ThreadPoolExecutor(max_workers=2) as tasks:
+        attempts = [tasks.submit(request, redeem, body=concurrent_payload, status=(200, 401)) for _ in range(2)]
+        assert sorted(attempt.result() for attempt in attempts) == [200, 401]
     pending = request(invites, native, {"name":"Pending phone"}, status=201)
     request(invites + "/" + pending["id"], native, method="DELETE", status=204)
     request(redeem, body={"invitation_token": pending["invitation_token"]}, status=401)
