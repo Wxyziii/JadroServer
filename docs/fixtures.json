@@ -111,6 +111,13 @@
       }
     ]
   },
+  "media_genres": {
+    "items": [
+      "Documentary",
+      "Drama"
+    ],
+    "next_offset": null
+  },
   "media_playback": {
     "id": "00000000-0000-4000-8000-000000000010",
     "url": "/v1/media/playback/00000000-0000-4000-8000-000000000010/stream",

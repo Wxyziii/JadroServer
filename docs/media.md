@@ -21,3 +21,8 @@ PUT and DELETE /v1/media/list/{id} set or clear the item as a favorite. GET /v1/
 POST /v1/media/playback with item_id starts a 15-minute session for a visible movie or episode. The response contains id, a relative url, mode direct, and expires_in_seconds. Resolve url against the authenticated Core origin and carry the same operator authorization on every GET, HEAD and seek. The URL alone conveys no access, so a player that cannot send authorization must use an authenticated transport. GET and HEAD accept a single HTTP byte Range and preserve the upstream length and range headers. Start a fresh session on expiry or after a Core restart. DELETE /v1/media/playback/{id} cancels the session. Open responses recheck authorization and library visibility periodically. Use the existing progress endpoint for resume position and watched state.
 
 This route brokers original video bytes. Remuxing, transcoding, and audio/subtitle track discovery require subsequent contracts. Direct Play uses the client's supported codecs.
+
+
+## Genre and episode discovery
+
+GET /v1/media/genres?library={id} lists the available genre names in one visible library. Pass a library ID from GET /v1/media/libraries, then follow next_offset until it is null. Each name can be sent as genre to GET /v1/media/items. Episodes include series_id and series_name where the provider supplies them. These reads add no Protobuf or WebSocket messages.

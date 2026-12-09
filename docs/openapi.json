@@ -254,6 +254,94 @@
         }
       }
     },
+    "/v1/media/genres": {
+      "get": {
+        "operationId": "listMediaGenres",
+        "parameters": [
+          {
+            "name": "library",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 30
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Genres in the selected visible media library",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_offset"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "next_offset": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid library UUID or paging parameters"
+          },
+          "401": {
+            "description": "Missing session"
+          },
+          "403": {
+            "description": "Media access denied"
+          },
+          "404": {
+            "description": "Inaccessible or missing library"
+          },
+          "502": {
+            "description": "Invalid provider response"
+          },
+          "503": {
+            "description": "Media provider unavailable"
+          },
+          "504": {
+            "description": "Media provider timed out"
+          }
+        }
+      }
+    },
     "/v1/media/libraries": {
       "get": {
         "operationId": "listMediaLibraries",
@@ -7608,6 +7696,20 @@
               "integer",
               "null"
             ]
+          },
+          "series_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Provider-scoped series identifier for an episode when available"
+          },
+          "series_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Series name for an episode when available"
           },
           "progress": {
             "type": [
