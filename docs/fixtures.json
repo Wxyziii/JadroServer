@@ -87,7 +87,8 @@
       "drive.shared",
       "photos.favorites",
       "photos.albums",
-      "photos.heic"
+      "photos.heic",
+      "drive.archive"
     ],
     "groups": [
       "00000000-0000-4000-8000-000000000007"
@@ -732,6 +733,27 @@
       "content_type": "image/png",
       "width": 256,
       "height": 144
+    }
+  },
+  "drive_folder_archive": {
+    "path": "docs",
+    "content_type": "application/x-tar",
+    "file_name": "folder.tar",
+    "members": [
+      {
+        "path": "empty",
+        "type": "directory"
+      },
+      {
+        "path": "report.txt",
+        "type": "file",
+        "size": 12
+      }
+    ],
+    "limits": {
+      "bytes": 33554432,
+      "entries": 2048,
+      "depth": 16
     }
   }
 }

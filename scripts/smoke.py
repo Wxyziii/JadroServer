@@ -3,7 +3,9 @@ import base64
 import contextlib
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import io
 import json
+import tarfile
 import os
 from pathlib import Path
 import secrets
@@ -396,6 +398,27 @@ def smoke(directory, binaries, stack):
     assert completed["Jadro-File-SHA256"] == checksum
     data = request(drive + "/files?path=docs/report.txt", drive_token, raw=True)
     assert data == b"hello world!"
+    archive_url = drive + "/archive?path=docs"
+    request(archive_url, status=401)
+    request(drive + "/archive?path=../outside", drive_token, status=400)
+    request(drive + "/archive?path=missing-folder", drive_token, status=404)
+    request(drive + "/directories", drive_token, {"path":"docs/empty"}, status=201)
+    archive, archive_headers = request(archive_url, drive_token, raw=True, with_headers=True)
+    assert archive_headers["Content-Type"] == "application/x-tar"
+    assert archive_headers["Content-Disposition"] == 'attachment; filename="folder.tar"'
+    assert archive_headers["Cache-Control"] == "no-store"
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as decoded:
+        assert decoded.getnames() == ["empty","report.txt"]
+        assert decoded.getmember("empty").isdir()
+        assert decoded.extractfile("report.txt").read() == b"hello world!"
+    large_fixture = directory / "drive" / "users" / drive_user["id"] / "files" / "docs" / "oversized.fixture"
+    with large_fixture.open("wb") as large:
+        large.truncate(32 * 1024 * 1024 + 1)
+    try:
+        request(archive_url, drive_token, status=413)
+    finally:
+        large_fixture.unlink()
+
     data, range_headers = request(drive + "/files?path=docs/report.txt&sha256=true", drive_token,
                                   extra={"Range": "bytes=6-10"}, status=206, raw=True, with_headers=True)
     assert data == b"world" and range_headers["Content-Range"] == "bytes 6-10/12"
@@ -507,7 +530,7 @@ def smoke(directory, binaries, stack):
     group_url = groups + "/" + group["id"]
     account = request("/v1/account", drive_token)
     assert account == {"id":drive_user["id"],"username":"drive-user","display_name":"drive-user",
-                       "account_type":"family","capabilities":["devices.self","media.request","drive.personal","drive.shared","photos.favorites","photos.albums","photos.heic"],
+                       "account_type":"family","capabilities":["devices.self","media.request","drive.personal","drive.shared","photos.favorites","photos.albums","photos.heic","drive.archive"],
                        "groups":[group["id"]]}
     request("/v1/account", operator["token"], status=403)
     assert request("/v1/account", admin)["account_type"] == "owner"

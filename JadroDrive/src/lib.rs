@@ -1,5 +1,6 @@
 //! Jadro Drive storage and HTTP APIs. The embedding server owns operator authentication.
 
+mod archive;
 mod directory_transfer;
 mod error;
 mod events;
@@ -147,6 +148,10 @@ where
             get(shared::preview::<A>),
         )
         .route(
+            "/v1/drive/shared/{workspace}/archive",
+            get(shared::archive::<A>),
+        )
+        .route(
             "/v1/drive/shared/{workspace}/thumbnail",
             get(shared::thumbnail::<A>),
         )
@@ -185,6 +190,7 @@ where
         .route("/v1/drive/events", get(events::stream::<A>))
         .route("/v1/drive/files", get(transfer::download::<A>))
         .route("/v1/drive/preview", get(transfer::preview::<A>))
+        .route("/v1/drive/archive", get(archive::download::<A>))
         .route("/v1/drive/thumbnail", get(thumbnail::thumbnail::<A>))
         .route("/v1/drive/directories", post(operations::mkdir::<A>))
         .route(

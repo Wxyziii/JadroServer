@@ -263,6 +263,25 @@ pub(crate) async fn download<A: DriveAuth>(
     transfer::download(state, headers, Query(query)).await
 }
 
+pub(crate) async fn archive<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path(workspace): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<crate::paths::Location>,
+) -> Api<Response> {
+    let (mut drive, original, key, actor) =
+        authorize(&state, &headers, &workspace, Access::Read).await?;
+    drive.quota = original.quota_bytes;
+    let mut scope = state.clone();
+    scope.scope = Some(SharedScope { drive, key, actor });
+    let response = crate::archive::download(State(scope), headers.clone(), Query(query)).await?;
+    let (_, current, _, _) = authorize(&state, &headers, &workspace, Access::Read).await?;
+    if original.volume != current.volume {
+        return Err(ApiError(StatusCode::CONFLICT));
+    }
+    Ok(response)
+}
+
 pub(crate) async fn search<A: DriveAuth>(
     State(state): State<DriveState<A>>,
     Path(workspace): Path<String>,
