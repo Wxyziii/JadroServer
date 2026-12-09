@@ -7,6 +7,7 @@ use axum::{
 use std::{sync::Arc, time::Instant};
 use tokio::sync::{Mutex, mpsc};
 
+static CONVERTED_STREAMS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 const LIFETIME: Duration = Duration::from_secs(900);
 
 #[derive(Clone, Default)]
@@ -17,6 +18,8 @@ struct Session {
     actor: String,
     item: Uuid,
     expires: Instant,
+    upstream_path: String,
+    mode: Mode,
 }
 
 impl Sessions {
@@ -31,10 +34,210 @@ impl Sessions {
     }
 }
 
+#[derive(Clone, Copy, Default, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Mode {
+    #[default]
+    Direct,
+    Remux,
+    Transcode,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct PlaybackInfo {
+    media_sources: Vec<Source>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Source {
+    id: String,
+    supports_direct_play: bool,
+    supports_direct_stream: bool,
+    supports_transcoding: bool,
+    #[serde(default)]
+    media_streams: Vec<Track>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Track {
+    index: u32,
+    #[serde(rename = "Type")]
+    kind: String,
+    codec: Option<String>,
+    language: Option<String>,
+    display_title: Option<String>,
+    is_default: Option<bool>,
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+async fn source(binding: &Binding, item: Uuid) -> Api<Source> {
+    let route = format!(
+        "/Items/{}/PlaybackInfo?UserId={}",
+        item.simple(),
+        binding.jellyfin_user_id
+    );
+    let info: PlaybackInfo = fetch(&route, &binding.token).await?;
+    info.media_sources
+        .into_iter()
+        .next()
+        .ok_or(ApiError(StatusCode::UNSUPPORTED_MEDIA_TYPE))
+}
+
+async fn options(
+    State(media): State<Media>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Api<Json<Value>> {
+    let binding = media.grant(&headers).await?;
+    let item = Uuid::parse_str(&id).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
+    if !matches!(
+        visible_item(&binding, item).await?.kind.as_str(),
+        "Movie" | "Episode"
+    ) {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    let source = source(&binding, item).await?;
+    let tracks: Vec<_> = source.media_streams.into_iter().filter_map(|track| {
+        let kind = match track.kind.as_str() {
+            "Video" => "video", "Audio" => "audio", "Subtitle" => "subtitle", _ => return None,
+        };
+        Some(json!({"index":track.index,"kind":kind,"codec":track.codec,
+            "language":track.language,"title":track.display_title,"default":track.is_default.unwrap_or(false)}))
+    }).collect();
+    let modes: Vec<_> = [
+        (Mode::Direct, source.supports_direct_play),
+        (Mode::Remux, source.supports_direct_stream),
+        (Mode::Transcode, source.supports_transcoding),
+    ]
+    .into_iter()
+    .filter_map(|(mode, supported)| supported.then_some(mode))
+    .collect();
+    Ok(Json(json!({"modes":modes,"tracks":tracks,
+        "quality_heights":if source.supports_transcoding {vec![240,480,720,1080]} else {vec![]}})))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Start {
     item_id: String,
+    #[serde(default)]
+    mode: Mode,
+    max_height: Option<u32>,
+    start_ms: Option<u64>,
+    audio_index: Option<u32>,
+    subtitle_index: Option<u32>,
+}
+
+async fn upstream_path(
+    binding: &Binding,
+    id: Uuid,
+    session_id: Uuid,
+    input: Start,
+    item: &Item,
+) -> Api<String> {
+    if input.mode == Mode::Direct {
+        if input.max_height.is_some()
+            || input.start_ms.is_some()
+            || input.audio_index.is_some()
+            || input.subtitle_index.is_some()
+        {
+            return Err(ApiError(StatusCode::BAD_REQUEST));
+        }
+        return Ok(format!("/Videos/{}/stream?Static=true", id.simple()));
+    }
+    let source = source(binding, id).await?;
+    let source_id =
+        Uuid::parse_str(&source.id).map_err(|_| ApiError(StatusCode::UNSUPPORTED_MEDIA_TYPE))?;
+    if input.mode == Mode::Remux && !source.supports_direct_stream
+        || input.mode == Mode::Transcode && !source.supports_transcoding
+    {
+        return Err(ApiError(StatusCode::UNSUPPORTED_MEDIA_TYPE));
+    }
+    let audio = input.audio_index;
+    let subtitle = input.subtitle_index;
+    for (kind, selected) in [("Audio", audio), ("Subtitle", subtitle)] {
+        if let Some(index) = selected
+            && !source
+                .media_streams
+                .iter()
+                .any(|track| track.index == index && track.kind == kind)
+        {
+            return Err(ApiError(StatusCode::BAD_REQUEST));
+        }
+    }
+    let ticks = input
+        .start_ms
+        .unwrap_or_default()
+        .checked_mul(10_000)
+        .ok_or(ApiError(StatusCode::BAD_REQUEST))?;
+    if ticks > 0 && item.run_time_ticks.is_none_or(|duration| ticks >= duration) {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    let mut params = url::form_urlencoded::Serializer::new(String::new());
+    params.append_pair("MediaSourceId", &source_id.simple().to_string());
+    // Jellyfin uses PlaySessionId in its output cache key. Keep variants and accounts isolated.
+    params.append_pair("PlaySessionId", &session_id.simple().to_string());
+    if let Some(index) = audio {
+        params.append_pair("AudioStreamIndex", &index.to_string());
+    }
+    if ticks > 0 {
+        params.append_pair("StartTimeTicks", &ticks.to_string());
+    }
+    let extension = if input.mode == Mode::Transcode {
+        let height = input.max_height.unwrap_or(720);
+        let rate = match height {
+            240 => "500000",
+            480 => "1800000",
+            720 => "3500000",
+            1080 => "6000000",
+            _ => return Err(ApiError(StatusCode::BAD_REQUEST)),
+        };
+        let video = source
+            .media_streams
+            .iter()
+            .find(|track| track.kind == "Video")
+            .ok_or(ApiError(StatusCode::UNSUPPORTED_MEDIA_TYPE))?;
+        let (width, source_height) = video
+            .width
+            .zip(video.height)
+            .filter(|(width, height)| *width >= 2 && *height >= 2)
+            .ok_or(ApiError(StatusCode::UNSUPPORTED_MEDIA_TYPE))?;
+        let max_width = (u64::from(width) * u64::from(height.min(source_height))
+            / u64::from(source_height))
+        .max(2);
+        params.extend_pairs([
+            ("VideoCodec", "h264"),
+            ("AudioCodec", "aac"),
+            ("EnableAutoStreamCopy", "false"),
+            ("AllowVideoStreamCopy", "false"),
+            ("AllowAudioStreamCopy", "false"),
+            ("MaxHeight", &height.to_string()),
+            ("MaxWidth", &max_width.to_string()),
+            ("VideoBitRate", rate),
+            ("AudioBitRate", "128000"),
+        ]);
+        if let Some(index) = subtitle {
+            params
+                .append_pair("SubtitleStreamIndex", &index.to_string())
+                .append_pair("SubtitleMethod", "Encode");
+        }
+        "mp4"
+    } else {
+        if input.max_height.is_some() || subtitle.is_some() {
+            return Err(ApiError(StatusCode::BAD_REQUEST));
+        }
+        params.extend_pairs([("VideoCodec", "copy"), ("AudioCodec", "copy")]);
+        "mkv"
+    };
+    Ok(format!(
+        "/Videos/{}/stream.{extension}?{}",
+        id.simple(),
+        params.finish()
+    ))
 }
 
 async fn actor(media: &Media, headers: &HeaderMap) -> Api<String> {
@@ -54,12 +257,13 @@ async fn start(
     let actor = actor(&media, &headers).await?;
     let binding = media.grant(&headers).await?;
     let item = Uuid::parse_str(&input.item_id).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
-    if !matches!(
-        visible_item(&binding, item).await?.kind.as_str(),
-        "Movie" | "Episode"
-    ) {
+    let visible = visible_item(&binding, item).await?;
+    if !matches!(visible.kind.as_str(), "Movie" | "Episode") {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
+    let mode = input.mode;
+    let id = Uuid::new_v4();
+    let upstream_path = upstream_path(&binding, item, id, input, &visible).await?;
     let mut sessions = media.sessions.0.lock().await;
     sessions.retain(|_, session| session.expires > Instant::now());
     if sessions.len() >= 128
@@ -71,20 +275,21 @@ async fn start(
     {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
     }
-    let id = Uuid::new_v4();
     sessions.insert(
         id,
         Session {
             actor,
             item,
             expires: Instant::now() + LIFETIME,
+            upstream_path,
+            mode,
         },
     );
     Ok((
         StatusCode::CREATED,
         Json(json!({
             "id":id.to_string(), "url":format!("/v1/media/playback/{id}/stream"),
-            "mode":"direct", "expires_in_seconds":LIFETIME.as_secs()
+            "mode":mode, "expires_in_seconds":LIFETIME.as_secs()
         })),
     ))
 }
@@ -145,6 +350,19 @@ async fn stream(
         })
         .transpose()?;
 
+    if session.mode != Mode::Direct && range.is_some() {
+        return Err(ApiError(StatusCode::RANGE_NOT_SATISFIABLE));
+    }
+
+    let converted_slot = if session.mode == Mode::Direct {
+        None
+    } else {
+        Some(
+            CONVERTED_STREAMS
+                .try_acquire()
+                .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?,
+        )
+    };
     let (response, driver) = timeout(Duration::from_secs(10), async {
         let socket = TcpStream::connect(UPSTREAM)
             .await
@@ -157,11 +375,9 @@ async fn stream(
         }));
         let mut request = Request::builder()
             .method(method)
-            .uri(format!(
-                "/Videos/{}/stream?Static=true",
-                session.item.simple()
-            ))
+            .uri(session.upstream_path.as_str())
             .header("host", UPSTREAM)
+            .header(header::USER_AGENT, "JadroServer/1")
             .header("connection", "close")
             .header(
                 "authorization",
@@ -221,6 +437,7 @@ async fn stream(
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(1);
     tokio::spawn(async move {
         let _driver = driver;
+        let _converted_slot = converted_slot;
         let mut check = tokio::time::interval(Duration::from_secs(5));
         loop {
             tokio::select! {
@@ -261,6 +478,7 @@ async fn stream(
 pub(super) fn routes() -> Router<Media> {
     Router::new()
         .route("/v1/media/playback", post(start))
+        .route("/v1/media/items/{id}/playback-options", get(options))
         .route("/v1/media/playback/{id}", axum::routing::delete(cancel))
         .route("/v1/media/playback/{id}/stream", get(stream))
 }
