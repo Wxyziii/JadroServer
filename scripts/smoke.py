@@ -132,8 +132,16 @@ def smoke(directory, binaries, stack):
         templates.write_text(json.dumps({"test-pause": approved, "test-compose": approved | {"engine": "compose"}}))
         env["JADRO_DOCKER_TEMPLATES"] = str(templates)
     tls = ssl.create_default_context(cafile=str(ca))
+    next_connection = 0.0
 
     def request(path, token=None, body=None, method=None, status=200, extra=None, with_headers=False, raw=False):
+        # urllib opens a TLS connection for every call. Leave room for the other
+        # smoke clients under Core's budget of 100 connections per peer per 10 seconds.
+        nonlocal next_connection
+        delay = next_connection - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        next_connection = time.monotonic() + 0.12
         headers = {"Content-Type": "application/json"} | (extra or {})
         if token:
             headers["Authorization"] = "Bearer " + token
