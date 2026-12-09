@@ -1,0 +1,368 @@
+use super::photos::{Photos, database_error};
+use crate::{
+    DriveAuth, Drives,
+    error::{Api, ApiError, fs_error},
+    paths::{checked_path, open_directory, open_file, parent},
+};
+use axum::{
+    Json,
+    extract::{Query, State},
+    http::{HeaderMap, StatusCode},
+};
+use cap_fs_ext::DirExt;
+use cap_std::fs::{Dir, Metadata};
+use image::{ImageFormat, ImageReader};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::{FromRow, SqlitePool};
+use std::{
+    collections::BTreeMap,
+    io::{Cursor, Read},
+    time::{Duration, UNIX_EPOCH},
+};
+
+const MAX_ENTRIES: usize = 10_000;
+const MAX_DEPTH: usize = 16;
+const HEADER_BYTES: u64 = 512 * 1024;
+
+#[derive(FromRow)]
+struct Root {
+    operator_id: String,
+    volume: String,
+    root: String,
+    revision: i64,
+}
+
+#[derive(FromRow)]
+struct Photo {
+    id: String,
+    volume: String,
+    path: String,
+    size: i64,
+    modified: i64,
+    modified_nanos: i64,
+    width: u32,
+    height: u32,
+}
+
+fn signature(metadata: &Metadata) -> Option<(i64, i64, i64)> {
+    let modified = metadata
+        .modified()
+        .ok()?
+        .into_std()
+        .duration_since(UNIX_EPOCH)
+        .ok()?;
+    Some((
+        i64::try_from(metadata.len()).ok()?,
+        i64::try_from(modified.as_secs()).ok()?,
+        i64::from(modified.subsec_nanos()),
+    ))
+}
+
+fn dimensions(dir: &Dir, name: &str) -> Option<(u32, u32)> {
+    let mut bytes = Vec::new();
+    open_file(dir, name)
+        .ok()?
+        .take(HEADER_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let image = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    if !matches!(image.format(), Some(ImageFormat::Jpeg | ImageFormat::Png)) {
+        return None;
+    }
+    image.into_dimensions().ok()
+}
+
+struct Scan<'a> {
+    actor: &'a str,
+    volume: &'a str,
+    remaining: usize,
+    previous: BTreeMap<String, Photo>,
+    changed: Vec<Photo>,
+}
+
+impl Scan<'_> {
+    fn visit(&mut self, directory: &Dir, prefix: &str, depth: usize) -> Api<()> {
+        if depth > MAX_DEPTH {
+            return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
+        }
+        for entry in directory.entries().map_err(fs_error)? {
+            self.remaining = self
+                .remaining
+                .checked_sub(1)
+                .ok_or(ApiError(StatusCode::PAYLOAD_TOO_LARGE))?;
+            let entry = entry.map_err(fs_error)?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if checked_path(&name, false).is_err() {
+                continue;
+            }
+            let path = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if path.len() > 1024 {
+                continue;
+            }
+            let metadata = directory.symlink_metadata(&name).map_err(fs_error)?;
+            if metadata.is_dir() {
+                let child = directory.open_dir_nofollow(&name).map_err(fs_error)?;
+                self.visit(&child, &path, depth + 1)?;
+                continue;
+            }
+            if !metadata.is_file()
+                || !matches!(
+                    name.rsplit('.')
+                        .next()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "jpg" | "jpeg" | "png"
+                )
+            {
+                continue;
+            }
+            #[cfg(unix)]
+            {
+                use cap_std::fs::MetadataExt;
+                if metadata.nlink() != 1 {
+                    continue;
+                }
+            }
+            let Some((size, modified, modified_nanos)) = signature(&metadata) else {
+                continue;
+            };
+            if self.previous.get(&path).is_some_and(|photo| {
+                (photo.size, photo.modified, photo.modified_nanos)
+                    == (size, modified, modified_nanos)
+            }) {
+                self.previous.remove(&path);
+                continue;
+            }
+            let Some((width, height)) = dimensions(directory, &name) else {
+                continue;
+            };
+            let id = format!(
+                "{:x}",
+                Sha256::digest(format!("{}\0{}\0{}", self.actor, self.volume, path))
+            );
+            self.previous.remove(&path);
+            self.changed.push(Photo {
+                id,
+                volume: self.volume.into(),
+                path,
+                size,
+                modified,
+                modified_nanos,
+                width,
+                height,
+            });
+        }
+        Ok(())
+    }
+}
+
+async fn scan_root(drives: &Drives, db: &SqlitePool, root: Root) -> Api<()> {
+    let scan = async {
+        let drive = drives.select(&root.operator_id, Some(&root.volume))?;
+        let directory = checked_path(&root.root, true)?;
+        let existing: Vec<Photo> = sqlx::query_as(
+            "SELECT id, volume, path, size, modified, modified_nanos, width, height FROM photo_index_items
+             WHERE operator_id=? AND volume=? AND root=?",
+        )
+        .bind(&root.operator_id).bind(&root.volume).bind(&root.root)
+        .fetch_all(db).await.map_err(database_error)?;
+        let actor = root.operator_id.clone();
+        let volume = root.volume.clone();
+        let prefix = root.root.clone();
+        drive.read_existing(actor.clone(), move |workspace| {
+            let folder = open_directory(&workspace.files()?, &directory)?;
+            let mut scan = Scan {
+                actor: &actor, volume: &volume, remaining: MAX_ENTRIES,
+                previous: existing.into_iter().map(|photo| (photo.path.clone(), photo)).collect(),
+                changed: Vec::new(),
+            };
+            scan.visit(&folder, &prefix, 0)?;
+            Ok((scan.changed, scan.previous.into_keys().collect::<Vec<_>>()))
+        }).await
+    }.await;
+    let state = match &scan {
+        Ok(_) => "ready",
+        Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE)) => "too_large",
+        Err(_) => "unavailable",
+    };
+    let mut tx = db.begin().await.map_err(database_error)?;
+    let updated = sqlx::query(
+        "INSERT INTO photo_index_roots(operator_id,volume,root,revision,scanned_at,state)
+         SELECT f.operator_id,f.volume,f.path,c.revision,unixepoch(),?
+         FROM photo_library_folders f
+         JOIN photo_library_config c ON c.operator_id=f.operator_id
+         JOIN operators o ON o.id=f.operator_id
+         WHERE f.operator_id=? AND f.volume=? AND f.path=? AND c.revision=?
+           AND o.disabled_at IS NULL AND o.drive_enabled=1
+         ON CONFLICT(operator_id,volume,root) DO UPDATE SET
+         revision=excluded.revision,scanned_at=excluded.scanned_at,state=excluded.state",
+    )
+    .bind(state)
+    .bind(&root.operator_id)
+    .bind(&root.volume)
+    .bind(&root.root)
+    .bind(root.revision)
+    .execute(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    if updated.rows_affected() == 0 {
+        return Ok(());
+    }
+    if let Ok((changed, removed)) = scan {
+        for path in removed {
+            sqlx::query("DELETE FROM photo_index_items WHERE operator_id=? AND volume=? AND root=? AND path=?")
+                .bind(&root.operator_id).bind(&root.volume).bind(&root.root).bind(path)
+                .execute(&mut *tx).await.map_err(database_error)?;
+        }
+        for photo in changed {
+            sqlx::query(
+                "INSERT INTO photo_index_items(operator_id,volume,root,id,path,size,modified,modified_nanos,width,height)
+                 VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(operator_id,volume,root,path) DO UPDATE SET
+                   size=excluded.size,modified=excluded.modified,modified_nanos=excluded.modified_nanos,
+                   width=excluded.width,height=excluded.height",
+            )
+            .bind(&root.operator_id).bind(&root.volume).bind(&root.root)
+            .bind(&photo.id).bind(&photo.path).bind(photo.size).bind(photo.modified)
+            .bind(photo.modified_nanos).bind(photo.width).bind(photo.height)
+            .execute(&mut *tx).await.map_err(database_error)?;
+        }
+    }
+    tx.commit().await.map_err(database_error)
+}
+
+async fn scan_batch(drives: &Drives, db: &SqlitePool) -> Api<()> {
+    let due: Vec<Root> = sqlx::query_as(
+        "SELECT f.operator_id,f.volume,f.path AS root,c.revision FROM photo_library_folders f
+         JOIN photo_library_config c ON c.operator_id=f.operator_id
+         JOIN operators o ON o.id=f.operator_id
+         LEFT JOIN photo_index_roots s ON s.operator_id=f.operator_id AND s.volume=f.volume AND s.root=f.path
+         WHERE o.disabled_at IS NULL AND o.drive_enabled=1 AND (s.scanned_at IS NULL OR s.scanned_at<=unixepoch()-60)
+         ORDER BY coalesce(s.scanned_at,0), f.operator_id,f.volume,f.path LIMIT 4",
+    ).fetch_all(db).await.map_err(database_error)?;
+    for root in due {
+        if let Err(error) = scan_root(drives, db, root).await {
+            tracing::warn!(status=%error.0, "photo index root transaction failed");
+        }
+    }
+    Ok(())
+}
+
+/// Refresh saved photo folders at a bounded rate after Core starts.
+pub async fn run(drives: Drives, db: SqlitePool) {
+    let mut timer = tokio::time::interval(Duration::from_secs(10));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        timer.tick().await;
+        if let Err(error) = scan_batch(&drives, &db).await {
+            tracing::warn!(status=%error.0, "photo index scan batch failed");
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Page {
+    limit: Option<u32>,
+    before_modified: Option<i64>,
+    before_id: Option<String>,
+}
+
+pub(crate) async fn items<A: DriveAuth>(
+    State(photos): State<Photos<A>>,
+    headers: HeaderMap,
+    Query(page): Query<Page>,
+) -> Api<Json<Value>> {
+    let actor = photos.drive.operator(&headers).await?;
+    let drives = photos
+        .drive
+        .drive
+        .as_ref()
+        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let limit = page.limit.unwrap_or(30);
+    if !(1..=100).contains(&limit)
+        || page.before_modified.is_some() != page.before_id.is_some()
+        || page.before_modified.is_some_and(|value| value < 0)
+        || page
+            .before_id
+            .as_ref()
+            .is_some_and(|id| id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    let mut candidates: Vec<Photo> = sqlx::query_as(
+        "SELECT DISTINCT i.id,i.volume,i.path,i.size,i.modified,i.modified_nanos,i.width,i.height
+         FROM photo_index_items i JOIN photo_index_roots r ON
+           r.operator_id=i.operator_id AND r.volume=i.volume AND r.root=i.root AND r.state='ready'
+         JOIN photo_library_config c ON c.operator_id=r.operator_id AND c.revision=r.revision
+         WHERE i.operator_id=? AND (? IS NULL OR (i.modified,i.id)<(?,?))
+         ORDER BY i.modified DESC,i.id DESC LIMIT ?",
+    )
+    .bind(&actor)
+    .bind(page.before_modified)
+    .bind(page.before_modified)
+    .bind(page.before_id)
+    .bind(limit + 1)
+    .fetch_all(&photos.db)
+    .await
+    .map_err(database_error)?;
+    let more = candidates.len() > limit as usize;
+    candidates.truncate(limit as usize);
+    let next = candidates
+        .last()
+        .filter(|_| more)
+        .map(|item| json!({"modified":item.modified,"id":item.id}));
+    let mut items = Vec::new();
+    for photo in candidates {
+        let Ok(drive) = drives.select(&actor, Some(&photo.volume)) else {
+            continue;
+        };
+        let path = checked_path(&photo.path, false)?;
+        let expected = (photo.size, photo.modified, photo.modified_nanos);
+        let still_visible = drive
+            .read_existing(actor.clone(), move |workspace| {
+                let (dir, name) = parent(&workspace.files()?, &path)?;
+                let metadata = open_file(&dir, name)?.metadata().map_err(fs_error)?;
+                Ok(signature(&metadata) == Some(expected))
+            })
+            .await
+            .unwrap_or(false);
+        if still_visible {
+            items.push(json!({"id":photo.id,"volume":photo.volume,"path":photo.path,
+                "size":photo.size,"modified":photo.modified,"width":photo.width,"height":photo.height,"taken":null}));
+        }
+    }
+    let roots: Vec<(String, String)> = sqlx::query_as(
+        "SELECT f.volume,coalesce(r.state,'pending') FROM photo_library_folders f
+         JOIN photo_library_config c ON c.operator_id=f.operator_id
+         LEFT JOIN photo_index_roots r ON r.operator_id=f.operator_id AND r.volume=f.volume
+           AND r.root=f.path AND r.revision=c.revision WHERE f.operator_id=?",
+    )
+    .bind(&actor)
+    .fetch_all(&photos.db)
+    .await
+    .map_err(database_error)?;
+    let mut scan = BTreeMap::from([
+        ("pending".to_owned(), 0),
+        ("ready".to_owned(), 0),
+        ("unavailable".to_owned(), 0),
+        ("too_large".to_owned(), 0),
+    ]);
+    for (volume, state) in roots {
+        if drives.select(&actor, Some(&volume)).is_ok() {
+            *scan.entry(state).or_default() += 1;
+        }
+    }
+    photos.drive.operator(&headers).await?;
+    Ok(Json(json!({"items":items,"next_before":next,"scan":scan})))
+}

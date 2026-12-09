@@ -116,6 +116,27 @@
       }
     ]
   },
+  "photo_index": {
+    "items": [
+      {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "volume": "primary",
+        "path": "Photos/Example.png",
+        "size": 192,
+        "modified": 1800000000,
+        "width": 512,
+        "height": 2,
+        "taken": null
+      }
+    ],
+    "next_before": null,
+    "scan": {
+      "pending": 0,
+      "ready": 1,
+      "unavailable": 0,
+      "too_large": 0
+    }
+  },
   "photo_library_folders": {
     "revision": 1,
     "folders": [

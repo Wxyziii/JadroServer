@@ -8,7 +8,10 @@ mod listing;
 mod migration;
 mod operations;
 mod paths;
+mod photo_index;
 mod photos;
+
+pub use photo_index::run as run_photo_index;
 
 pub use photos::routes as photo_folder_routes;
 mod quota;

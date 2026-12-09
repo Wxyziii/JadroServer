@@ -342,6 +342,176 @@
         }
       }
     },
+    "/v1/photos/items": {
+      "get": {
+        "operationId": "listIndexedPhotos",
+        "description": "Newest first by file modification time. Supply both cursor fields together.",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 30
+            }
+          },
+          {
+            "name": "before_modified",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Private indexed photos and saved scan status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_before",
+                    "scan"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "volume",
+                          "path",
+                          "size",
+                          "modified",
+                          "width",
+                          "height",
+                          "taken"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[a-f0-9]{64}$"
+                          },
+                          "volume": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          },
+                          "size": {
+                            "type": "integer",
+                            "format": "int64",
+                            "minimum": 0
+                          },
+                          "modified": {
+                            "type": "integer",
+                            "format": "int64",
+                            "minimum": 0
+                          },
+                          "width": {
+                            "type": "integer",
+                            "format": "int64",
+                            "minimum": 0
+                          },
+                          "height": {
+                            "type": "integer",
+                            "format": "int64",
+                            "minimum": 0
+                          },
+                          "taken": {
+                            "type": "null",
+                            "description": "Capture timestamp unavailable in this index version"
+                          }
+                        }
+                      }
+                    },
+                    "next_before": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "required": [
+                        "modified",
+                        "id"
+                      ],
+                      "properties": {
+                        "modified": {
+                          "type": "integer",
+                          "format": "int64",
+                          "minimum": 0
+                        },
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        }
+                      }
+                    },
+                    "scan": {
+                      "type": "object",
+                      "required": [
+                        "pending",
+                        "ready",
+                        "unavailable",
+                        "too_large"
+                      ],
+                      "properties": {
+                        "pending": {
+                          "type": "integer",
+                          "format": "int64",
+                          "minimum": 0
+                        },
+                        "ready": {
+                          "type": "integer",
+                          "format": "int64",
+                          "minimum": 0
+                        },
+                        "unavailable": {
+                          "type": "integer",
+                          "format": "int64",
+                          "minimum": 0
+                        },
+                        "too_large": {
+                          "type": "integer",
+                          "format": "int64",
+                          "minimum": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid page or incomplete cursor"
+          },
+          "401": {
+            "description": "Missing operator session"
+          },
+          "403": {
+            "description": "Drive access denied"
+          },
+          "404": {
+            "description": "Drive disabled"
+          }
+        }
+      }
+    },
     "/v1/photos/folders": {
       "get": {
         "operationId": "getPhotoLibraryFolders",
