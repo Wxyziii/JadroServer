@@ -499,7 +499,7 @@ def smoke(directory, binaries, stack):
     group_url = groups + "/" + group["id"]
     account = request("/v1/account", drive_token)
     assert account == {"id":drive_user["id"],"username":"drive-user","display_name":"drive-user",
-                       "account_type":"family","capabilities":["devices.self","media.request","drive.personal","drive.shared"],
+                       "account_type":"family","capabilities":["devices.self","media.request","drive.personal","drive.shared","photos.favorites"],
                        "groups":[group["id"]]}
     request("/v1/account", operator["token"], status=403)
     assert request("/v1/account", admin)["account_type"] == "owner"
@@ -542,7 +542,22 @@ def smoke(directory, binaries, stack):
     request(catalogue + "?order=captured&before_modified=1704157445&before_id=" + picture["id"], drive_token, status=400)
     assert picture["size"] == image_fixture.stat().st_size and picture["volume"] == photo_volume
     assert request(catalogue, muted)["items"] == []
+    favorite = "/v1/photos/favorites/" + picture["id"]
+    request(favorite, method="PUT", status=401)
+    request(favorite, muted, method="PUT", status=404)
+    assert picture["favorite"] is False
+    assert request(catalogue + "?favorites=true", drive_token)["items"] == []
+    request(favorite, drive_token, method="PUT", status=204)
+    request(favorite, drive_token, method="PUT", status=204)
+    assert request(catalogue + "?favorites=true", drive_token)["items"] == [picture | {"favorite": True}]
+    request(favorite, muted, method="DELETE", status=204)
+    assert indexed_image()["favorite"] is True
+    request(favorite, drive_token, method="DELETE", status=204)
+    assert indexed_image()["favorite"] is False
+    request(favorite, drive_token, method="PUT", status=204)
     image_fixture.unlink()
+    assert request(catalogue + "?favorites=true", drive_token)["items"] == []
+    request(favorite, drive_token, method="PUT", status=404)
     assert "thumbnail-fixture.png" not in [item["path"] for item in request(catalogue, drive_token)["items"]]
 
     permission = f"/v1/operators/{drive_user['id']}/permissions/drive"
@@ -553,7 +568,9 @@ def smoke(directory, binaries, stack):
     request("/v1/drive/shared", drive_token, status=403)
     request(photos, drive_token, status=403)
     request(catalogue, drive_token, status=403)
-    assert "drive.personal" not in request("/v1/account", drive_token)["capabilities"]
+    request(favorite, drive_token, method="DELETE", status=403)
+    capabilities = request("/v1/account", drive_token)["capabilities"]
+    assert "drive.personal" not in capabilities and "photos.favorites" not in capabilities
     request(permission, admin, {"enabled":True}, method="PUT", status=204)
     assert request("/v1/drive/entries", drive_token)["items"]
     assert request(photos, drive_token) == expected_photos

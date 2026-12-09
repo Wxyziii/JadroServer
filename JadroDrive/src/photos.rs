@@ -144,6 +144,11 @@ where
     Router::new()
         .route("/v1/photos/folders", get(read::<A>).put(replace::<A>))
         .route("/v1/photos/items", get(crate::photo_index::items::<A>))
+        .route(
+            "/v1/photos/favorites/{id}",
+            axum::routing::put(crate::photo_index::favorite::<A>)
+                .delete(crate::photo_index::unfavorite::<A>),
+        )
         .with_state(Photos {
             drive: DriveState::new(drive, auth),
             db,

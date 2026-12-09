@@ -394,6 +394,15 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "favorites",
+            "in": "query",
+            "description": "Return only the current account’s favorited photos",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
           }
         ],
         "responses": {
@@ -422,7 +431,8 @@
                           "width",
                           "height",
                           "taken",
-                          "capture"
+                          "capture",
+                          "favorite"
                         ],
                         "properties": {
                           "id": {
@@ -465,6 +475,9 @@
                           },
                           "capture": {
                             "$ref": "#/components/schemas/PhotoCaptureMetadata"
+                          },
+                          "favorite": {
+                            "type": "boolean"
                           }
                         }
                       }
@@ -558,6 +571,58 @@
           },
           "404": {
             "description": "Drive disabled"
+          }
+        }
+      }
+    },
+    "/v1/photos/favorites/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        }
+      ],
+      "put": {
+        "operationId": "favoriteIndexedPhoto",
+        "description": "Save a favorite for the signed-in Drive account. The indexed photo must be visible when favorited.",
+        "responses": {
+          "204": {
+            "description": "Favorite saved or already present"
+          },
+          "400": {
+            "description": "Invalid photo ID"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Drive access required"
+          },
+          "404": {
+            "description": "Photo unavailable to this account"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "unfavoriteIndexedPhoto",
+        "description": "Remove the signed-in Drive account’s favorite. Repeated deletion succeeds.",
+        "responses": {
+          "204": {
+            "description": "Favorite absent"
+          },
+          "400": {
+            "description": "Invalid photo ID"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Drive access required"
           }
         }
       }

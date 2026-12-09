@@ -7,7 +7,7 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
 };
 use cap_fs_ext::DirExt;
@@ -48,6 +48,8 @@ struct Photo {
     taken: Option<i64>,
     capture_metadata: Option<String>,
     metadata_version: i64,
+    #[sqlx(default)]
+    favorite: bool,
 }
 
 fn signature(metadata: &Metadata) -> Option<(i64, i64, i64)> {
@@ -174,6 +176,7 @@ impl Scan<'_> {
                         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?,
                 ),
                 metadata_version: 1,
+                favorite: false,
             });
         }
         Ok(())
@@ -301,6 +304,8 @@ pub(crate) struct Page {
     before_time: Option<i64>,
     before_id: Option<String>,
     #[serde(default)]
+    favorites: bool,
+    #[serde(default)]
     order: Order,
 }
 
@@ -326,23 +331,22 @@ pub(crate) async fn items<A: DriveAuth>(
     if !(1..=100).contains(&limit)
         || before.is_some() != page.before_id.is_some()
         || page.before_modified.is_some_and(|value| value < 0)
-        || page
-            .before_id
-            .as_ref()
-            .is_some_and(|id| id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        || page.before_id.as_ref().is_some_and(|id| !valid_id(id))
     {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
     let query = format!(
-        "SELECT DISTINCT i.id,i.volume,i.path,i.size,i.modified,i.modified_nanos,i.width,i.height,i.taken,i.capture_metadata,i.metadata_version
+        "SELECT DISTINCT i.id,i.volume,i.path,i.size,i.modified,i.modified_nanos,i.width,i.height,i.taken,i.capture_metadata,i.metadata_version,f.photo_id IS NOT NULL AS favorite
          FROM photo_index_items i JOIN photo_index_roots r ON
            r.operator_id=i.operator_id AND r.volume=i.volume AND r.root=i.root AND r.state='ready'
          JOIN photo_library_config c ON c.operator_id=r.operator_id AND c.revision=r.revision
-         WHERE i.operator_id=? AND (? IS NULL OR ({sort_key},i.id)<(?,?))
+         LEFT JOIN photo_favorites f ON f.operator_id=i.operator_id AND f.photo_id=i.id
+         WHERE i.operator_id=? AND (NOT ? OR f.photo_id IS NOT NULL) AND (? IS NULL OR ({sort_key},i.id)<(?,?))
          ORDER BY {sort_key} DESC,i.id DESC LIMIT ?",
     );
     let mut candidates: Vec<Photo> = sqlx::query_as(&query)
         .bind(&actor)
+        .bind(page.favorites)
         .bind(before)
         .bind(before)
         .bind(page.before_id)
@@ -361,27 +365,14 @@ pub(crate) async fn items<A: DriveAuth>(
         });
     let mut items = Vec::new();
     for photo in candidates {
-        let Ok(drive) = drives.select(&actor, Some(&photo.volume)) else {
-            continue;
-        };
-        let path = checked_path(&photo.path, false)?;
-        let expected = (photo.size, photo.modified, photo.modified_nanos);
-        let still_visible = drive
-            .read_existing(actor.clone(), move |workspace| {
-                let (dir, name) = parent(&workspace.files()?, &path)?;
-                let metadata = open_file(&dir, name)?.metadata().map_err(fs_error)?;
-                Ok(signature(&metadata) == Some(expected))
-            })
-            .await
-            .unwrap_or(false);
-        if still_visible {
+        if visible(drives, &actor, &photo).await {
             let capture = photo
                 .capture_metadata
                 .as_deref()
                 .and_then(|json| serde_json::from_str::<Value>(json).ok());
             items.push(json!({"id":photo.id,"volume":photo.volume,"path":photo.path,
                 "size":photo.size,"modified":photo.modified,"width":photo.width,"height":photo.height,
-                "taken":photo.taken,"capture":capture}));
+                "taken":photo.taken,"capture":capture,"favorite":photo.favorite}));
         }
     }
     let roots: Vec<(String, String)> = sqlx::query_as(
@@ -407,4 +398,85 @@ pub(crate) async fn items<A: DriveAuth>(
     }
     photos.drive.operator(&headers).await?;
     Ok(Json(json!({"items":items,"next_before":next,"scan":scan})))
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+async fn visible(drives: &Drives, actor: &str, photo: &Photo) -> bool {
+    let Ok(drive) = drives.select(actor, Some(&photo.volume)) else {
+        return false;
+    };
+    let Ok(path) = checked_path(&photo.path, false) else {
+        return false;
+    };
+    let expected = (photo.size, photo.modified, photo.modified_nanos);
+    drive
+        .read_existing(actor.to_owned(), move |workspace| {
+            let (dir, name) = parent(&workspace.files()?, &path)?;
+            let metadata = open_file(&dir, name)?.metadata().map_err(fs_error)?;
+            Ok(signature(&metadata) == Some(expected))
+        })
+        .await
+        .unwrap_or(false)
+}
+
+pub(crate) async fn favorite<A: DriveAuth>(
+    State(photos): State<Photos<A>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Api<StatusCode> {
+    let actor = photos.drive.operator(&headers).await?;
+    if !valid_id(&id) {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    let drives = photos
+        .drive
+        .drive
+        .as_ref()
+        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let photo: Photo = sqlx::query_as(
+        "SELECT i.id,i.volume,i.path,i.size,i.modified,i.modified_nanos,i.width,i.height,
+                i.taken,i.capture_metadata,i.metadata_version
+         FROM photo_index_items i JOIN photo_index_roots r ON
+           r.operator_id=i.operator_id AND r.volume=i.volume AND r.root=i.root AND r.state='ready'
+         JOIN photo_library_config c ON c.operator_id=r.operator_id AND c.revision=r.revision
+         WHERE i.operator_id=? AND i.id=? LIMIT 1",
+    )
+    .bind(&actor)
+    .bind(&id)
+    .fetch_optional(&photos.db)
+    .await
+    .map_err(database_error)?
+    .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    if !visible(drives, &actor, &photo).await {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
+    photos.drive.operator(&headers).await?;
+    sqlx::query("INSERT OR IGNORE INTO photo_favorites(operator_id,photo_id) VALUES(?,?)")
+        .bind(&actor)
+        .bind(&id)
+        .execute(&photos.db)
+        .await
+        .map_err(database_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn unfavorite<A: DriveAuth>(
+    State(photos): State<Photos<A>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Api<StatusCode> {
+    let actor = photos.drive.operator(&headers).await?;
+    if !valid_id(&id) {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    sqlx::query("DELETE FROM photo_favorites WHERE operator_id=? AND photo_id=?")
+        .bind(&actor)
+        .bind(&id)
+        .execute(&photos.db)
+        .await
+        .map_err(database_error)?;
+    Ok(StatusCode::NO_CONTENT)
 }
