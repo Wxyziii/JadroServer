@@ -111,18 +111,34 @@
       }
     ]
   },
-  "media_genres": {
-    "items": [
-      "Documentary",
-      "Drama"
-    ],
-    "next_offset": null
-  },
   "media_playback": {
     "id": "00000000-0000-4000-8000-000000000010",
     "url": "/v1/media/playback/00000000-0000-4000-8000-000000000010/stream",
     "mode": "direct",
     "expires_in_seconds": 900
+  },
+  "media_playback_options": {
+    "modes": [
+      "direct",
+      "remux",
+      "transcode"
+    ],
+    "quality_heights": [
+      240,
+      480,
+      720,
+      1080
+    ],
+    "tracks": [
+      {
+        "index": 1,
+        "kind": "audio",
+        "codec": "aac",
+        "language": "en",
+        "title": "Fixture English",
+        "default": true
+      }
+    ]
   },
   "media_progress": {
     "position_ms": 2000,
@@ -151,6 +167,13 @@
         "played": false,
         "favorite": false
       }
+    ],
+    "next_offset": null
+  },
+  "media_genres": {
+    "items": [
+      "Documentary",
+      "Drama"
     ],
     "next_offset": null
   },
