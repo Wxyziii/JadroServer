@@ -70,6 +70,8 @@ struct Track {
     language: Option<String>,
     display_title: Option<String>,
     is_default: Option<bool>,
+    width: Option<u32>,
+    height: Option<u32>,
 }
 
 async fn source(binding: &Binding, item: Uuid) -> Api<Source> {
@@ -186,6 +188,19 @@ async fn upstream_path(binding: &Binding, id: Uuid, input: Start, item: &Item) -
             1080 => "6000000",
             _ => return Err(ApiError(StatusCode::BAD_REQUEST)),
         };
+        let video = source
+            .media_streams
+            .iter()
+            .find(|track| track.kind == "Video")
+            .ok_or(ApiError(StatusCode::UNSUPPORTED_MEDIA_TYPE))?;
+        let (width, source_height) = video
+            .width
+            .zip(video.height)
+            .filter(|(width, height)| *width >= 2 && *height >= 2)
+            .ok_or(ApiError(StatusCode::UNSUPPORTED_MEDIA_TYPE))?;
+        let max_width = (u64::from(width) * u64::from(height.min(source_height))
+            / u64::from(source_height))
+        .max(2);
         params.extend_pairs([
             ("VideoCodec", "h264"),
             ("AudioCodec", "aac"),
@@ -193,6 +208,7 @@ async fn upstream_path(binding: &Binding, id: Uuid, input: Start, item: &Item) -
             ("AllowVideoStreamCopy", "false"),
             ("AllowAudioStreamCopy", "false"),
             ("MaxHeight", &height.to_string()),
+            ("MaxWidth", &max_width.to_string()),
             ("VideoBitRate", rate),
             ("AudioBitRate", "128000"),
         ]);
