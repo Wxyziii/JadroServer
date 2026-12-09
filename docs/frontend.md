@@ -79,6 +79,7 @@ Linux NVIDIA GPU samples can include encoder_percent, decoder_percent, vram_used
 
 The account profile reports media.watch for a live, scoped Jellyfin binding and media.request for signed-in operators. Administrators and operators granted request approval receive media.approveRequests. The account capabilities media flag reflects playback access. These flags supplement endpoint authorization.
 
+Shared workspace discovery accepts include_usage=true to return logical used_bytes and reserved_upload_bytes in addition to quota_bytes. Used bytes cover files, staged upload data and metadata, and Recycle Bin contents. Reserved bytes cover the unwritten portion of staged uploads. Both measurements are null when unavailable. A usage page contains at most eight visible workspaces. Pass next_after as after on the following request. Unpaged discovery skips usage scans. The list uses REST and adds no Protobuf or WebSocket messages.
 
 ## Photo library folders
 

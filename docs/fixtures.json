@@ -623,6 +623,21 @@
       }
     ]
   },
+  "drive_shared_workspaces_with_usage": {
+    "items": [
+      {
+        "id": "62a578ee-0bd1-4f81-8041-3bae236549b3",
+        "name": "Synthetic",
+        "volume": "primary",
+        "access": "read",
+        "owned": false,
+        "quota_bytes": 128,
+        "used_bytes": 30,
+        "reserved_upload_bytes": 5
+      }
+    ],
+    "next_after": null
+  },
   "shared_upload": {
     "id": "00000000-0000-4000-8000-000000000025",
     "offset": 6,
