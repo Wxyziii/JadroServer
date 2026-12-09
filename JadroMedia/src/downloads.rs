@@ -150,14 +150,14 @@ impl Downloads {
             .get_all(header::SET_COOKIE)
             .iter()
             .find_map(|value| {
-                let pair = value.to_str().ok()?.split(';').next()?;
+                let pair = value.to_str().ok()?.split(';').next()?.trim();
                 let (name, token) = pair.split_once('=')?;
                 if !matches!(name, "SID" | "QBT_SID_8080" | "QBT_SID_18080")
                     || token.is_empty()
                     || token.len() > 256
                     || !token
                         .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                        .all(|b| matches!(b, 0x21 | 0x23..=0x2b | 0x2d..=0x3a | 0x3c..=0x5b | 0x5d..=0x7e))
                 {
                     return None;
                 }
