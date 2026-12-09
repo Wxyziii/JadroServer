@@ -15,3 +15,9 @@ GET /v1/media/home reads Continue Watching and recently added titles for the bou
 PUT /v1/media/items/{id}/progress accepts position_ms, watched, or both. The position uses milliseconds and cannot exceed the verified runtime. Core checks visibility before updating the bound Jellyfin user's state. Non-playable containers such as series cannot receive positions or watched flags from this endpoint.
 
 PUT and DELETE /v1/media/list/{id} set or clear the item as a favorite. GET /v1/media/list returns the caller's favorites. GET /v1/media/history returns watched titles ordered by the provider's play date. Both lists accept offset and limit and return next_offset. Bindings for the same Jellyfin user cannot be shared by two Jadro operators; both are denied until the duplicate mapping is removed. Client tokens and paths remain private.
+
+## Authenticated Direct Play
+
+POST /v1/media/playback with item_id starts a 15-minute session for a visible movie or episode. The response contains id, a relative url, mode direct, and expires_in_seconds. Resolve url against the authenticated Core origin and carry the same operator authorization on every GET, HEAD and seek. The URL alone conveys no access, so a player that cannot send authorization must use an authenticated transport. GET and HEAD accept a single HTTP byte Range and preserve the upstream length and range headers. Start a fresh session on expiry or after a Core restart. DELETE /v1/media/playback/{id} cancels the session. Open responses recheck authorization and library visibility periodically. Use the existing progress endpoint for resume position and watched state.
+
+This route brokers original video bytes. Remuxing, transcoding, and audio/subtitle track discovery require subsequent contracts. Direct Play uses the client's supported codecs.

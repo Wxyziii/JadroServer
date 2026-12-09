@@ -15,6 +15,8 @@ use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 use tokio::{io::AsyncReadExt, net::TcpStream, time::timeout};
 use uuid::Uuid;
 
+mod playback;
+
 const UPSTREAM: &str = "127.0.0.1:18096";
 const AUTH_CLIENT: &str = r#"MediaBrowser Client="JadroServer", Device="Media Broker", DeviceId="jadro-media-broker", Version="1""#;
 const UPSTREAM_LIMIT: usize = 2 * 1024 * 1024;
@@ -23,6 +25,7 @@ const UPSTREAM_LIMIT: usize = 2 * 1024 * 1024;
 struct Media {
     identity: Identity,
     bindings: PathBuf,
+    sessions: playback::Sessions,
 }
 
 #[derive(Deserialize)]
@@ -543,6 +546,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>(identity: Identity) -> Router<S>
         return Router::new();
     };
     Router::new()
+        .merge(playback::routes())
         .route("/v1/media/items", get(catalog))
         .route("/v1/media/home", get(home))
         .route("/v1/media/items/{id}", get(detail))
@@ -560,5 +564,6 @@ pub fn routes<S: Clone + Send + Sync + 'static>(identity: Identity) -> Router<S>
         .with_state(Media {
             identity,
             bindings: PathBuf::from(bindings),
+            sessions: playback::Sessions::default(),
         })
 }
