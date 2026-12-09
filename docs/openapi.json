@@ -486,6 +486,68 @@
         }
       }
     },
+    "/v1/media/items/{id}/artwork/{kind}": {
+      "get": {
+        "operationId": "getMediaArtwork",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "poster",
+                "backdrop"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Private JPEG artwork, limited to 2 MiB",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid item UUID or artwork kind"
+          },
+          "401": {
+            "description": "Missing session"
+          },
+          "403": {
+            "description": "Media access denied"
+          },
+          "404": {
+            "description": "Inaccessible or missing item or artwork"
+          },
+          "502": {
+            "description": "Unsupported or invalid provider image response"
+          },
+          "503": {
+            "description": "Media provider unavailable"
+          },
+          "504": {
+            "description": "Media provider timed out"
+          }
+        }
+      }
+    },
     "/v1/media/items/{id}/progress": {
       "put": {
         "operationId": "saveMediaProgress",

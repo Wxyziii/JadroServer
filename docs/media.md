@@ -21,3 +21,8 @@ PUT and DELETE /v1/media/list/{id} set or clear the item as a favorite. GET /v1/
 POST /v1/media/playback with item_id starts a 15-minute session for a visible movie or episode. The response contains id, a relative url, mode direct, and expires_in_seconds. Resolve url against the authenticated Core origin and carry the same operator authorization on every GET, HEAD and seek. The URL alone conveys no access, so a player that cannot send authorization must use an authenticated transport. GET and HEAD accept a single HTTP byte Range and preserve the upstream length and range headers. Start a fresh session on expiry or after a Core restart. DELETE /v1/media/playback/{id} cancels the session. Open responses recheck authorization and library visibility periodically. Use the existing progress endpoint for resume position and watched state.
 
 This route brokers original video bytes. Remuxing, transcoding, and audio/subtitle track discovery require subsequent contracts. Direct Play uses the client's supported codecs.
+
+
+## Authenticated artwork
+
+GET /v1/media/items/{id}/artwork/poster and GET /v1/media/items/{id}/artwork/backdrop return a JPEG image with private, no-store caching. Send the same Core authorization as for item details. Requested image bounds are 480 by 720 for posters and 1280 by 720 for backdrops. An inaccessible item or missing image returns 404. Clients can render a placeholder for either case. The paths are relative to Core and contain no provider credentials. These image reads use REST and add no Protobuf messages or WebSocket events.
