@@ -345,7 +345,7 @@
     "/v1/photos/items": {
       "get": {
         "operationId": "listIndexedPhotos",
-        "description": "Newest first by file modification time. Supply both cursor fields together.",
+        "description": "Newest first by file modification time, or capture time with modification time as fallback. Send the timestamp and ID from the cursor together.",
         "parameters": [
           {
             "name": "limit",
@@ -372,6 +372,27 @@
             "schema": {
               "type": "string",
               "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "modified",
+                "captured"
+              ],
+              "default": "modified"
+            }
+          },
+          {
+            "name": "before_time",
+            "in": "query",
+            "description": "Cursor timestamp for captured ordering",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
             }
           }
         ],
@@ -400,7 +421,8 @@
                           "modified",
                           "width",
                           "height",
-                          "taken"
+                          "taken",
+                          "capture"
                         ],
                         "properties": {
                           "id": {
@@ -434,32 +456,60 @@
                             "minimum": 0
                           },
                           "taken": {
-                            "type": "null",
-                            "description": "Capture timestamp unavailable in this index version"
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "format": "int64",
+                            "description": "Capture timestamp in Unix seconds when the original timestamp includes a valid UTC offset"
+                          },
+                          "capture": {
+                            "$ref": "#/components/schemas/PhotoCaptureMetadata"
                           }
                         }
                       }
                     },
                     "next_before": {
-                      "type": [
-                        "object",
-                        "null"
-                      ],
-                      "required": [
-                        "modified",
-                        "id"
-                      ],
-                      "properties": {
-                        "modified": {
-                          "type": "integer",
-                          "format": "int64",
-                          "minimum": 0
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "required": [
+                            "modified",
+                            "id"
+                          ],
+                          "properties": {
+                            "modified": {
+                              "type": "integer",
+                              "format": "int64",
+                              "minimum": 0
+                            },
+                            "id": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            }
+                          }
                         },
-                        "id": {
-                          "type": "string",
-                          "pattern": "^[a-f0-9]{64}$"
+                        {
+                          "type": "object",
+                          "required": [
+                            "time",
+                            "id"
+                          ],
+                          "properties": {
+                            "time": {
+                              "type": "integer",
+                              "format": "int64"
+                            },
+                            "id": {
+                              "type": "string",
+                              "pattern": "^[a-f0-9]{64}$"
+                            }
+                          }
+                        },
+                        {
+                          "type": "null"
                         }
-                      }
+                      ]
                     },
                     "scan": {
                       "type": "object",
@@ -8710,6 +8760,86 @@
             "type": "integer",
             "format": "int64",
             "description": "Unix seconds UTC"
+          }
+        }
+      },
+      "PhotoCaptureMetadata": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "required": [
+          "taken_local",
+          "camera_make",
+          "camera_model",
+          "lens_model",
+          "exposure_seconds",
+          "f_number",
+          "iso",
+          "focal_length_mm",
+          "latitude",
+          "longitude"
+        ],
+        "properties": {
+          "taken_local": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "camera_make": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "camera_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lens_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exposure_seconds": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "f_number": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "iso": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "focal_length_mm": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "latitude": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "longitude": {
+            "type": [
+              "number",
+              "null"
+            ]
           }
         }
       },

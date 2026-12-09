@@ -3,6 +3,7 @@ use crate::{
     DriveAuth, Drives,
     error::{Api, ApiError, fs_error},
     paths::{checked_path, open_directory, open_file, parent},
+    photo_exif,
 };
 use axum::{
     Json,
@@ -44,6 +45,9 @@ struct Photo {
     modified_nanos: i64,
     width: u32,
     height: u32,
+    taken: Option<i64>,
+    capture_metadata: Option<String>,
+    metadata_version: i64,
 }
 
 fn signature(metadata: &Metadata) -> Option<(i64, i64, i64)> {
@@ -60,20 +64,22 @@ fn signature(metadata: &Metadata) -> Option<(i64, i64, i64)> {
     ))
 }
 
-fn dimensions(dir: &Dir, name: &str) -> Option<(u32, u32)> {
+fn inspect_photo(dir: &Dir, name: &str) -> Option<(u32, u32, Option<i64>, photo_exif::Capture)> {
     let mut bytes = Vec::new();
     open_file(dir, name)
         .ok()?
         .take(HEADER_BYTES)
         .read_to_end(&mut bytes)
         .ok()?;
-    let image = ImageReader::new(Cursor::new(bytes))
+    let image = ImageReader::new(Cursor::new(bytes.as_slice()))
         .with_guessed_format()
         .ok()?;
     if !matches!(image.format(), Some(ImageFormat::Jpeg | ImageFormat::Png)) {
         return None;
     }
-    image.into_dimensions().ok()
+    let (width, height) = image.into_dimensions().ok()?;
+    let (taken, capture) = photo_exif::read(&bytes);
+    Some((width, height, taken, capture))
 }
 
 struct Scan<'a> {
@@ -138,13 +144,14 @@ impl Scan<'_> {
                 continue;
             };
             if self.previous.get(&path).is_some_and(|photo| {
-                (photo.size, photo.modified, photo.modified_nanos)
-                    == (size, modified, modified_nanos)
+                photo.metadata_version == 1
+                    && (photo.size, photo.modified, photo.modified_nanos)
+                        == (size, modified, modified_nanos)
             }) {
                 self.previous.remove(&path);
                 continue;
             }
-            let Some((width, height)) = dimensions(directory, &name) else {
+            let Some((width, height, taken, capture)) = inspect_photo(directory, &name) else {
                 continue;
             };
             let id = format!(
@@ -161,6 +168,12 @@ impl Scan<'_> {
                 modified_nanos,
                 width,
                 height,
+                taken,
+                capture_metadata: Some(
+                    serde_json::to_string(&capture)
+                        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?,
+                ),
+                metadata_version: 1,
             });
         }
         Ok(())
@@ -172,7 +185,7 @@ async fn scan_root(drives: &Drives, db: &SqlitePool, root: Root) -> Api<()> {
         let drive = drives.select(&root.operator_id, Some(&root.volume))?;
         let directory = checked_path(&root.root, true)?;
         let existing: Vec<Photo> = sqlx::query_as(
-            "SELECT id, volume, path, size, modified, modified_nanos, width, height FROM photo_index_items
+            "SELECT id, volume, path, size, modified, modified_nanos, width, height, taken, capture_metadata, metadata_version FROM photo_index_items
              WHERE operator_id=? AND volume=? AND root=?",
         )
         .bind(&root.operator_id).bind(&root.volume).bind(&root.root)
@@ -227,14 +240,16 @@ async fn scan_root(drives: &Drives, db: &SqlitePool, root: Root) -> Api<()> {
         }
         for photo in changed {
             sqlx::query(
-                "INSERT INTO photo_index_items(operator_id,volume,root,id,path,size,modified,modified_nanos,width,height)
-                 VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(operator_id,volume,root,path) DO UPDATE SET
+                "INSERT INTO photo_index_items(operator_id,volume,root,id,path,size,modified,modified_nanos,width,height,taken,capture_metadata,metadata_version)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(operator_id,volume,root,path) DO UPDATE SET
                    size=excluded.size,modified=excluded.modified,modified_nanos=excluded.modified_nanos,
-                   width=excluded.width,height=excluded.height",
+                   width=excluded.width,height=excluded.height,taken=excluded.taken,
+                   capture_metadata=excluded.capture_metadata,metadata_version=excluded.metadata_version",
             )
             .bind(&root.operator_id).bind(&root.volume).bind(&root.root)
             .bind(&photo.id).bind(&photo.path).bind(photo.size).bind(photo.modified)
             .bind(photo.modified_nanos).bind(photo.width).bind(photo.height)
+            .bind(photo.taken).bind(&photo.capture_metadata).bind(photo.metadata_version)
             .execute(&mut *tx).await.map_err(database_error)?;
         }
     }
@@ -270,12 +285,23 @@ pub async fn run(drives: Drives, db: SqlitePool) {
     }
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Order {
+    #[default]
+    Modified,
+    Captured,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Page {
     limit: Option<u32>,
     before_modified: Option<i64>,
+    before_time: Option<i64>,
     before_id: Option<String>,
+    #[serde(default)]
+    order: Order,
 }
 
 pub(crate) async fn items<A: DriveAuth>(
@@ -290,8 +316,15 @@ pub(crate) async fn items<A: DriveAuth>(
         .as_ref()
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let limit = page.limit.unwrap_or(30);
+    let (sort_key, before) = match page.order {
+        Order::Modified if page.before_time.is_none() => ("i.modified", page.before_modified),
+        Order::Captured if page.before_modified.is_none() => {
+            ("coalesce(i.taken,i.modified)", page.before_time)
+        }
+        _ => return Err(ApiError(StatusCode::BAD_REQUEST)),
+    };
     if !(1..=100).contains(&limit)
-        || page.before_modified.is_some() != page.before_id.is_some()
+        || before.is_some() != page.before_id.is_some()
         || page.before_modified.is_some_and(|value| value < 0)
         || page
             .before_id
@@ -300,28 +333,32 @@ pub(crate) async fn items<A: DriveAuth>(
     {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
-    let mut candidates: Vec<Photo> = sqlx::query_as(
-        "SELECT DISTINCT i.id,i.volume,i.path,i.size,i.modified,i.modified_nanos,i.width,i.height
+    let query = format!(
+        "SELECT DISTINCT i.id,i.volume,i.path,i.size,i.modified,i.modified_nanos,i.width,i.height,i.taken,i.capture_metadata,i.metadata_version
          FROM photo_index_items i JOIN photo_index_roots r ON
            r.operator_id=i.operator_id AND r.volume=i.volume AND r.root=i.root AND r.state='ready'
          JOIN photo_library_config c ON c.operator_id=r.operator_id AND c.revision=r.revision
-         WHERE i.operator_id=? AND (? IS NULL OR (i.modified,i.id)<(?,?))
-         ORDER BY i.modified DESC,i.id DESC LIMIT ?",
-    )
-    .bind(&actor)
-    .bind(page.before_modified)
-    .bind(page.before_modified)
-    .bind(page.before_id)
-    .bind(limit + 1)
-    .fetch_all(&photos.db)
-    .await
-    .map_err(database_error)?;
+         WHERE i.operator_id=? AND (? IS NULL OR ({sort_key},i.id)<(?,?))
+         ORDER BY {sort_key} DESC,i.id DESC LIMIT ?",
+    );
+    let mut candidates: Vec<Photo> = sqlx::query_as(&query)
+        .bind(&actor)
+        .bind(before)
+        .bind(before)
+        .bind(page.before_id)
+        .bind(limit + 1)
+        .fetch_all(&photos.db)
+        .await
+        .map_err(database_error)?;
     let more = candidates.len() > limit as usize;
     candidates.truncate(limit as usize);
     let next = candidates
         .last()
         .filter(|_| more)
-        .map(|item| json!({"modified":item.modified,"id":item.id}));
+        .map(|item| match page.order {
+            Order::Modified => json!({"modified":item.modified,"id":item.id}),
+            Order::Captured => json!({"time":item.taken.unwrap_or(item.modified),"id":item.id}),
+        });
     let mut items = Vec::new();
     for photo in candidates {
         let Ok(drive) = drives.select(&actor, Some(&photo.volume)) else {
@@ -338,8 +375,13 @@ pub(crate) async fn items<A: DriveAuth>(
             .await
             .unwrap_or(false);
         if still_visible {
+            let capture = photo
+                .capture_metadata
+                .as_deref()
+                .and_then(|json| serde_json::from_str::<Value>(json).ok());
             items.push(json!({"id":photo.id,"volume":photo.volume,"path":photo.path,
-                "size":photo.size,"modified":photo.modified,"width":photo.width,"height":photo.height,"taken":null}));
+                "size":photo.size,"modified":photo.modified,"width":photo.width,"height":photo.height,
+                "taken":photo.taken,"capture":capture}));
         }
     }
     let roots: Vec<(String, String)> = sqlx::query_as(

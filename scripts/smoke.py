@@ -398,11 +398,19 @@ def smoke(directory, binaries, stack):
         return struct.pack(">I", len(contents)) + kind + contents + struct.pack(">I", zlib.crc32(kind + contents))
     signature = bytes.fromhex("89504e470d0a1a0a")
     image_fixture = workspace / "thumbnail-fixture.png"
+    capture_exif = b"II" + struct.pack("<HI", 42, 8)
+    capture_exif += struct.pack("<HHHII", 1, 0x8769, 4, 1, 26) + struct.pack("<I", 0)
+    capture_exif += struct.pack("<H", 2)
+    capture_exif += struct.pack("<HHII", 0x9003, 2, 20, 56)
+    capture_exif += struct.pack("<HHII", 0x9011, 2, 7, 76)
+    capture_exif += struct.pack("<I", 0) + b"2024:01:02 03:04:05\0+02:00\0"
     image_fixture.write_bytes(signature + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 512, 2, 8, 2, 0, 0, 0)) +
+        png_chunk(b"eXIf", capture_exif) +
         png_chunk(b"IDAT", zlib.compress((b"\0" + b"\x40\x50\x60" * 512) * 2)) + png_chunk(b"IEND", b""))
     scaled, png_headers = request(drive + "/thumbnail?path=thumbnail-fixture.png", drive_token, raw=True, with_headers=True)
     assert scaled.startswith(signature) and struct.unpack(">II", scaled[16:24]) == (256, 1)
     assert png_headers["Content-Type"] == "image/png" and png_headers["Cache-Control"] == "no-store"
+    indexed_image_bytes = image_fixture.read_bytes()
     image_fixture.unlink()
     assert request(drive + "/entries?path=docs&contains=report", drive_token)["items"][0]["name"] == "report.txt"
     request(drive + "/copy", drive_token, {"source":"docs/report.txt","destination":"copy.txt"}, status=201)
@@ -513,6 +521,7 @@ def smoke(directory, binaries, stack):
     photo_volume = request("/v1/drive/volumes", drive_token)["items"][0]["id"]
     selection = {"revision":0,"folders":[{"volume":photo_volume,"path":""}]}
     expected_photos = selection | {"revision":1}
+    image_fixture.write_bytes(indexed_image_bytes)
     assert request(photos, drive_token, selection, method="PUT") == expected_photos
     request(photos, drive_token, selection, method="PUT", status=409)
     request(photos, drive_token, {"revision":1,"folders":[{"volume":photo_volume,"path":"../other"}]}, method="PUT", status=400)
@@ -526,7 +535,11 @@ def smoke(directory, binaries, stack):
         page = request(catalogue, drive_token)
         return next((item for item in page["items"] if item["path"] == "thumbnail-fixture.png"), None)
     picture = wait(indexed_image)
-    assert picture["width"] == 512 and picture["height"] == 2 and picture["taken"] is None
+    assert picture["width"] == 512 and picture["height"] == 2
+    assert picture["taken"] == 1704157445 and picture["capture"]["taken_local"] == "2024-01-02T03:04:05"
+    assert request(catalogue + "?order=captured", drive_token)["items"] == [picture]
+    assert request(catalogue + "?order=captured&before_time=1704157445&before_id=" + picture["id"], drive_token)["items"] == []
+    request(catalogue + "?order=captured&before_modified=1704157445&before_id=" + picture["id"], drive_token, status=400)
     assert picture["size"] == image_fixture.stat().st_size and picture["volume"] == photo_volume
     assert request(catalogue, muted)["items"] == []
     image_fixture.unlink()
