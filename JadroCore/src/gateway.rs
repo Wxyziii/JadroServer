@@ -165,6 +165,9 @@ impl agent_gateway_server::AgentGateway for Core {
             "gpus": hardware.gpus.iter().map(|gpu| json!({
                 "card": gpu.card, "vendor": gpu.vendor, "device": gpu.device,
                 "utilization_percent": gpu.utilization_percent,
+                "encoder_percent":gpu.encoder_percent, "decoder_percent":gpu.decoder_percent,
+                "vram_used_bytes":gpu.vram_used_bytes, "vram_total_bytes":gpu.vram_total_bytes,
+                "driver_sampled_at":gpu.driver_sampled_at,
                 "temperatures": temperature_payload(&gpu.temperatures)
             })).collect::<Vec<_>>(),
             "cpu_temperatures": temperature_payload(&hardware.cpu_temperatures),

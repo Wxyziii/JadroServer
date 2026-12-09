@@ -67,6 +67,11 @@ message Gpu {
   string device = 3;
   optional uint32 utilization_percent = 4;
   repeated Temperature temperatures = 5;
+  optional uint32 encoder_percent = 6;
+  optional uint32 decoder_percent = 7;
+  optional uint64 vram_used_bytes = 8;
+  optional uint64 vram_total_bytes = 9;
+  optional uint64 driver_sampled_at = 10;
 }
 message DiskIo {
   string name = 1;

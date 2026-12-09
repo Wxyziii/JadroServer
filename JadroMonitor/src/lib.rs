@@ -1,4 +1,5 @@
 mod hardware;
+mod nvidia;
 mod service_monitor;
 mod smart;
 
@@ -15,6 +16,7 @@ pub struct Sampler {
     units: Vec<String>,
     frequency_refreshed_at: Option<Instant>,
     frequencies: Vec<Option<u64>>,
+    nvidia: nvidia::Sampler,
 }
 
 impl Sampler {
@@ -30,6 +32,7 @@ impl Sampler {
             units,
             frequency_refreshed_at: None,
             frequencies: Vec::new(),
+            nvidia: nvidia::Sampler::default(),
         })
     }
 
@@ -86,6 +89,7 @@ impl Sampler {
         self.networks.refresh(true);
 
         let mut hardware = hardware::report();
+        self.nvidia.populate(&mut hardware.gpus).await;
         let total_bytes = self.system.total_memory();
         hardware.memory = (total_bytes > 0).then_some(jadro_protocol::wire::MemoryMetrics {
             total_bytes,
