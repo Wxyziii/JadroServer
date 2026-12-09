@@ -175,6 +175,13 @@
     ],
     "next_offset": null
   },
+  "media_genres": {
+    "items": [
+      "Documentary",
+      "Drama"
+    ],
+    "next_offset": null
+  },
   "media_home": {
     "continue_watching": [],
     "recently_added": [

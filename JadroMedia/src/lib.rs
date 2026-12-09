@@ -200,6 +200,8 @@ struct Item {
     collection_type: Option<String>,
     index_number: Option<u32>,
     parent_index_number: Option<u32>,
+    series_id: Option<String>,
+    series_name: Option<String>,
     run_time_ticks: Option<u64>,
     user_data: Option<PlaybackData>,
 }
@@ -225,6 +227,11 @@ fn format_item(item: Item) -> Option<Value> {
         _ => return None,
     };
     let id = Uuid::parse_str(&item.id).ok()?.simple().to_string();
+    let series_id = item
+        .series_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .map(|id| id.simple().to_string());
     let (position, played, favorite) = item
         .user_data
         .map(|data| (data.playback_position_ticks, data.played, data.is_favorite))
@@ -239,7 +246,7 @@ fn format_item(item: Item) -> Option<Value> {
     Some(
         json!({"id":id,"kind":kind,"title":item.name,"year":item.production_year,
         "overview":item.overview,"genres":item.genres,"number":item.index_number,
-        "season_number":item.parent_index_number,"progress":progress,"played":played,"favorite":favorite,
+        "season_number":item.parent_index_number,"series_id":series_id,"series_name":item.series_name,"progress":progress,"played":played,"favorite":favorite,
         "availability":[{"provider":"jellyfin","quality":null}]}),
     )
 }
@@ -296,14 +303,7 @@ async fn catalog(
         .transpose()
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
     if let Some(library) = library {
-        let visible = views(&binding).await?;
-        if !visible
-            .items
-            .iter()
-            .any(|item| Uuid::parse_str(&item.id).ok() == Some(library))
-        {
-            return Err(ApiError(StatusCode::NOT_FOUND));
-        }
+        require_library(&binding, library).await?;
     }
     let query = {
         let mut query = url::form_urlencoded::Serializer::new(String::new());
@@ -348,6 +348,63 @@ async fn views(binding: &Binding) -> Api<ResultPage> {
         &binding.token,
     )
     .await
+}
+
+async fn require_library(binding: &Binding, library: Uuid) -> Api<()> {
+    if !views(binding)
+        .await?
+        .items
+        .iter()
+        .any(|item| Uuid::parse_str(&item.id).ok() == Some(library))
+    {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GenreFilter {
+    library: Uuid,
+    offset: Option<u32>,
+    limit: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct GenrePage {
+    items: Vec<Genre>,
+    total_record_count: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Genre {
+    name: String,
+}
+
+async fn genres(
+    State(media): State<Media>,
+    headers: HeaderMap,
+    Query(filter): Query<GenreFilter>,
+) -> Api<Json<Value>> {
+    let binding = media.grant(&headers).await?;
+    let limit = filter.limit.unwrap_or(30);
+    let offset = filter.offset.unwrap_or_default();
+    if !(1..=100).contains(&limit) || offset > 1_000_000 {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    require_library(&binding, filter.library).await?;
+    let path = format!(
+        "/Genres?UserId={}&ParentId={}&SortBy=SortName&SortOrder=Ascending&StartIndex={offset}&Limit={limit}",
+        binding.jellyfin_user_id,
+        filter.library.simple(),
+    );
+    let page: GenrePage = fetch(&path, &binding.token).await?;
+    let end = offset + page.items.len() as u32;
+    let next = (end > offset && end < page.total_record_count).then_some(end);
+    let items: Vec<_> = page.items.into_iter().map(|genre| genre.name).collect();
+    Ok(Json(json!({"items":items,"next_offset":next})))
 }
 
 async fn home(State(media): State<Media>, headers: HeaderMap) -> Api<Json<Value>> {
@@ -609,6 +666,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>(identity: Identity) -> Router<S>
         .route("/v1/media/list", get(favorite_items))
         .route("/v1/media/history", get(watched_items))
         .route("/v1/media/libraries", get(libraries))
+        .route("/v1/media/genres", get(genres))
         .with_state(Media {
             identity,
             bindings: PathBuf::from(bindings),
