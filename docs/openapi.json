@@ -403,6 +403,15 @@
               "type": "boolean",
               "default": false
             }
+          },
+          {
+            "name": "album_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Filter to items in an album owned by the current account"
           }
         ],
         "responses": {
@@ -570,7 +579,7 @@
             "description": "Drive access denied"
           },
           "404": {
-            "description": "Drive disabled"
+            "description": "Drive or album unavailable"
           }
         }
       }
@@ -623,6 +632,213 @@
           },
           "403": {
             "description": "Drive access required"
+          }
+        }
+      }
+    },
+    "/v1/photos/albums": {
+      "get": {
+        "operationId": "listPhotoAlbums",
+        "responses": {
+          "200": {
+            "description": "Private albums",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "maxItems": 256,
+                      "items": {
+                        "$ref": "#/components/schemas/PhotoAlbum"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid album parameters"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Drive access required"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createPhotoAlbum",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PhotoAlbumName"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Album created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PhotoAlbum"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid album parameters"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Drive access required"
+          },
+          "409": {
+            "description": "Account album limit reached"
+          }
+        }
+      }
+    },
+    "/v1/photos/albums/{album_id}": {
+      "parameters": [
+        {
+          "name": "album_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "patch": {
+        "operationId": "renamePhotoAlbum",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PhotoAlbumName"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Renamed album",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PhotoAlbum"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid album parameters"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Drive access required"
+          },
+          "404": {
+            "description": "Album or photo unavailable to this account"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deletePhotoAlbum",
+        "responses": {
+          "204": {
+            "description": "Album and its associations removed"
+          },
+          "400": {
+            "description": "Invalid album parameters"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Drive access required"
+          },
+          "404": {
+            "description": "Album or photo unavailable to this account"
+          }
+        }
+      }
+    },
+    "/v1/photos/albums/{album_id}/items/{photo_id}": {
+      "parameters": [
+        {
+          "name": "album_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "photo_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[A-Fa-f0-9]{64}$"
+          }
+        }
+      ],
+      "put": {
+        "operationId": "addPhotoAlbumItem",
+        "responses": {
+          "204": {
+            "description": "Updated"
+          },
+          "400": {
+            "description": "Invalid album parameters"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Drive access required"
+          },
+          "404": {
+            "description": "Album or photo unavailable to this account"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "removePhotoAlbumItem",
+        "responses": {
+          "204": {
+            "description": "Updated"
+          },
+          "400": {
+            "description": "Invalid album parameters"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Drive access required"
+          },
+          "404": {
+            "description": "Album or photo unavailable to this account"
           }
         }
       }
@@ -10814,6 +11030,43 @@
           "quota_bytes": {
             "type": "integer",
             "minimum": 1
+          }
+        }
+      },
+      "PhotoAlbumName": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        }
+      },
+      "PhotoAlbum": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       }

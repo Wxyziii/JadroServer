@@ -11,6 +11,7 @@ async fn upgrades_phase_one_and_phase_two_without_losing_existing_records() {
         &[1, 2, 3, 4, 5, 6, 7, 8, 9][..],
         &(1..=18).collect::<Vec<_>>()[..],
         &(1..=19).collect::<Vec<_>>()[..],
+        &(1..=20).collect::<Vec<_>>()[..],
     ] {
         let previous = Migrator {
             migrations: Cow::Owned(
@@ -100,7 +101,7 @@ async fn upgrades_phase_one_and_phase_two_without_losing_existing_records() {
         assert_eq!(
             versions,
             [
-                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21
             ]
         );
         let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")

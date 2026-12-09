@@ -141,6 +141,8 @@ where
     A: DriveAuth,
     S: Clone + Send + Sync + 'static,
 {
+    use crate::photo_albums;
+
     Router::new()
         .route("/v1/photos/folders", get(read::<A>).put(replace::<A>))
         .route("/v1/photos/items", get(crate::photo_index::items::<A>))
@@ -148,6 +150,18 @@ where
             "/v1/photos/favorites/{id}",
             axum::routing::put(crate::photo_index::favorite::<A>)
                 .delete(crate::photo_index::unfavorite::<A>),
+        )
+        .route(
+            "/v1/photos/albums",
+            get(photo_albums::list::<A>).post(photo_albums::create::<A>),
+        )
+        .route(
+            "/v1/photos/albums/{album_id}",
+            axum::routing::patch(photo_albums::rename::<A>).delete(photo_albums::delete::<A>),
+        )
+        .route(
+            "/v1/photos/albums/{album_id}/items/{photo_id}",
+            axum::routing::put(photo_albums::add::<A>).delete(photo_albums::remove::<A>),
         )
         .with_state(Photos {
             drive: DriveState::new(drive, auth),
