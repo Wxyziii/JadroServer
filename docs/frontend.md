@@ -74,3 +74,5 @@ Shared workspaces expose resumable uploads, ranged download and its optional SHA
 Administrators can apply host-edited shared grants with POST /v1/drive/shared/policy/reload, then refresh shared workspace discovery. Membership changes are audited. HTTP 409 means the registry also changes topology, owner, name or quota and must be applied through a restart.
 
 For durable file and folder copies within a shared workspace, include its UUID as workspace in the existing transfer-job request. Use the workspace volume for source and destination. Shared copy jobs use the existing progress and cancellation routes while the submitter has write access.
+
+Linux NVIDIA GPU samples can include encoder_percent, decoder_percent, vram_used_bytes, vram_total_bytes and driver_sampled_at in telemetry REST responses and telemetry.sample WebSocket events. The Agent polls the driver at most every 15 seconds and matches measurements to each DRM adapter by PCI address. Unsupported values are null. Encoder and decoder utilization measure the whole GPU and do not identify individual Jellyfin streams.

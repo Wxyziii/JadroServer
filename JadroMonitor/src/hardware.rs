@@ -86,6 +86,7 @@ fn gpus(root: &Path) -> Vec<Gpu> {
                 device: device_id,
                 utilization_percent,
                 temperatures,
+                ..Default::default()
             })
         })
         .take(16)

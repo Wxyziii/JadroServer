@@ -7992,6 +7992,48 @@
               }
             ]
           },
+          "encoder_percent": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "NVIDIA encoder utilization percent.",
+            "maximum": 100
+          },
+          "decoder_percent": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "NVIDIA decoder utilization percent.",
+            "maximum": 100
+          },
+          "vram_used_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "NVIDIA VRAM used, in bytes."
+          },
+          "vram_total_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "NVIDIA VRAM total, in bytes."
+          },
+          "driver_sampled_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Unix seconds when Agent sampled the NVIDIA driver."
+          },
           "temperatures": {
             "type": "array",
             "items": {
