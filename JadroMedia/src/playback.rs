@@ -369,6 +369,8 @@ async fn stream(
             .method(method)
             .uri(session.upstream_path.as_str())
             .header("host", UPSTREAM)
+            // Jellyfin selects a different progressive encoding path without a User-Agent.
+            .header(header::USER_AGENT, "JadroServer/1")
             .header("connection", "close")
             .header(
                 "authorization",
