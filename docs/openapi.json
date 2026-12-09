@@ -1142,6 +1142,368 @@
         }
       }
     },
+    "/v1/media/requests": {
+      "get": {
+        "operationId": "listMediaRequests",
+        "parameters": [
+          {
+            "name": "all",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 30
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Own requests, or all requests for authorized approvers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/MediaRequest"
+                      }
+                    },
+                    "next_offset": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "items",
+                    "next_offset"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid paging values"
+          },
+          "401": {
+            "description": "Missing operator session"
+          },
+          "403": {
+            "description": "Operator permission required"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createMediaRequest",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "maxLength": 160,
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "movie",
+                      "series"
+                    ]
+                  },
+                  "year": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 1888,
+                    "maximum": 2200
+                  }
+                },
+                "required": [
+                  "title",
+                  "kind"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created pending request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaRequest"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Existing active request for this account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaRequest"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Missing operator session"
+          },
+          "403": {
+            "description": "Operator permission required"
+          }
+        }
+      }
+    },
+    "/v1/media/requests/{id}/{decision}": {
+      "post": {
+        "operationId": "decideMediaRequest",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "decision",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "approve",
+                "decline",
+                "available"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 500
+                  }
+                },
+                "required": []
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaRequest"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid reason or missing decline reason"
+          },
+          "404": {
+            "description": "No such request"
+          },
+          "409": {
+            "description": "Invalid state transition"
+          },
+          "401": {
+            "description": "Missing operator session"
+          },
+          "403": {
+            "description": "Operator permission required"
+          }
+        }
+      }
+    },
+    "/v1/media/request-approvers/{id}": {
+      "put": {
+        "operationId": "setMediaRequestApprover",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "enabled"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Request approval permission set"
+          },
+          "404": {
+            "description": "No such active operator"
+          },
+          "401": {
+            "description": "Missing operator session"
+          },
+          "403": {
+            "description": "Operator permission required"
+          }
+        }
+      }
+    },
+    "/v1/media/requests/notifications": {
+      "get": {
+        "operationId": "listMediaRequestNotifications",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 30
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Availability notifications for the caller in ascending cursor order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "integer",
+                            "format": "int64",
+                            "minimum": 0
+                          },
+                          "request_id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "recorded_at": {
+                            "type": "integer",
+                            "format": "int64",
+                            "description": "Unix seconds UTC"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "request_id",
+                          "title",
+                          "recorded_at"
+                        ]
+                      }
+                    },
+                    "cursor": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "items",
+                    "cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor or page size"
+          },
+          "401": {
+            "description": "Missing operator session"
+          },
+          "403": {
+            "description": "Operator permission required"
+          }
+        }
+      }
+    },
     "/v1/media/playback": {
       "post": {
         "operationId": "createMediaPlayback",
@@ -7872,6 +8234,75 @@
           }
         }
       },
+      "MediaRequest": {
+        "type": "object",
+        "required": [
+          "id",
+          "operator_id",
+          "kind",
+          "title",
+          "year",
+          "status",
+          "reason",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "operator_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "movie",
+              "series"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 160
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1888,
+            "maximum": 2200
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "approved",
+              "declined",
+              "available"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds UTC"
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds UTC"
+          }
+        }
+      },
       "MediaItem": {
         "type": "object",
         "required": [
@@ -8112,7 +8543,8 @@
                 "type": "boolean"
               },
               "media": {
-                "type": "boolean"
+                "type": "boolean",
+                "description": "Whether this signed-in account has a currently valid, scoped Jellyfin binding"
               },
               "infrastructure": {
                 "type": "boolean"
