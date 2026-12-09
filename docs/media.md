@@ -4,7 +4,7 @@ Core enables the read-only catalogue when JADRO_MEDIA_BINDINGS_FILE points to a 
 
 GET /v1/media/libraries lists visible libraries. GET /v1/media/items supports kind, library, q, genre, sort, offset and limit. A library filter must identify one of the caller's visible libraries. The next_offset value is null on the final page. Responses omit upstream paths, raw provider data and tokens. Every request validates the Jadro session and the bound Jellyfin identity before querying local Jellyfin. Remove a binding atomically to deny subsequent requests. A request already authorized may finish.
 
-Core only contacts the Jellyfin service on loopback. Missing bindings or invalid provider identities deny access. A stopped provider produces a service error, rather than fixture content. Playback sessions are pending. Existing navigation does not advertise media playback based on this catalogue alone.
+Core only contacts the Jellyfin service on loopback. Missing bindings or invalid provider identities deny access. A stopped provider produces a service error, rather than fixture content. Use the playback routes below to start an authenticated stream.
 
 See the OpenAPI contract and deterministic fixtures for integration. No WebSocket or Protobuf changes are needed for these reads.
 
@@ -20,11 +20,11 @@ PUT and DELETE /v1/media/list/{id} set or clear the item as a favorite. GET /v1/
 
 POST /v1/media/playback with item_id starts a 15-minute session for a visible movie or episode. The response contains id, a relative url, mode direct, and expires_in_seconds. Resolve url against the authenticated Core origin and carry the same operator authorization on every GET, HEAD and seek. The URL alone conveys no access, so a player that cannot send authorization must use an authenticated transport. GET and HEAD accept a single HTTP byte Range and preserve the upstream length and range headers. Start a fresh session on expiry or after a Core restart. DELETE /v1/media/playback/{id} cancels the session. Open responses recheck authorization and library visibility periodically. Use the existing progress endpoint for resume position and watched state.
 
-This route brokers original video bytes. Remuxing, transcoding, and audio/subtitle track discovery require subsequent contracts. Direct Play uses the client's supported codecs.
+Pass mode remux or transcode to select a converted stream. Remux requests a Matroska container and copies compatible video and audio codecs. Transcode uses MP4 with H.264 and AAC. Its max_height may be 240, 480, 720 or 1080. These values are output-height caps. The encoded resolution can be lower, so display the decoded dimensions as the actual playing resolution. Converted modes can select an audio_index and start_ms. Transcode also accepts subtitle_index for burn-in. Fetch GET /v1/media/items/{id}/playback-options before selecting tracks and modes. It returns indices from the chosen provider source with safe codec, language and title metadata.
 
+For converted streams, seeking starts a new playback session with start_ms. Byte Range applies to Direct Play. Only four converted stream requests can run concurrently across Core. On cancellation or authorization loss, Core closes the upstream response. Use the existing progress endpoint to record the final playback position.
 
 ## Household media requests
-
 POST /v1/media/requests creates a pending request from title, kind (movie or series), and optional year. It returns an existing active request when that account repeats the same request. GET /v1/media/requests returns the caller's requests. Authorized approvers can pass all=true. Follow next_offset for more rows.
 
 An administrator can grant or revoke the media.approveRequests permission through PUT /v1/media/request-approvers/{id} with enabled. Administrators and delegated approvers use POST /v1/media/requests/{id}/{decision}. Valid transitions are pending to approved or declined, and approved to available. Send a JSON object with a reason when declining. The available action records a manual confirmation and publishes a notification to the requester in the same transaction. It does not acquire media or check a download queue.
