@@ -105,6 +105,29 @@
     "mode": "direct",
     "expires_in_seconds": 900
   },
+  "media_playback_options": {
+    "modes": [
+      "direct",
+      "remux",
+      "transcode"
+    ],
+    "quality_heights": [
+      240,
+      480,
+      720,
+      1080
+    ],
+    "tracks": [
+      {
+        "index": 1,
+        "kind": "audio",
+        "codec": "aac",
+        "language": "en",
+        "title": "Fixture English",
+        "default": true
+      }
+    ]
+  },
   "media_progress": {
     "position_ms": 2000,
     "watched": false
