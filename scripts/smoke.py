@@ -507,7 +507,7 @@ def smoke(directory, binaries, stack):
     group_url = groups + "/" + group["id"]
     account = request("/v1/account", drive_token)
     assert account == {"id":drive_user["id"],"username":"drive-user","display_name":"drive-user",
-                       "account_type":"family","capabilities":["devices.self","media.request","drive.personal","drive.shared","photos.favorites"],
+                       "account_type":"family","capabilities":["devices.self","media.request","drive.personal","drive.shared","photos.favorites","photos.albums"],
                        "groups":[group["id"]]}
     request("/v1/account", operator["token"], status=403)
     assert request("/v1/account", admin)["account_type"] == "owner"
@@ -563,6 +563,36 @@ def smoke(directory, binaries, stack):
     request(favorite, drive_token, method="DELETE", status=204)
     assert indexed_image()["favorite"] is False
     request(favorite, drive_token, method="PUT", status=204)
+    albums = "/v1/photos/albums"
+    request(albums, status=401)
+    assert request(albums, drive_token) == {"items": []}
+    request(albums, drive_token, {"name":" "}, status=400)
+    album = request(albums, drive_token, {"name":"Trip"}, status=201)
+    album_url = albums + "/" + album["id"]
+    member_url = album_url + "/items/" + picture["id"]
+    album_items = catalogue + "?album_id=" + album["id"]
+    assert request(albums, muted) == {"items": []}
+    request(album_items, muted, status=404)
+    request(album_url, muted, {"name":"Unowned"}, method="PATCH", status=404)
+    request(member_url, muted, method="PUT", status=404)
+    request(member_url, muted, method="DELETE", status=404)
+    request(album_url, muted, method="DELETE", status=404)
+    assert request(album_items, drive_token)["items"] == []
+    request(member_url, drive_token, method="PUT", status=204)
+    request(member_url, drive_token, method="PUT", status=204)
+    assert request(album_items, drive_token)["items"] == [picture | {"favorite": True}]
+    renamed_album = request(album_url, drive_token, {"name":" Vacation "}, method="PATCH")
+    assert renamed_album == album | {"name":"Vacation"}
+    assert request(albums, drive_token) == {"items":[renamed_album]}
+    request(member_url, drive_token, method="DELETE", status=204)
+    request(member_url, drive_token, method="DELETE", status=204)
+    assert request(album_items, drive_token)["items"] == []
+    assert indexed_image()["favorite"] is True
+    request(member_url, drive_token, method="PUT", status=204)
+    request(album_url, drive_token, method="DELETE", status=204)
+    request(album_items, drive_token, status=404)
+    assert indexed_image()["favorite"] is True
+    assert image_fixture.is_file()
     image_fixture.unlink()
     assert request(catalogue + "?favorites=true", drive_token)["items"] == []
     request(favorite, drive_token, method="PUT", status=404)
@@ -577,6 +607,7 @@ def smoke(directory, binaries, stack):
     request(photos, drive_token, status=403)
     request(catalogue, drive_token, status=403)
     request(favorite, drive_token, method="DELETE", status=403)
+    request(albums, drive_token, status=403)
     capabilities = request("/v1/account", drive_token)["capabilities"]
     assert "drive.personal" not in capabilities and "photos.favorites" not in capabilities
     request(permission, admin, {"enabled":True}, method="PUT", status=204)

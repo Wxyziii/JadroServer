@@ -85,7 +85,8 @@
       "devices.self",
       "drive.personal",
       "drive.shared",
-      "photos.favorites"
+      "photos.favorites",
+      "photos.albums"
     ],
     "groups": [
       "00000000-0000-4000-8000-000000000007"
@@ -711,5 +712,14 @@
     "source_recycle_id": null,
     "kind": "directory",
     "workspace": "62a578ee-0bd1-4f81-8041-3bae236549b3"
+  },
+  "photo_albums": {
+    "items": [
+      {
+        "id": "fe5965d7-52f5-4d6a-a431-89e2d8226dcb",
+        "name": "Example album",
+        "created_at": 1800000000
+      }
+    ]
   }
 }
