@@ -9,6 +9,7 @@ mod migration;
 mod operations;
 mod paths;
 mod photo_albums;
+mod photo_changes;
 mod photo_exif;
 mod photo_heic;
 mod photo_index;

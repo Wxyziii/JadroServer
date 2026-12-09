@@ -507,7 +507,7 @@ def smoke(directory, binaries, stack):
     group_url = groups + "/" + group["id"]
     account = request("/v1/account", drive_token)
     assert account == {"id":drive_user["id"],"username":"drive-user","display_name":"drive-user",
-                       "account_type":"family","capabilities":["devices.self","media.request","drive.personal","drive.shared","photos.favorites","photos.albums","photos.heic"],
+                       "account_type":"family","capabilities":["devices.self","media.request","drive.personal","drive.shared","photos.favorites","photos.albums","photos.heic","photos.changes"],
                        "groups":[group["id"]]}
     request("/v1/account", operator["token"], status=403)
     assert request("/v1/account", admin)["account_type"] == "owner"
@@ -537,6 +537,17 @@ def smoke(directory, binaries, stack):
     request(photos, drive_token, {"revision":1,"folders":[{"volume":photo_volume,"path":"../other"}]}, method="PUT", status=400)
     assert request(photos, drive_token) == expected_photos
     assert request(photos, muted) == {"revision":0,"folders":[]}
+    changes = "/v1/photos/changes"
+    request(changes, status=401)
+    request(changes, admin, status=403)
+    request(changes + "?after=-1", drive_token, status=400)
+    request(changes + "?limit=0", drive_token, status=400)
+    assert request(changes + "?after=0", drive_token)["reset_required"]
+    baseline = request(changes, drive_token)
+    assert baseline["reset_required"] and not baseline["has_more"] and baseline["changes"] == []
+    assert request(changes + "?after=0", muted) == {
+        "next_cursor":0,"reset_required":False,"has_more":False,"changes":[]
+    }
     catalogue = "/v1/photos/items"
     request(catalogue, status=401)
     request(catalogue, admin, status=403)
@@ -569,6 +580,7 @@ def smoke(directory, binaries, stack):
     favorite = "/v1/photos/favorites/" + picture["id"]
     request(favorite, method="PUT", status=401)
     request(favorite, muted, method="PUT", status=404)
+    baseline = request(changes, drive_token)["next_cursor"]
     assert picture["favorite"] is False
     assert request(catalogue + "?favorites=true", drive_token)["items"] == []
     request(favorite, drive_token, method="PUT", status=204)
@@ -578,12 +590,26 @@ def smoke(directory, binaries, stack):
     assert indexed_image()["favorite"] is True
     request(favorite, drive_token, method="DELETE", status=204)
     assert indexed_image()["favorite"] is False
+    page = request(f"{changes}?after={baseline}&limit=1", drive_token)
+    assert page["has_more"] and not page["reset_required"]
+    assert page["next_cursor"] == baseline + 1
+    events = list(page["changes"])
+    while page["has_more"]:
+        previous = page["next_cursor"]
+        page = request(f"{changes}?after={previous}", drive_token)
+        assert page["next_cursor"] > previous and not page["reset_required"]
+        events.extend(page["changes"])
+    # The scanner may also observe the earlier HEIC deletion during the test.
+    matching = [event for event in events if event["id"] == picture["id"]]
+    assert matching == [{"kind":"photo","id":picture["id"],"photo":picture}] * 2
     request(favorite, drive_token, method="PUT", status=204)
     albums = "/v1/photos/albums"
     request(albums, status=401)
     assert request(albums, drive_token) == {"items": []}
     request(albums, drive_token, {"name":" "}, status=400)
+    album_before = request(changes, drive_token)["next_cursor"]
     album = request(albums, drive_token, {"name":"Trip"}, status=201)
+    assert {"kind":"album","id":album["id"]} in request(f"{changes}?after={album_before}", drive_token)["changes"]
     album_url = albums + "/" + album["id"]
     member_url = album_url + "/items/" + picture["id"]
     album_items = catalogue + "?album_id=" + album["id"]
@@ -624,6 +650,7 @@ def smoke(directory, binaries, stack):
     request(catalogue, drive_token, status=403)
     request(favorite, drive_token, method="DELETE", status=403)
     request(albums, drive_token, status=403)
+    request(changes, drive_token, status=403)
     capabilities = request("/v1/account", drive_token)["capabilities"]
     assert "drive.personal" not in capabilities and "photos.favorites" not in capabilities
     request(permission, admin, {"enabled":True}, method="PUT", status=204)
