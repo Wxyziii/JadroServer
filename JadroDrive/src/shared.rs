@@ -104,9 +104,18 @@ async fn authorize<A: DriveAuth>(
     Ok((drive, share, key, actor))
 }
 
+#[derive(Deserialize)]
+pub(crate) struct Discovery {
+    #[serde(default)]
+    include_usage: bool,
+    after: Option<String>,
+    limit: Option<usize>,
+}
+
 pub(crate) async fn discover<A: DriveAuth>(
     State(state): State<DriveState<A>>,
     headers: HeaderMap,
+    Query(query): Query<Discovery>,
 ) -> Api<Json<Value>> {
     let actor = state.operator(&headers).await?;
     let drives = state
@@ -114,17 +123,54 @@ pub(crate) async fn discover<A: DriveAuth>(
         .as_ref()
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let policy = drives.shared_policy()?;
-    let items: Vec<_> = policy
-        .workspaces
-        .iter()
-        .filter_map(|(id, share)| {
-            let access = share.access(&actor, &policy.groups)?;
-            drives.select(&actor, Some(&share.volume)).ok()?;
-            Some(json!({"id":id,"name":share.name,"volume":share.volume,
-                    "access":access,"owned":actor==share.owner,"quota_bytes":share.quota_bytes}))
-        })
-        .collect();
-    Ok(Json(json!({"items":items})))
+    let after = query.after.as_deref().map(identifier).transpose()?;
+    let paged = query.include_usage || query.limit.is_some() || after.is_some();
+    let max_limit = if query.include_usage { 8 } else { 128 };
+    let limit = query.limit.unwrap_or(max_limit);
+    if !(1..=max_limit).contains(&limit) {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    let mut items = Vec::new();
+    let mut next_after = None;
+    for (id, share) in &policy.workspaces {
+        if after.as_ref().is_some_and(|after| id <= after) {
+            continue;
+        }
+        let Some(access) = share.access(&actor, &policy.groups) else {
+            continue;
+        };
+        let Ok(drive) = drives.select(&actor, Some(&share.volume)) else {
+            continue;
+        };
+        if items.len() == limit {
+            next_after = items
+                .last()
+                .and_then(|item: &Value| item["id"].as_str())
+                .map(str::to_owned);
+            break;
+        }
+        let mut item = json!({"id":id,"name":share.name,"volume":share.volume,
+                    "access":access,"owned":actor==share.owner,"quota_bytes":share.quota_bytes});
+        if query.include_usage {
+            let usage = drive
+                .read_existing(format!("{PREFIX}{id}"), |workspace| {
+                    quota::quota_usage(&workspace)
+                })
+                .await
+                .ok();
+            if select(drives, &actor, id, Access::Read).is_err() {
+                continue;
+            }
+            item["used_bytes"] = json!(usage.map(|(used, _)| used));
+            item["reserved_upload_bytes"] = json!(usage.map(|(_, reserved)| reserved));
+        }
+        items.push(item);
+    }
+    let mut response = json!({"items":items});
+    if paged {
+        response["next_after"] = json!(next_after);
+    }
+    Ok(Json(response))
 }
 
 pub(crate) async fn entries<A: DriveAuth>(

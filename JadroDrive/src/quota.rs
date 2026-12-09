@@ -74,6 +74,14 @@ fn storage_usage(workspace: &Workspace) -> Api<Usage> {
     })
 }
 
+pub(crate) fn quota_usage(workspace: &Workspace) -> Api<(u64, u64)> {
+    let usage = storage_usage(workspace)?;
+    Ok((
+        usage.total().saturating_sub(usage.remaining),
+        usage.remaining,
+    ))
+}
+
 pub(crate) fn ensure_quota(workspace: &Workspace, quota: u64, additional: u64) -> Api<()> {
     if storage_usage(workspace)?.total().saturating_add(additional) > quota {
         return Err(ApiError(StatusCode::INSUFFICIENT_STORAGE));
