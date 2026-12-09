@@ -16,6 +16,9 @@ use tokio::{io::AsyncReadExt, net::TcpStream, time::timeout};
 use uuid::Uuid;
 
 mod playback;
+mod requests;
+
+pub use requests::routes as request_routes;
 
 const UPSTREAM: &str = "127.0.0.1:18096";
 const AUTH_CLIENT: &str = r#"MediaBrowser Client="JadroServer", Device="Media Broker", DeviceId="jadro-media-broker", Version="1""#;

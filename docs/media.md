@@ -21,3 +21,12 @@ PUT and DELETE /v1/media/list/{id} set or clear the item as a favorite. GET /v1/
 POST /v1/media/playback with item_id starts a 15-minute session for a visible movie or episode. The response contains id, a relative url, mode direct, and expires_in_seconds. Resolve url against the authenticated Core origin and carry the same operator authorization on every GET, HEAD and seek. The URL alone conveys no access, so a player that cannot send authorization must use an authenticated transport. GET and HEAD accept a single HTTP byte Range and preserve the upstream length and range headers. Start a fresh session on expiry or after a Core restart. DELETE /v1/media/playback/{id} cancels the session. Open responses recheck authorization and library visibility periodically. Use the existing progress endpoint for resume position and watched state.
 
 This route brokers original video bytes. Remuxing, transcoding, and audio/subtitle track discovery require subsequent contracts. Direct Play uses the client's supported codecs.
+
+
+## Household media requests
+
+POST /v1/media/requests creates a pending request from title, kind (movie or series), and optional year. It returns an existing active request when that account repeats the same request. GET /v1/media/requests returns the caller's requests. Authorized approvers can pass all=true. Follow next_offset for more rows.
+
+An administrator can grant or revoke the media.approveRequests permission through PUT /v1/media/request-approvers/{id} with enabled. Administrators and delegated approvers use POST /v1/media/requests/{id}/{decision}. Valid transitions are pending to approved or declined, and approved to available. Send a JSON object with a reason when declining. The available action records a manual confirmation and publishes a notification to the requester in the same transaction. It does not acquire media or check a download queue.
+
+GET /v1/media/requests/notifications?after={cursor} provides the caller's persistent availability notifications in ascending order. Save the returned cursor after handling a batch. These routes require an operator session and use REST. They add no Protobuf messages or WebSocket events.
