@@ -122,6 +122,46 @@
     "mode": "direct",
     "expires_in_seconds": 900
   },
+  "media_account_profile": {
+    "id": "00000000-0000-4000-8000-000000000006",
+    "username": "media-fixture",
+    "display_name": "media-fixture",
+    "account_type": "family",
+    "groups": [],
+    "capabilities": [
+      "devices.self",
+      "media.watch",
+      "media.request",
+      "media.approveRequests"
+    ]
+  },
+  "media_requests": {
+    "items": [
+      {
+        "id": "00000000-0000-4000-8000-000000000011",
+        "operator_id": "00000000-0000-4000-8000-000000000006",
+        "kind": "movie",
+        "title": "Fixture Request",
+        "year": 2024,
+        "status": "available",
+        "reason": null,
+        "created_at": 1800000000,
+        "updated_at": 1800000060
+      }
+    ],
+    "next_offset": null
+  },
+  "media_request_notifications": {
+    "items": [
+      {
+        "id": 1,
+        "request_id": "00000000-0000-4000-8000-000000000011",
+        "title": "Fixture Request",
+        "recorded_at": 1800000060
+      }
+    ],
+    "cursor": 1
+  },
   "media_playback_options": {
     "modes": [
       "direct",

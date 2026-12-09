@@ -76,3 +76,5 @@ Administrators can apply host-edited shared grants with POST /v1/drive/shared/po
 For durable file and folder copies within a shared workspace, include its UUID as workspace in the existing transfer-job request. Use the workspace volume for source and destination. Shared copy jobs use the existing progress and cancellation routes while the submitter has write access.
 
 Linux NVIDIA GPU samples can include encoder_percent, decoder_percent, vram_used_bytes, vram_total_bytes and driver_sampled_at in telemetry REST responses and telemetry.sample WebSocket events. The Agent polls the driver at most every 15 seconds and matches measurements to each DRM adapter by PCI address. Unsupported values are null. Encoder and decoder utilization measure the whole GPU and do not identify individual Jellyfin streams.
+
+The account profile reports media.watch for a live, scoped Jellyfin binding and media.request for signed-in operators. Administrators and operators granted request approval receive media.approveRequests. The account capabilities media flag reflects playback access. These flags supplement endpoint authorization.
