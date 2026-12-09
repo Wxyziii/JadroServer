@@ -21,6 +21,11 @@ use uuid::Uuid;
 pub(super) fn router(core: Core) -> Router {
     Router::new()
         .merge(jadro_drive::routes(core.drive.clone(), core.clone()))
+        .merge(jadro_drive::photo_folder_routes(
+            core.drive.clone(),
+            core.clone(),
+            core.db.clone(),
+        ))
         .merge(jadro_drive::copy_job_routes(
             core.drive.clone(),
             core.clone(),
