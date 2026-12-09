@@ -1,0 +1,79 @@
+x-service: &service
+  user: "1000:1000"
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  tmpfs:
+    - /run:uid=1000,gid=1000,mode=0700,exec,size=64m
+    - /tmp:uid=1000,gid=1000,mode=0700,exec,size=128m
+  networks:
+    - acquisition
+  cpus: 0.5
+  mem_limit: 768m
+  pids_limit: 128
+  logging:
+    driver: json-file
+    options:
+      max-size: "5m"
+      max-file: "2"
+
+services:
+  qbittorrent:
+    <<: *service
+    image: lscr.io/linuxserver/qbittorrent@sha256:8adaa8513c5cc89f040a8615ad86803e8ae996e54bfe14adff0179728d7f2d5c
+    volumes:
+      - type: bind
+        source: ./config/qbittorrent
+        target: /config
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./downloads
+        target: /downloads
+        bind:
+          create_host_path: false
+  prowlarr:
+    <<: *service
+    image: lscr.io/linuxserver/prowlarr@sha256:d79a4a6172a81ea74ddbca6d2fb9206511a3824d44b22d411b802df2570d1181
+    volumes:
+      - type: bind
+        source: ./config/prowlarr
+        target: /config
+        bind:
+          create_host_path: false
+  radarr:
+    <<: *service
+    image: lscr.io/linuxserver/radarr@sha256:751d7e70b06fc824806d70b652f08d7ff347cf06725b14460fb36cea03bafd78
+    volumes:
+      - type: bind
+        source: ./config/radarr
+        target: /config
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./downloads
+        target: /downloads
+        read_only: true
+        bind:
+          create_host_path: false
+  sonarr:
+    <<: *service
+    image: lscr.io/linuxserver/sonarr@sha256:c36c8bb62f8d935799f49302abe37d5837471db2b0905703cd0eae548fb3a2cf
+    volumes:
+      - type: bind
+        source: ./config/sonarr
+        target: /config
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./downloads
+        target: /downloads
+        read_only: true
+        bind:
+          create_host_path: false
+
+networks:
+  acquisition:
+    internal: true
