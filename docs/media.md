@@ -10,6 +10,9 @@ See the OpenAPI contract and deterministic fixtures for integration. No WebSocke
 
 GET /v1/media/home reads Continue Watching and recently added titles for the bound Jellyfin user. Featured shows up to six recently added movies or series. GET /v1/media/items/{id} uses the provider’s per-item authorization endpoint and returns 404 for inaccessible items; series include separate seasons and episodes arrays and a children_truncated flag when there are more than 100 children. Media item progress is a ratio from zero to one when the provider supplies a runtime. It is null when unavailable. Progress here reflects Jellyfin's existing user data. These read endpoints do not start playback.
 
+## Authenticated artwork
+GET /v1/media/items/{id}/artwork/poster and GET /v1/media/items/{id}/artwork/backdrop return a JPEG image with Cache-Control set to no-store. Send the same Core authorization as for item details. Requested image bounds are 480 by 720 for posters and 1280 by 720 for backdrops. An inaccessible item or missing image returns 404. Clients can render a placeholder for either case. The paths are relative to Core and contain no provider credentials. These image reads use REST and add no Protobuf messages or WebSocket events.
+
 ## Personal playback state
 
 PUT /v1/media/items/{id}/progress accepts position_ms, watched, or both. The position uses milliseconds and cannot exceed the verified runtime. Core checks visibility before updating the bound Jellyfin user's state. Non-playable containers such as series cannot receive positions or watched flags from this endpoint.

@@ -1,7 +1,8 @@
 use axum::{
     Json, Router,
+    body::Body,
     extract::{Path, Query, State},
-    http::{HeaderMap, Method, StatusCode},
+    http::{HeaderMap, Method, Response, StatusCode, header},
     routing::get,
 };
 use http_body_util::{BodyExt, Full, Limited};
@@ -71,6 +72,17 @@ async fn provider<T: serde::de::DeserializeOwned>(
     token: &str,
     data: Option<Value>,
 ) -> Api<T> {
+    let (_, bytes) = upstream(method, path, token, data, UPSTREAM_LIMIT).await?;
+    serde_json::from_slice(&bytes).map_err(|_| invalid_upstream())
+}
+
+async fn upstream(
+    method: Method,
+    path: &str,
+    token: &str,
+    data: Option<Value>,
+    limit: usize,
+) -> Api<(HeaderMap, Bytes)> {
     timeout(Duration::from_secs(5), async {
         let stream = TcpStream::connect(UPSTREAM)
             .await
@@ -109,11 +121,12 @@ async fn provider<T: serde::de::DeserializeOwned>(
                 StatusCode::NOT_FOUND => return Err(ApiError(StatusCode::NOT_FOUND)),
                 _ => return Err(invalid_upstream()),
             }
-            let body = Limited::new(response.into_body(), UPSTREAM_LIMIT)
+            let (parts, body) = response.into_parts();
+            let body = Limited::new(body, limit)
                 .collect()
                 .await
                 .map_err(|_| invalid_upstream())?;
-            serde_json::from_slice(&body.to_bytes()).map_err(|_| invalid_upstream())
+            Ok((parts.headers, body.to_bytes()))
         }
         .await
     })
@@ -406,6 +419,40 @@ async fn visible_item(binding: &Binding, id: Uuid) -> Api<Item> {
     Ok(result)
 }
 
+async fn artwork(
+    State(media): State<Media>,
+    headers: HeaderMap,
+    Path((id, kind)): Path<(String, String)>,
+) -> Api<Response<Body>> {
+    let binding = media.grant(&headers).await?;
+    let id = Uuid::parse_str(&id).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
+    let (image_type, width, height) = match kind.as_str() {
+        "poster" => ("Primary", 480, 720),
+        "backdrop" => ("Backdrop", 1280, 720),
+        _ => return Err(ApiError(StatusCode::BAD_REQUEST)),
+    };
+    visible_item(&binding, id).await?;
+    let path = format!(
+        "/Items/{}/Images/{image_type}/0?maxWidth={width}&maxHeight={height}&format=Jpg",
+        id.simple()
+    );
+    let (upstream_headers, bytes) =
+        upstream(Method::GET, &path, &binding.token, None, UPSTREAM_LIMIT).await?;
+    if upstream_headers
+        .get(header::CONTENT_TYPE)
+        .is_none_or(|value| value != "image/jpeg")
+        || !bytes.starts_with(&[0xff, 0xd8, 0xff])
+    {
+        return Err(invalid_upstream());
+    }
+    Response::builder()
+        .header(header::CONTENT_TYPE, "image/jpeg")
+        .header(header::CACHE_CONTROL, "private, no-store")
+        .header("x-content-type-options", "nosniff")
+        .body(Body::from(bytes))
+        .map_err(|_| invalid_upstream())
+}
+
 async fn update_user_data(binding: &Binding, id: Uuid, data: Value) -> Api<StatusCode> {
     let path = format!(
         "/UserItems/{}/UserData?UserId={}",
@@ -550,6 +597,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>(identity: Identity) -> Router<S>
         .route("/v1/media/items", get(catalog))
         .route("/v1/media/home", get(home))
         .route("/v1/media/items/{id}", get(detail))
+        .route("/v1/media/items/{id}/artwork/{kind}", get(artwork))
         .route(
             "/v1/media/items/{id}/progress",
             axum::routing::put(save_progress),
