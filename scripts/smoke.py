@@ -507,7 +507,7 @@ def smoke(directory, binaries, stack):
     group_url = groups + "/" + group["id"]
     account = request("/v1/account", drive_token)
     assert account == {"id":drive_user["id"],"username":"drive-user","display_name":"drive-user",
-                       "account_type":"family","capabilities":["devices.self","media.request","drive.personal","drive.shared","photos.favorites","photos.albums"],
+                       "account_type":"family","capabilities":["devices.self","media.request","drive.personal","drive.shared","photos.favorites","photos.albums","photos.heic"],
                        "groups":[group["id"]]}
     request("/v1/account", operator["token"], status=403)
     assert request("/v1/account", admin)["account_type"] == "owner"
@@ -530,6 +530,8 @@ def smoke(directory, binaries, stack):
     selection = {"revision":0,"folders":[{"volume":photo_volume,"path":""}]}
     expected_photos = selection | {"revision":1}
     image_fixture.write_bytes(indexed_image_bytes)
+    heic_fixture = workspace / "thumbnail-fixture.heic"
+    heic_fixture.write_bytes(Path(__file__).with_name("fixtures").joinpath(heic_fixture.name).read_bytes())
     assert request(photos, drive_token, selection, method="PUT") == expected_photos
     request(photos, drive_token, selection, method="PUT", status=409)
     request(photos, drive_token, {"revision":1,"folders":[{"volume":photo_volume,"path":"../other"}]}, method="PUT", status=400)
@@ -542,6 +544,20 @@ def smoke(directory, binaries, stack):
     def indexed_image():
         page = request(catalogue, drive_token)
         return next((item for item in page["items"] if item["path"] == "thumbnail-fixture.png"), None)
+    heic_url = drive + "/thumbnail?path=" + heic_fixture.name
+    request(heic_url, status=401)
+    heic_png = request(heic_url, drive_token, raw=True)
+    assert heic_png.startswith(b"\x89PNG\r\n\x1a\n")
+    assert struct.unpack(">II", heic_png[16:24]) == (256,144)
+    def indexed_heic():
+        return next((entry for entry in request(catalogue, drive_token)["items"] if entry["path"] == heic_fixture.name), None)
+    indexed_heic_photo = wait(indexed_heic)
+    assert (indexed_heic_photo["width"], indexed_heic_photo["height"]) == (640,360)
+    assert indexed_heic_photo["size"] == heic_fixture.stat().st_size
+    assert indexed_heic_photo["taken"] is None and not indexed_heic_photo["favorite"]
+    heic_fixture.unlink()
+    assert indexed_heic() is None
+
     picture = wait(indexed_image)
     assert picture["width"] == 512 and picture["height"] == 2
     assert picture["taken"] == 1704157445 and picture["capture"]["taken_local"] == "2024-01-02T03:04:05"
