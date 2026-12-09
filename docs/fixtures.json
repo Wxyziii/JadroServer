@@ -88,6 +88,7 @@
       "photos.favorites",
       "photos.albums",
       "photos.heic",
+      "photos.changes",
       "drive.archive"
     ],
     "groups": [
@@ -734,6 +735,44 @@
       "width": 256,
       "height": 144
     }
+  },
+  "photo_changes": {
+    "next_cursor": 14,
+    "has_more": false,
+    "reset_required": false,
+    "changes": [
+      {
+        "kind": "photo",
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "photo": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "volume": "primary",
+          "path": "Photos/Example.png",
+          "size": 192,
+          "modified": 1800000000,
+          "width": 512,
+          "height": 2,
+          "taken": 1704157445,
+          "capture": {
+            "taken_local": "2024-01-02T03:04:05",
+            "camera_make": null,
+            "camera_model": null,
+            "lens_model": null,
+            "exposure_seconds": null,
+            "f_number": null,
+            "iso": null,
+            "focal_length_mm": null,
+            "latitude": null,
+            "longitude": null
+          },
+          "favorite": true
+        }
+      },
+      {
+        "kind": "album",
+        "id": "fe5965d7-52f5-4d6a-a431-89e2d8226dcb"
+      }
+    ]
   },
   "drive_folder_archive": {
     "path": "docs",

@@ -244,6 +244,7 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
                 "photos.favorites",
                 "photos.albums",
                 "photos.heic",
+                "photos.changes",
                 "drive.archive",
             ]);
         }

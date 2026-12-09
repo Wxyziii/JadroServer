@@ -430,65 +430,7 @@
                     "items": {
                       "type": "array",
                       "items": {
-                        "type": "object",
-                        "required": [
-                          "id",
-                          "volume",
-                          "path",
-                          "size",
-                          "modified",
-                          "width",
-                          "height",
-                          "taken",
-                          "capture",
-                          "favorite"
-                        ],
-                        "properties": {
-                          "id": {
-                            "type": "string",
-                            "pattern": "^[a-f0-9]{64}$"
-                          },
-                          "volume": {
-                            "type": "string"
-                          },
-                          "path": {
-                            "type": "string"
-                          },
-                          "size": {
-                            "type": "integer",
-                            "format": "int64",
-                            "minimum": 0
-                          },
-                          "modified": {
-                            "type": "integer",
-                            "format": "int64",
-                            "minimum": 0
-                          },
-                          "width": {
-                            "type": "integer",
-                            "format": "int64",
-                            "minimum": 0
-                          },
-                          "height": {
-                            "type": "integer",
-                            "format": "int64",
-                            "minimum": 0
-                          },
-                          "taken": {
-                            "type": [
-                              "integer",
-                              "null"
-                            ],
-                            "format": "int64",
-                            "description": "Capture timestamp in Unix seconds when the original timestamp includes a valid UTC offset"
-                          },
-                          "capture": {
-                            "$ref": "#/components/schemas/PhotoCaptureMetadata"
-                          },
-                          "favorite": {
-                            "type": "boolean"
-                          }
-                        }
+                        "$ref": "#/components/schemas/IndexedPhoto"
                       }
                     },
                     "next_before": {
@@ -580,6 +522,124 @@
           },
           "404": {
             "description": "Drive or album unavailable"
+          }
+        }
+      }
+    },
+    "/v1/photos/changes": {
+      "get": {
+        "operationId": "readPhotoChanges",
+        "description": "Read durable account changes after a cursor. Without a cursor, capture a starting position and reload the catalogue. A reset also occurs after a visibility change or if more than 8192 entries have elapsed.",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Private photo and album changes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "next_cursor",
+                    "has_more",
+                    "reset_required",
+                    "changes"
+                  ],
+                  "properties": {
+                    "next_cursor": {
+                      "type": "integer",
+                      "format": "int64",
+                      "minimum": 0
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "reset_required": {
+                      "type": "boolean"
+                    },
+                    "changes": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "items": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "required": [
+                              "kind",
+                              "id",
+                              "photo"
+                            ],
+                            "properties": {
+                              "kind": {
+                                "const": "photo"
+                              },
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[a-f0-9]{64}$"
+                              },
+                              "photo": {
+                                "oneOf": [
+                                  {
+                                    "$ref": "#/components/schemas/IndexedPhoto"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "required": [
+                              "kind",
+                              "id"
+                            ],
+                            "properties": {
+                              "kind": {
+                                "const": "album"
+                              },
+                              "id": {
+                                "type": "string",
+                                "format": "uuid"
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or future cursor or invalid limit"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Drive access required"
           }
         }
       }
@@ -11190,6 +11250,67 @@
           "created_at": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "IndexedPhoto": {
+        "type": "object",
+        "required": [
+          "id",
+          "volume",
+          "path",
+          "size",
+          "modified",
+          "width",
+          "height",
+          "taken",
+          "capture",
+          "favorite"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "volume": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "modified": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "width": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "height": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "taken": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Capture timestamp in Unix seconds when the original timestamp includes a valid UTC offset"
+          },
+          "capture": {
+            "$ref": "#/components/schemas/PhotoCaptureMetadata"
+          },
+          "favorite": {
+            "type": "boolean"
           }
         }
       }

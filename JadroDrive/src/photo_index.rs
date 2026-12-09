@@ -36,7 +36,7 @@ struct Root {
 }
 
 #[derive(FromRow)]
-struct Photo {
+pub(crate) struct Photo {
     id: String,
     volume: String,
     path: String,
@@ -50,6 +50,18 @@ struct Photo {
     metadata_version: i64,
     #[sqlx(default)]
     favorite: bool,
+}
+
+impl Photo {
+    pub(crate) fn json(&self) -> Value {
+        let capture = self
+            .capture_metadata
+            .as_deref()
+            .and_then(|blob| serde_json::from_str::<Value>(blob).ok());
+        json!({"id":self.id,"volume":self.volume,"path":self.path,
+            "size":self.size,"modified":self.modified,"width":self.width,"height":self.height,
+            "taken":self.taken,"capture":capture,"favorite":self.favorite})
+    }
 }
 
 fn signature(metadata: &Metadata) -> Option<(i64, i64, i64)> {
@@ -382,13 +394,7 @@ pub(crate) async fn items<A: DriveAuth>(
     let mut items = Vec::new();
     for photo in candidates {
         if visible(drives, &actor, &photo).await {
-            let capture = photo
-                .capture_metadata
-                .as_deref()
-                .and_then(|json| serde_json::from_str::<Value>(json).ok());
-            items.push(json!({"id":photo.id,"volume":photo.volume,"path":photo.path,
-                "size":photo.size,"modified":photo.modified,"width":photo.width,"height":photo.height,
-                "taken":photo.taken,"capture":capture,"favorite":photo.favorite}));
+            items.push(photo.json());
         }
     }
     let roots: Vec<(String, String)> = sqlx::query_as(
@@ -438,7 +444,7 @@ async fn visible(drives: &Drives, actor: &str, photo: &Photo) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) async fn require_visible_photo<A>(photos: &Photos<A>, actor: &str, id: &str) -> Api<()> {
+pub(crate) async fn current<A>(photos: &Photos<A>, actor: &str, id: &str) -> Api<Option<Photo>> {
     if !valid_id(id) {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
@@ -447,24 +453,33 @@ pub(crate) async fn require_visible_photo<A>(photos: &Photos<A>, actor: &str, id
         .drive
         .as_ref()
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    let photo: Photo = sqlx::query_as(
+    let photo: Option<Photo> = sqlx::query_as(
         "SELECT i.id,i.volume,i.path,i.size,i.modified,i.modified_nanos,i.width,i.height,
-                i.taken,i.capture_metadata,i.metadata_version
+                i.taken,i.capture_metadata,i.metadata_version,f.photo_id IS NOT NULL AS favorite
          FROM photo_index_items i JOIN photo_index_roots r ON
            r.operator_id=i.operator_id AND r.volume=i.volume AND r.root=i.root AND r.state='ready'
          JOIN photo_library_config c ON c.operator_id=r.operator_id AND c.revision=r.revision
+         LEFT JOIN photo_favorites f ON f.operator_id=i.operator_id AND f.photo_id=i.id
          WHERE i.operator_id=? AND i.id=? LIMIT 1",
     )
     .bind(actor)
     .bind(id)
     .fetch_optional(&photos.db)
     .await
-    .map_err(database_error)?
-    .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    if !visible(drives, actor, &photo).await {
-        return Err(ApiError(StatusCode::NOT_FOUND));
+    .map_err(database_error)?;
+    if let Some(photo) = photo
+        && visible(drives, actor, &photo).await
+    {
+        return Ok(Some(photo));
     }
-    Ok(())
+    Ok(None)
+}
+
+pub(crate) async fn require_visible_photo<A>(photos: &Photos<A>, actor: &str, id: &str) -> Api<()> {
+    current(photos, actor, id)
+        .await?
+        .map(|_| ())
+        .ok_or(ApiError(StatusCode::NOT_FOUND))
 }
 
 pub(crate) async fn favorite<A: DriveAuth>(
