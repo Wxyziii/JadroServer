@@ -132,7 +132,13 @@ struct Start {
     subtitle_index: Option<u32>,
 }
 
-async fn upstream_path(binding: &Binding, id: Uuid, input: Start, item: &Item) -> Api<String> {
+async fn upstream_path(
+    binding: &Binding,
+    id: Uuid,
+    session_id: Uuid,
+    input: Start,
+    item: &Item,
+) -> Api<String> {
     if input.mode == Mode::Direct {
         if input.max_height.is_some()
             || input.start_ms.is_some()
@@ -173,6 +179,8 @@ async fn upstream_path(binding: &Binding, id: Uuid, input: Start, item: &Item) -
     }
     let mut params = url::form_urlencoded::Serializer::new(String::new());
     params.append_pair("MediaSourceId", &source_id.simple().to_string());
+    // Jellyfin uses PlaySessionId in its output cache key. Keep variants and accounts isolated.
+    params.append_pair("PlaySessionId", &session_id.simple().to_string());
     if let Some(index) = audio {
         params.append_pair("AudioStreamIndex", &index.to_string());
     }
@@ -254,7 +262,8 @@ async fn start(
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
     let mode = input.mode;
-    let upstream_path = upstream_path(&binding, item, input, &visible).await?;
+    let id = Uuid::new_v4();
+    let upstream_path = upstream_path(&binding, item, id, input, &visible).await?;
     let mut sessions = media.sessions.0.lock().await;
     sessions.retain(|_, session| session.expires > Instant::now());
     if sessions.len() >= 128
@@ -266,7 +275,6 @@ async fn start(
     {
         return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
     }
-    let id = Uuid::new_v4();
     sessions.insert(
         id,
         Session {
@@ -369,7 +377,6 @@ async fn stream(
             .method(method)
             .uri(session.upstream_path.as_str())
             .header("host", UPSTREAM)
-            // Jellyfin selects a different progressive encoding path without a User-Agent.
             .header(header::USER_AGENT, "JadroServer/1")
             .header("connection", "close")
             .header(
