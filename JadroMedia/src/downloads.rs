@@ -1,7 +1,8 @@
 use super::*;
 
 const ADDRESS: &str = "127.0.0.1:18080";
-const ORIGIN: &str = "http://127.0.0.1:18080";
+const AUTHORITY: &str = "127.0.0.1:8080";
+const ORIGIN: &str = "http://127.0.0.1:8080";
 const CATEGORY: &str = "jadro-authorized";
 
 #[derive(Clone)]
@@ -84,7 +85,7 @@ async fn exchange(
         let mut request = Request::builder()
             .method(method)
             .uri(path)
-            .header(header::HOST, ADDRESS)
+            .header(header::HOST, AUTHORITY)
             .header(header::CONNECTION, "close")
             .header(header::REFERER, ORIGIN);
         if let Some(cookie) = cookie {

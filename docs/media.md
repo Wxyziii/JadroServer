@@ -30,6 +30,12 @@ Pass mode remux or transcode to select a converted stream. Remux requests a Matr
 
 For converted streams, seeking starts a new playback session with start_ms. Byte Range applies to Direct Play. Only four converted stream requests can run concurrently across Core. On cancellation or authorization loss, Core closes the upstream response. Use the existing progress endpoint to record the final playback position.
 
+## Household media requests
+POST /v1/media/requests creates a pending request from title, kind (movie or series), and optional year. It returns an existing active request when that account repeats the same request. GET /v1/media/requests returns the caller's requests. Authorized approvers can pass all=true. Follow next_offset for more rows.
+
+An administrator can grant or revoke the media.approveRequests permission through PUT /v1/media/request-approvers/{id} with enabled. Administrators and delegated approvers use POST /v1/media/requests/{id}/{decision}. Valid transitions are pending to approved or declined, and approved to available. Send a JSON object with a reason when declining. The available action records a manual confirmation and publishes a notification to the requester in the same transaction. It does not acquire media or check a download queue.
+
+GET /v1/media/requests/notifications?after={cursor} provides the caller's persistent availability notifications in ascending order. Save the returned cursor after handling a batch. These routes require an operator session and use REST. They add no Protobuf messages or WebSocket events.
 
 ## Authorized download queue
 
