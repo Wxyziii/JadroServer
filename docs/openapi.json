@@ -342,6 +342,72 @@
         }
       }
     },
+    "/v1/photos/folders": {
+      "get": {
+        "operationId": "getPhotoLibraryFolders",
+        "responses": {
+          "200": {
+            "description": "Current photo library folder configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PhotoFolderConfig"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing operator session"
+          },
+          "403": {
+            "description": "Requires current Drive access"
+          },
+          "404": {
+            "description": "Drive disabled or selected folder unavailable"
+          }
+        }
+      },
+      "put": {
+        "operationId": "replacePhotoLibraryFolders",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PhotoFolderConfig"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated photo library folder configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PhotoFolderConfig"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid revision or folder specification"
+          },
+          "401": {
+            "description": "Missing operator session"
+          },
+          "403": {
+            "description": "Requires current Drive access"
+          },
+          "404": {
+            "description": "Drive disabled or selected folder unavailable"
+          },
+          "409": {
+            "description": "Stale configuration revision"
+          }
+        }
+      }
+    },
     "/v1/media/libraries": {
       "get": {
         "operationId": "listMediaLibraries",
@@ -8263,6 +8329,45 @@
             "type": "integer",
             "format": "int64",
             "description": "Unix seconds UTC"
+          }
+        }
+      },
+      "PhotoFolderConfig": {
+        "type": "object",
+        "required": [
+          "revision",
+          "folders"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "folders": {
+            "type": "array",
+            "maxItems": 16,
+            "uniqueItems": true,
+            "items": {
+              "type": "object",
+              "required": [
+                "volume",
+                "path"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "volume": {
+                  "type": "string",
+                  "description": "An accessible private Drive volume identifier"
+                },
+                "path": {
+                  "type": "string",
+                  "maxLength": 1024,
+                  "description": "Drive-relative directory. An empty string selects the private workspace root."
+                }
+              }
+            }
           }
         }
       },

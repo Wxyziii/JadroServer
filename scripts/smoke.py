@@ -506,15 +506,29 @@ def smoke(directory, binaries, stack):
     assert request("/v1/account", drive_token)["groups"] == []
     request(group_url, admin, method="DELETE", status=204)
     assert request(groups, admin)["items"] == []
+    photos = "/v1/photos/folders"
+    request(photos, status=401)
+    request(photos, admin, status=403)
+    assert request(photos, drive_token) == {"revision":0,"folders":[]}
+    photo_volume = request("/v1/drive/volumes", drive_token)["items"][0]["id"]
+    selection = {"revision":0,"folders":[{"volume":photo_volume,"path":""}]}
+    expected_photos = selection | {"revision":1}
+    assert request(photos, drive_token, selection, method="PUT") == expected_photos
+    request(photos, drive_token, selection, method="PUT", status=409)
+    request(photos, drive_token, {"revision":1,"folders":[{"volume":photo_volume,"path":"../other"}]}, method="PUT", status=400)
+    assert request(photos, drive_token) == expected_photos
+    assert request(photos, muted) == {"revision":0,"folders":[]}
     permission = f"/v1/operators/{drive_user['id']}/permissions/drive"
     request(permission, drive_token, {"enabled":False}, method="PUT", status=403)
     assert request(permission, admin) == {"enabled":True}
     request(permission, admin, {"enabled":False}, method="PUT", status=204)
     request("/v1/drive/entries", drive_token, status=403)
     request("/v1/drive/shared", drive_token, status=403)
+    request(photos, drive_token, status=403)
     assert "drive.personal" not in request("/v1/account", drive_token)["capabilities"]
     request(permission, admin, {"enabled":True}, method="PUT", status=204)
     assert request("/v1/drive/entries", drive_token)["items"]
+    assert request(photos, drive_token) == expected_photos
     if docker_image:
         workloads = path + "/workloads"
         def advertised():

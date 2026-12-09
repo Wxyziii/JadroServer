@@ -78,3 +78,10 @@ For durable file and folder copies within a shared workspace, include its UUID a
 Linux NVIDIA GPU samples can include encoder_percent, decoder_percent, vram_used_bytes, vram_total_bytes and driver_sampled_at in telemetry REST responses and telemetry.sample WebSocket events. The Agent polls the driver at most every 15 seconds and matches measurements to each DRM adapter by PCI address. Unsupported values are null. Encoder and decoder utilization measure the whole GPU and do not identify individual Jellyfin streams.
 
 The account profile reports media.watch for a live, scoped Jellyfin binding and media.request for signed-in operators. Administrators and operators granted request approval receive media.approveRequests. The account capabilities media flag reflects playback access. These flags supplement endpoint authorization.
+
+
+## Photo library folders
+
+GET /v1/photos/folders returns the signed-in account's private Drive folder selections and their revision. Start with revision zero and an empty list for a new account. PUT the same shape with the current revision and the selected folders. Core checks Drive access, validates each existing directory through its scoped Drive handle, and records the update in the audit log. On 409, reload the current selections before editing. Use an empty path for the root of the selected private volume. Inaccessible volumes are omitted from reads.
+
+This release contract covers folder settings. Photo indexing, albums, favorites, and change synchronization are separate work. These settings use REST and add no Protobuf or WebSocket messages.

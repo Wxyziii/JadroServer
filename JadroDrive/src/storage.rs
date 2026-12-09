@@ -101,6 +101,14 @@ impl Drive {
         self.work_with(actor, true, false, operation).await
     }
 
+    pub(crate) async fn read_existing<T: Send + 'static>(
+        self,
+        actor: String,
+        operation: impl FnOnce(Workspace) -> Api<T> + Send + 'static,
+    ) -> Api<T> {
+        self.work_with(actor, false, false, operation).await
+    }
+
     async fn work_with<T: Send + 'static>(
         self,
         actor: String,

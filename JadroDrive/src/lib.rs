@@ -8,6 +8,9 @@ mod listing;
 mod migration;
 mod operations;
 mod paths;
+mod photos;
+
+pub use photos::routes as photo_folder_routes;
 mod quota;
 mod shared;
 mod storage;
