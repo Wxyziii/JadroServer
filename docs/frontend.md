@@ -76,3 +76,6 @@ Administrators can apply host-edited shared grants with POST /v1/drive/shared/po
 For durable file and folder copies within a shared workspace, include its UUID as workspace in the existing transfer-job request. Use the workspace volume for source and destination. Shared copy jobs use the existing progress and cancellation routes while the submitter has write access.
 
 Linux NVIDIA GPU samples can include encoder_percent, decoder_percent, vram_used_bytes, vram_total_bytes and driver_sampled_at in telemetry REST responses and telemetry.sample WebSocket events. The Agent polls the driver at most every 15 seconds and matches measurements to each DRM adapter by PCI address. Unsupported values are null. Encoder and decoder utilization measure the whole GPU and do not identify individual Jellyfin streams.
+
+
+Shared workspace discovery accepts include_usage=true to return logical used_bytes and reserved_upload_bytes in addition to quota_bytes. Used bytes cover files, staged upload data and metadata, and Recycle Bin contents. Reserved bytes cover the unwritten portion of staged uploads. Both measurements are null when unavailable. A usage page contains at most eight visible workspaces. Pass next_after as after on the following request. Unpaged discovery skips usage scans. The list uses REST and adds no Protobuf or WebSocket messages.
