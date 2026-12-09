@@ -8,6 +8,7 @@ mod listing;
 mod migration;
 mod operations;
 mod paths;
+mod photo_exif;
 mod photo_index;
 mod photos;
 

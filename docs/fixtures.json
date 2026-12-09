@@ -126,7 +126,19 @@
         "modified": 1800000000,
         "width": 512,
         "height": 2,
-        "taken": null
+        "taken": 1704157445,
+        "capture": {
+          "taken_local": "2024-01-02T03:04:05",
+          "camera_make": null,
+          "camera_model": null,
+          "lens_model": null,
+          "exposure_seconds": null,
+          "f_number": null,
+          "iso": null,
+          "focal_length_mm": null,
+          "latitude": null,
+          "longitude": null
+        }
       }
     ],
     "next_before": null,
