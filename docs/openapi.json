@@ -1012,6 +1012,48 @@
         }
       }
     },
+    "/v1/media/items/{id}/playback-options": {
+      "get": {
+        "operationId": "getMediaPlaybackOptions",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Allowed modes and provider tracks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaybackOptions"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or unsupported item"
+          },
+          "401": {
+            "description": "Missing credential"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Item not visible"
+          },
+          "415": {
+            "description": "Source unavailable"
+          }
+        }
+      }
+    },
     "/v1/media/playback": {
       "post": {
         "operationId": "createMediaPlayback",
@@ -1161,7 +1203,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "Single byte range."
+            "description": "Single byte range for Direct Play."
           }
         ],
         "responses": {
@@ -1235,7 +1277,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "Single byte range."
+            "description": "Single byte range for Direct Play."
           }
         ],
         "responses": {
@@ -7560,6 +7602,36 @@
         "properties": {
           "item_id": {
             "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "direct",
+              "remux",
+              "transcode"
+            ],
+            "default": "direct"
+          },
+          "max_height": {
+            "type": "integer",
+            "enum": [
+              240,
+              480,
+              720,
+              1080
+            ]
+          },
+          "start_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "audio_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "subtitle_index": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -7582,12 +7654,96 @@
           "mode": {
             "type": "string",
             "enum": [
-              "direct"
+              "direct",
+              "remux",
+              "transcode"
             ]
           },
           "expires_in_seconds": {
             "type": "integer",
             "example": 900
+          }
+        }
+      },
+      "PlaybackOptions": {
+        "type": "object",
+        "required": [
+          "modes",
+          "tracks",
+          "quality_heights"
+        ],
+        "properties": {
+          "modes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "direct",
+                "remux",
+                "transcode"
+              ]
+            }
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "index",
+                "kind",
+                "codec",
+                "language",
+                "title",
+                "default"
+              ],
+              "properties": {
+                "index": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "video",
+                    "audio",
+                    "subtitle"
+                  ]
+                },
+                "codec": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "language": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "default": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "quality_heights": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "enum": [
+                240,
+                480,
+                720,
+                1080
+              ]
+            }
           }
         }
       },
