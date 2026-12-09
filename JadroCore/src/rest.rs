@@ -218,7 +218,13 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
         }
     }
     let (username, groups) = if identity {
-        capabilities.push("devices.self");
+        capabilities.extend(["devices.self", "media.request"]);
+        if jadro_media::can_watch(&id).await {
+            capabilities.push("media.watch");
+        }
+        if account_admin || jadro_media::can_approve_requests(&core.db, &id).await? {
+            capabilities.push("media.approveRequests");
+        }
         if core.drive.is_some() && core.identity.drive_allowed(&id).await? {
             capabilities.extend(["drive.personal", "drive.shared"]);
         }
@@ -256,7 +262,7 @@ async fn account_capabilities(State(core): State<Core>, headers: HeaderMap) -> A
         "account_template":template,
         "permissions":{
             "drive":core.drive.is_some() && core.identity.drive_allowed(&operator).await?,
-            "media":false,
+            "media":operator != "bootstrap-admin" && jadro_media::can_watch(&operator).await,
             "infrastructure":infrastructure,
             "administration":admin
         }

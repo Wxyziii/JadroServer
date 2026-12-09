@@ -111,6 +111,19 @@
       }
     ]
   },
+  "media_account_profile": {
+    "id": "00000000-0000-4000-8000-000000000006",
+    "username": "media-fixture",
+    "display_name": "media-fixture",
+    "account_type": "family",
+    "groups": [],
+    "capabilities": [
+      "devices.self",
+      "media.watch",
+      "media.request",
+      "media.approveRequests"
+    ]
+  },
   "media_requests": {
     "items": [
       {

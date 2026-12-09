@@ -18,7 +18,7 @@ use uuid::Uuid;
 mod playback;
 mod requests;
 
-pub use requests::routes as request_routes;
+pub use requests::{is_approver as can_approve_requests, routes as request_routes};
 
 const UPSTREAM: &str = "127.0.0.1:18096";
 const AUTH_CLIENT: &str = r#"MediaBrowser Client="JadroServer", Device="Media Broker", DeviceId="jadro-media-broker", Version="1""#;
@@ -132,48 +132,62 @@ impl Media {
             .session(&hash)
             .await?
             .ok_or(ApiError(StatusCode::FORBIDDEN))?;
-        let file = tokio::fs::File::open(&self.bindings)
-            .await
-            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
-        let mut contents = Vec::new();
-        file.take(131_073)
-            .read_to_end(&mut contents)
-            .await
-            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
-        if contents.len() > 131_072 {
-            return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE));
-        }
-        let mut bindings: BTreeMap<String, Binding> = serde_json::from_slice(&contents)
-            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
-        let binding = bindings
-            .remove(&id)
-            .ok_or(ApiError(StatusCode::FORBIDDEN))?;
-        let expected =
-            Uuid::parse_str(&binding.jellyfin_user_id).map_err(|_| invalid_upstream())?;
-        if bindings
-            .values()
-            .any(|other| Uuid::parse_str(&other.jellyfin_user_id).ok() == Some(expected))
-        {
-            return Err(ApiError(StatusCode::FORBIDDEN));
-        }
-        if binding.token.is_empty()
-            || binding.token.len() > 256
-            || !binding
-                .token
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        {
-            return Err(invalid_upstream());
-        }
-        let user: User = fetch("/Users/Me", &binding.token).await?;
-        if Uuid::parse_str(&user.id).ok() != Some(expected)
-            || user.policy.is_administrator
-            || user.policy.is_disabled
-        {
-            return Err(ApiError(StatusCode::FORBIDDEN));
-        }
-        Ok(binding)
+        verified_binding(&self.bindings, &id).await
     }
+}
+
+/// Report playback capability only for a valid, non-administrator Jellyfin binding.
+pub async fn can_watch(operator: &str) -> bool {
+    let Some(bindings) = std::env::var_os("JADRO_MEDIA_BINDINGS_FILE") else {
+        return false;
+    };
+    timeout(
+        Duration::from_millis(750),
+        verified_binding(&PathBuf::from(bindings), operator),
+    )
+    .await
+    .is_ok_and(|result| result.is_ok())
+}
+
+async fn verified_binding(path: &std::path::Path, id: &str) -> Api<Binding> {
+    let file = tokio::fs::File::open(path)
+        .await
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+    let mut contents = Vec::new();
+    file.take(131_073)
+        .read_to_end(&mut contents)
+        .await
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+    if contents.len() > 131_072 {
+        return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE));
+    }
+    let mut bindings: BTreeMap<String, Binding> =
+        serde_json::from_slice(&contents).map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+    let binding = bindings.remove(id).ok_or(ApiError(StatusCode::FORBIDDEN))?;
+    let expected = Uuid::parse_str(&binding.jellyfin_user_id).map_err(|_| invalid_upstream())?;
+    if bindings
+        .values()
+        .any(|other| Uuid::parse_str(&other.jellyfin_user_id).ok() == Some(expected))
+    {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
+    if binding.token.is_empty()
+        || binding.token.len() > 256
+        || !binding
+            .token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(invalid_upstream());
+    }
+    let user: User = fetch("/Users/Me", &binding.token).await?;
+    if Uuid::parse_str(&user.id).ok() != Some(expected)
+        || user.policy.is_administrator
+        || user.policy.is_disabled
+    {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
+    Ok(binding)
 }
 
 #[derive(Deserialize)]

@@ -100,14 +100,7 @@ impl Requests {
 
     async fn can_approve(&self, headers: &HeaderMap) -> Api<String> {
         let (actor, role) = self.actor(headers).await?;
-        if role == "admin"
-            || sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT 1 FROM media_request_approvers WHERE operator_id=?)",
-            )
-            .bind(&actor)
-            .fetch_one(&self.db)
-            .await?
-        {
+        if role == "admin" || is_approver(&self.db, &actor).await? {
             return Ok(actor);
         }
         Err(ApiError(StatusCode::FORBIDDEN))
@@ -325,6 +318,16 @@ async fn notifications(
     .await?;
     let cursor = items.last().map_or(after, |item| item.id);
     Ok(Json(json!({"items": items, "cursor": cursor})))
+}
+
+/// Check whether the operator has an explicit grant to review other accounts' requests.
+pub async fn is_approver(db: &SqlitePool, operator: &str) -> Api<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM media_request_approvers WHERE operator_id=?)",
+    )
+    .bind(operator)
+    .fetch_one(db)
+    .await?)
 }
 
 /// Mount the household request and availability feed on Core.

@@ -8186,7 +8186,8 @@
                 "type": "boolean"
               },
               "media": {
-                "type": "boolean"
+                "type": "boolean",
+                "description": "Whether this signed-in account has a currently valid, scoped Jellyfin binding"
               },
               "infrastructure": {
                 "type": "boolean"
