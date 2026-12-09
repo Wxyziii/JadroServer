@@ -14,9 +14,9 @@ use sqlx::{FromRow, SqlitePool};
 use std::collections::BTreeSet;
 
 #[derive(Clone)]
-struct Photos<A> {
-    drive: DriveState<A>,
-    db: SqlitePool,
+pub(crate) struct Photos<A> {
+    pub(crate) drive: DriveState<A>,
+    pub(crate) db: SqlitePool,
 }
 
 #[derive(Clone, Deserialize, Serialize, FromRow, PartialEq, Eq, PartialOrd, Ord)]
@@ -33,7 +33,7 @@ struct Config {
     folders: Vec<Folder>,
 }
 
-fn database_error(error: sqlx::Error) -> ApiError {
+pub(crate) fn database_error(error: sqlx::Error) -> ApiError {
     tracing::warn!(kind=?error.as_database_error().map(|error| error.kind()), "photo library configuration database request failed");
     ApiError(StatusCode::INTERNAL_SERVER_ERROR)
 }
@@ -143,6 +143,7 @@ where
 {
     Router::new()
         .route("/v1/photos/folders", get(read::<A>).put(replace::<A>))
+        .route("/v1/photos/items", get(crate::photo_index::items::<A>))
         .with_state(Photos {
             drive: DriveState::new(drive, auth),
             db,

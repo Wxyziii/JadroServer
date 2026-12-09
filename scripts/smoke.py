@@ -403,6 +403,7 @@ def smoke(directory, binaries, stack):
     scaled, png_headers = request(drive + "/thumbnail?path=thumbnail-fixture.png", drive_token, raw=True, with_headers=True)
     assert scaled.startswith(signature) and struct.unpack(">II", scaled[16:24]) == (256, 1)
     assert png_headers["Content-Type"] == "image/png" and png_headers["Cache-Control"] == "no-store"
+    indexed_image_bytes = image_fixture.read_bytes()
     image_fixture.unlink()
     assert request(drive + "/entries?path=docs&contains=report", drive_token)["items"][0]["name"] == "report.txt"
     request(drive + "/copy", drive_token, {"source":"docs/report.txt","destination":"copy.txt"}, status=201)
@@ -513,11 +514,26 @@ def smoke(directory, binaries, stack):
     photo_volume = request("/v1/drive/volumes", drive_token)["items"][0]["id"]
     selection = {"revision":0,"folders":[{"volume":photo_volume,"path":""}]}
     expected_photos = selection | {"revision":1}
+    image_fixture.write_bytes(indexed_image_bytes)
     assert request(photos, drive_token, selection, method="PUT") == expected_photos
     request(photos, drive_token, selection, method="PUT", status=409)
     request(photos, drive_token, {"revision":1,"folders":[{"volume":photo_volume,"path":"../other"}]}, method="PUT", status=400)
     assert request(photos, drive_token) == expected_photos
     assert request(photos, muted) == {"revision":0,"folders":[]}
+    catalogue = "/v1/photos/items"
+    request(catalogue, status=401)
+    request(catalogue, admin, status=403)
+    request(catalogue + "?before_modified=0", drive_token, status=400)
+    def indexed_image():
+        page = request(catalogue, drive_token)
+        return next((item for item in page["items"] if item["path"] == "thumbnail-fixture.png"), None)
+    picture = wait(indexed_image)
+    assert picture["width"] == 512 and picture["height"] == 2 and picture["taken"] is None
+    assert picture["size"] == image_fixture.stat().st_size and picture["volume"] == photo_volume
+    assert request(catalogue, muted)["items"] == []
+    image_fixture.unlink()
+    assert "thumbnail-fixture.png" not in [item["path"] for item in request(catalogue, drive_token)["items"]]
+
     permission = f"/v1/operators/{drive_user['id']}/permissions/drive"
     request(permission, drive_token, {"enabled":False}, method="PUT", status=403)
     assert request(permission, admin) == {"enabled":True}
@@ -525,6 +541,7 @@ def smoke(directory, binaries, stack):
     request("/v1/drive/entries", drive_token, status=403)
     request("/v1/drive/shared", drive_token, status=403)
     request(photos, drive_token, status=403)
+    request(catalogue, drive_token, status=403)
     assert "drive.personal" not in request("/v1/account", drive_token)["capabilities"]
     request(permission, admin, {"enabled":True}, method="PUT", status=204)
     assert request("/v1/drive/entries", drive_token)["items"]
