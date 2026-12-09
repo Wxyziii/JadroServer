@@ -243,6 +243,7 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
                 "drive.shared",
                 "photos.favorites",
                 "photos.albums",
+                "photos.heic",
             ]);
         }
         let username: String =

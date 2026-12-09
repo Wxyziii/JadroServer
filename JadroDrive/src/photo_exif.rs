@@ -91,7 +91,15 @@ fn capture_time(exif: &Exif) -> Option<(String, Option<i64>)> {
 }
 
 pub(crate) fn read(bytes: &[u8]) -> (Option<i64>, Capture) {
-    let Ok(exif) = exif::Reader::new().read_from_container(&mut Cursor::new(bytes)) else {
+    read_fields(exif::Reader::new().read_from_container(&mut Cursor::new(bytes)))
+}
+
+pub(crate) fn read_tiff(bytes: Vec<u8>) -> (Option<i64>, Capture) {
+    read_fields(exif::Reader::new().read_raw(bytes))
+}
+
+fn read_fields(result: Result<Exif, exif::Error>) -> (Option<i64>, Capture) {
+    let Ok(exif) = result else {
         return (None, Capture::default());
     };
     let (taken_local, taken) =

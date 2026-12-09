@@ -6937,7 +6937,7 @@
     },
     "/v1/drive/thumbnail": {
       "get": {
-        "summary": "Render a private PNG thumbnail for a JPEG or PNG file",
+        "summary": "Render a private PNG thumbnail for a JPEG, PNG or HEIC still image",
         "description": "Maximum input is 16 MiB, 16 million pixels and 8192 pixels per edge. Output fits within 256 by 256 pixels.",
         "parameters": [
           {
@@ -6977,7 +6977,7 @@
             "description": "Image exceeds thumbnail limits"
           },
           "415": {
-            "description": "Unsupported or invalid JPEG or PNG"
+            "description": "Unsupported or invalid image"
           },
           "429": {
             "description": "Thumbnail workers are busy"
@@ -7542,7 +7542,7 @@
     },
     "/v1/drive/shared/{workspace}/thumbnail": {
       "get": {
-        "summary": "Render a private PNG thumbnail for a JPEG or PNG file",
+        "summary": "Render a private PNG thumbnail for a JPEG, PNG or HEIC still image",
         "description": "Maximum input is 16 MiB, 16 million pixels and 8192 pixels per edge. Output fits within 256 by 256 pixels.",
         "parameters": [
           {
@@ -7582,7 +7582,7 @@
             "description": "Image exceeds thumbnail limits"
           },
           "415": {
-            "description": "Unsupported or invalid JPEG or PNG"
+            "description": "Unsupported or invalid image"
           },
           "429": {
             "description": "Thumbnail workers are busy"

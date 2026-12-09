@@ -13,9 +13,10 @@ use crate::{
     DriveAuth, DriveState,
     error::{Api, ApiError, fs_error},
     paths::{Location, checked_path, open_file, parent},
+    photo_heic,
 };
 
-const MAX_INPUT: u64 = 16 * 1024 * 1024;
+const MAX_INPUT: u64 = photo_heic::MAX_INPUT;
 const MAX_PIXELS: u64 = 16_000_000;
 const MAX_EDGE: u32 = 8192;
 const THUMB_EDGE: u32 = 256;
@@ -62,6 +63,10 @@ pub(crate) async fn thumbnail<A: DriveAuth>(
 }
 
 fn png_thumbnail(data: &[u8]) -> Api<Vec<u8>> {
+    if photo_heic::is_container(data) {
+        let rgba = photo_heic::preview(data, THUMB_EDGE, MAX_EDGE, MAX_PIXELS)?;
+        return encode_thumbnail(rgba);
+    }
     let invalid = |_| ApiError(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     let mut reader = ImageReader::new(Cursor::new(data))
         .with_guessed_format()
@@ -87,8 +92,12 @@ fn png_thumbnail(data: &[u8]) -> Api<Vec<u8>> {
     } else {
         image
     };
+    encode_thumbnail(thumbnail.into_rgba8())
+}
+
+fn encode_thumbnail(image: image::RgbaImage) -> Api<Vec<u8>> {
     let mut output = Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(thumbnail.into_rgba8())
+    DynamicImage::ImageRgba8(image)
         .write_to(&mut output, ImageFormat::Png)
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
     Ok(output.into_inner())

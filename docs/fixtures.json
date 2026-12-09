@@ -86,7 +86,8 @@
       "drive.personal",
       "drive.shared",
       "photos.favorites",
-      "photos.albums"
+      "photos.albums",
+      "photos.heic"
     ],
     "groups": [
       "00000000-0000-4000-8000-000000000007"
@@ -721,5 +722,16 @@
         "created_at": 1800000000
       }
     ]
+  },
+  "photo_heic": {
+    "path": "Photos/thumbnail-fixture.heic",
+    "size": 631,
+    "width": 640,
+    "height": 360,
+    "thumbnail": {
+      "content_type": "image/png",
+      "width": 256,
+      "height": 144
+    }
   }
 }

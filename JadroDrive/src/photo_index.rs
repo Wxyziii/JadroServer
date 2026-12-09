@@ -3,7 +3,7 @@ use crate::{
     DriveAuth, Drives,
     error::{Api, ApiError, fs_error},
     paths::{checked_path, open_directory, open_file, parent},
-    photo_albums, photo_exif,
+    photo_albums, photo_exif, photo_heic,
 };
 use axum::{
     Json,
@@ -67,10 +67,16 @@ fn signature(metadata: &Metadata) -> Option<(i64, i64, i64)> {
 }
 
 fn inspect_photo(dir: &Dir, name: &str) -> Option<(u32, u32, Option<i64>, photo_exif::Capture)> {
+    let file = open_file(dir, name).ok()?;
     let mut bytes = Vec::new();
-    open_file(dir, name)
-        .ok()?
-        .take(HEADER_BYTES)
+    (&file).take(8).read_to_end(&mut bytes).ok()?;
+    if photo_heic::is_container(&bytes) {
+        if file.metadata().ok()?.len() > photo_heic::MAX_INPUT {
+            return None;
+        }
+        return photo_heic::inspect(file, HEADER_BYTES as usize);
+    }
+    file.take(HEADER_BYTES - bytes.len() as u64)
         .read_to_end(&mut bytes)
         .ok()?;
     let image = ImageReader::new(Cursor::new(bytes.as_slice()))
@@ -130,7 +136,7 @@ impl Scan<'_> {
                         .unwrap_or_default()
                         .to_ascii_lowercase()
                         .as_str(),
-                    "jpg" | "jpeg" | "png"
+                    "jpg" | "jpeg" | "png" | "heic" | "heif"
                 )
             {
                 continue;
