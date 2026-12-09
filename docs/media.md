@@ -29,3 +29,12 @@ POST /v1/media/playback with item_id starts a 15-minute session for a visible mo
 Pass mode remux or transcode to select a converted stream. Remux requests a Matroska container and copies compatible video and audio codecs. Transcode uses MP4 with H.264 and AAC. Its max_height may be 240, 480, 720 or 1080. These values are output-height caps. The encoded resolution can be lower, so display the decoded dimensions as the actual playing resolution. Converted modes can select an audio_index and start_ms. Transcode also accepts subtitle_index for burn-in. Fetch GET /v1/media/items/{id}/playback-options before selecting tracks and modes. It returns indices from the chosen provider source with safe codec, language and title metadata.
 
 For converted streams, seeking starts a new playback session with start_ms. Byte Range applies to Direct Play. Only four converted stream requests can run concurrently across Core. On cancellation or authorization loss, Core closes the upstream response. Use the existing progress endpoint to record the final playback position.
+
+
+## Authorized download queue
+
+A signed-in Jadro administrator can list qBittorrent entries in the jadro-authorized category with GET /v1/media/downloads. The response includes provider state, total and downloaded bytes, transfer speed in bytes per second, and progress from zero to one. Follow next_offset for additional rows.
+
+POST /v1/media/downloads/{hash}/{action} supports pause, resume, retry (recheck existing data), and cancel (remove the queue entry while preserving files). The response confirms that the provider accepted the action. Core audits both the requested action and the provider acceptance.
+
+These routes are enabled only when JADRO_QBITTORRENT_CREDENTIALS_FILE points to a host-managed, Core-readable file. The file contains username and password. The broker contacts qBittorrent over IPv4 loopback port 18080 using server-side credentials, which are excluded from API responses. Administrators can discover the configured broker through media.downloads on the account profile. These REST endpoints add no Protobuf messages or WebSocket events.
