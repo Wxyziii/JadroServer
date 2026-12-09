@@ -403,6 +403,7 @@ def smoke(directory, binaries, stack):
     scaled, png_headers = request(drive + "/thumbnail?path=thumbnail-fixture.png", drive_token, raw=True, with_headers=True)
     assert scaled.startswith(signature) and struct.unpack(">II", scaled[16:24]) == (256, 1)
     assert png_headers["Content-Type"] == "image/png" and png_headers["Cache-Control"] == "no-store"
+    indexed_image_bytes = image_fixture.read_bytes()
     image_fixture.unlink()
     assert request(drive + "/entries?path=docs&contains=report", drive_token)["items"][0]["name"] == "report.txt"
     request(drive + "/copy", drive_token, {"source":"docs/report.txt","destination":"copy.txt"}, status=201)
@@ -513,6 +514,7 @@ def smoke(directory, binaries, stack):
     photo_volume = request("/v1/drive/volumes", drive_token)["items"][0]["id"]
     selection = {"revision":0,"folders":[{"volume":photo_volume,"path":""}]}
     expected_photos = selection | {"revision":1}
+    image_fixture.write_bytes(indexed_image_bytes)
     assert request(photos, drive_token, selection, method="PUT") == expected_photos
     request(photos, drive_token, selection, method="PUT", status=409)
     request(photos, drive_token, {"revision":1,"folders":[{"volume":photo_volume,"path":"../other"}]}, method="PUT", status=400)
