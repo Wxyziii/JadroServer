@@ -36,3 +36,11 @@ POST /v1/media/requests creates a pending request from title, kind (movie or ser
 An administrator can grant or revoke the media.approveRequests permission through PUT /v1/media/request-approvers/{id} with enabled. Administrators and delegated approvers use POST /v1/media/requests/{id}/{decision}. Valid transitions are pending to approved or declined, and approved to available. Send a JSON object with a reason when declining. The available action records a manual confirmation and publishes a notification to the requester in the same transaction. It does not acquire media or check a download queue.
 
 GET /v1/media/requests/notifications?after={cursor} provides the caller's persistent availability notifications in ascending order. Save the returned cursor after handling a batch. These routes require an operator session and use REST. They add no Protobuf messages or WebSocket events.
+
+## Authorized download queue
+
+A signed-in Jadro administrator can list qBittorrent entries in the jadro-authorized category with GET /v1/media/downloads. The response includes provider state, total and downloaded bytes, transfer speed in bytes per second, and progress from zero to one. Follow next_offset for additional rows.
+
+POST /v1/media/downloads/{hash}/{action} supports pause, resume, retry (recheck existing data), and cancel (remove the queue entry while preserving files). The response confirms that the provider accepted the action. Core audits both the requested action and the provider acceptance.
+
+These routes are enabled only when JADRO_QBITTORRENT_CREDENTIALS_FILE points to a host-managed, Core-readable file. The file contains username and password. The broker contacts qBittorrent over IPv4 loopback port 18080 using server-side credentials, which are excluded from API responses. Administrators can discover the configured broker through media.downloads on the account profile. These REST endpoints add no Protobuf messages or WebSocket events.

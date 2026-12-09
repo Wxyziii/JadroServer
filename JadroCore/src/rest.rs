@@ -39,6 +39,10 @@ pub(super) fn router(core: Core) -> Router {
         ))
         .merge(core.identity.clone().routes())
         .merge(jadro_media::routes(core.identity.clone()))
+        .merge(jadro_media::download_routes(
+            core.identity.clone(),
+            core.db.clone(),
+        ))
         .merge(jadro_media::request_routes(
             core.identity.clone(),
             core.db.clone(),
@@ -199,6 +203,9 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
             "accounts.manage",
             "devices.manage",
         ]);
+    }
+    if identity && account_admin && jadro_media::downloads_configured() {
+        capabilities.push("media.downloads");
     }
     if infrastructure {
         capabilities.extend([

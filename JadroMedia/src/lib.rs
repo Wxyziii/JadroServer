@@ -16,10 +16,13 @@ use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 use tokio::{io::AsyncReadExt, net::TcpStream, time::timeout};
 use uuid::Uuid;
 
+mod downloads;
 mod playback;
 mod requests;
 
 pub use requests::{is_approver as can_approve_requests, routes as request_routes};
+
+pub use downloads::{configured as downloads_configured, routes as download_routes};
 
 const UPSTREAM: &str = "127.0.0.1:18096";
 const AUTH_CLIENT: &str = r#"MediaBrowser Client="JadroServer", Device="Media Broker", DeviceId="jadro-media-broker", Version="1""#;

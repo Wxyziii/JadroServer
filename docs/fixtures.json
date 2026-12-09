@@ -185,6 +185,20 @@
       }
     ]
   },
+  "media_downloads": {
+    "items": [
+      {
+        "hash": "0123456789abcdef0123456789abcdef01234567",
+        "name": "Fixture Authorized Transfer",
+        "state": "downloading",
+        "total_size": 2000,
+        "downloaded": 1000,
+        "dlspeed": 500,
+        "progress": 0.5
+      }
+    ],
+    "next_offset": null
+  },
   "media_progress": {
     "position_ms": 2000,
     "watched": false

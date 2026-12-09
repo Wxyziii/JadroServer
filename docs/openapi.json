@@ -477,6 +477,180 @@
         }
       }
     },
+    "/v1/media/downloads": {
+      "get": {
+        "operationId": "listMediaDownloads",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authorized download queue",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_offset"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "hash",
+                          "name",
+                          "state",
+                          "total_size",
+                          "downloaded",
+                          "dlspeed",
+                          "progress"
+                        ],
+                        "properties": {
+                          "hash": {
+                            "type": "string",
+                            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": "string"
+                          },
+                          "total_size": {
+                            "type": "integer",
+                            "format": "int64",
+                            "minimum": 0
+                          },
+                          "downloaded": {
+                            "type": "integer",
+                            "format": "int64",
+                            "minimum": 0
+                          },
+                          "dlspeed": {
+                            "type": "integer",
+                            "format": "int64",
+                            "minimum": 0
+                          },
+                          "progress": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 1
+                          }
+                        }
+                      }
+                    },
+                    "next_offset": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid queue page or torrent identifier"
+          },
+          "401": {
+            "description": "Missing operator session"
+          },
+          "403": {
+            "description": "Requires a signed-in administrator"
+          },
+          "404": {
+            "description": "Broker disabled or torrent outside the managed category"
+          },
+          "502": {
+            "description": "Unexpected provider response"
+          },
+          "503": {
+            "description": "Provider or credentials unavailable"
+          },
+          "504": {
+            "description": "Provider timed out"
+          }
+        }
+      }
+    },
+    "/v1/media/downloads/{hash}/{action}": {
+      "post": {
+        "operationId": "controlMediaDownload",
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+            }
+          },
+          {
+            "name": "action",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pause",
+                "resume",
+                "retry",
+                "cancel"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Provider accepted the requested action"
+          },
+          "400": {
+            "description": "Invalid queue page or torrent identifier"
+          },
+          "401": {
+            "description": "Missing operator session"
+          },
+          "403": {
+            "description": "Requires a signed-in administrator"
+          },
+          "404": {
+            "description": "Broker disabled or torrent outside the managed category"
+          },
+          "502": {
+            "description": "Unexpected provider response"
+          },
+          "503": {
+            "description": "Provider or credentials unavailable"
+          },
+          "504": {
+            "description": "Provider timed out"
+          }
+        }
+      }
+    },
     "/v1/media/items/{id}": {
       "get": {
         "operationId": "getMediaItem",
