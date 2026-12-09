@@ -613,13 +613,18 @@ def smoke(directory, binaries, stack):
     assert indexed_image()["favorite"] is True
     request(favorite, drive_token, method="DELETE", status=204)
     assert indexed_image()["favorite"] is False
-    first_change = request(f"{changes}?after={baseline}&limit=1", drive_token)
-    assert first_change["has_more"] and not first_change["reset_required"]
-    assert first_change["next_cursor"] == baseline + 1
-    assert first_change["changes"] == [{"kind":"photo","id":picture["id"],"photo":picture}]
-    second_change = request(f"{changes}?after={first_change['next_cursor']}", drive_token)
-    assert not second_change["has_more"] and second_change["next_cursor"] == baseline + 2
-    assert second_change["changes"] == first_change["changes"]
+    page = request(f"{changes}?after={baseline}&limit=1", drive_token)
+    assert page["has_more"] and not page["reset_required"]
+    assert page["next_cursor"] == baseline + 1
+    events = list(page["changes"])
+    while page["has_more"]:
+        previous = page["next_cursor"]
+        page = request(f"{changes}?after={previous}", drive_token)
+        assert page["next_cursor"] > previous and not page["reset_required"]
+        events.extend(page["changes"])
+    # The scanner may also observe the earlier HEIC deletion during the test.
+    matching = [event for event in events if event["id"] == picture["id"]]
+    assert matching == [{"kind":"photo","id":picture["id"],"photo":picture}] * 2
     request(favorite, drive_token, method="PUT", status=204)
     albums = "/v1/photos/albums"
     request(albums, status=401)
@@ -627,7 +632,7 @@ def smoke(directory, binaries, stack):
     request(albums, drive_token, {"name":" "}, status=400)
     album_before = request(changes, drive_token)["next_cursor"]
     album = request(albums, drive_token, {"name":"Trip"}, status=201)
-    assert request(f"{changes}?after={album_before}", drive_token)["changes"] == [{"kind":"album","id":album["id"]}]
+    assert {"kind":"album","id":album["id"]} in request(f"{changes}?after={album_before}", drive_token)["changes"]
     album_url = albums + "/" + album["id"]
     member_url = album_url + "/items/" + picture["id"]
     album_items = catalogue + "?album_id=" + album["id"]
