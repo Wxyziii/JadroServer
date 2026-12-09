@@ -84,7 +84,8 @@
     "capabilities": [
       "devices.self",
       "drive.personal",
-      "drive.shared"
+      "drive.shared",
+      "photos.favorites"
     ],
     "groups": [
       "00000000-0000-4000-8000-000000000007"
@@ -138,7 +139,8 @@
           "focal_length_mm": null,
           "latitude": null,
           "longitude": null
-        }
+        },
+        "favorite": false
       }
     ],
     "next_before": null,

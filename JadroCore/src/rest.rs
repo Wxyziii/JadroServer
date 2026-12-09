@@ -238,7 +238,7 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
             capabilities.push("media.approveRequests");
         }
         if core.drive.is_some() && core.identity.drive_allowed(&id).await? {
-            capabilities.extend(["drive.personal", "drive.shared"]);
+            capabilities.extend(["drive.personal", "drive.shared", "photos.favorites"]);
         }
         let username: String =
             sqlx::query_scalar("SELECT username FROM operators WHERE id=? AND disabled_at IS NULL")
