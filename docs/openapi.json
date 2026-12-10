@@ -7096,6 +7096,145 @@
         }
       }
     },
+    "/v1/backups/schedule": {
+      "get": {
+        "operationId": "getBackupSchedule",
+        "responses": {
+          "200": {
+            "description": "Requested and last applied override",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "requested",
+                    "applied",
+                    "state"
+                  ],
+                  "properties": {
+                    "requested": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BackupSchedulePolicy"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "applied": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BackupSchedulePolicy"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "state": {
+                      "enum": [
+                        "default",
+                        "pending",
+                        "applied"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid calendar policy"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator access required"
+          },
+          "404": {
+            "description": "Schedule control disabled"
+          },
+          "503": {
+            "description": "Schedule state temporarily unavailable"
+          }
+        }
+      },
+      "put": {
+        "operationId": "requestBackupSchedule",
+        "description": "Queue a weekly UTC calendar or a null policy to return to the existing host schedule.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "policy"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "policy": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/BackupSchedulePolicy"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Backup schedule request recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "policy"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "policy": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BackupSchedulePolicy"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid calendar policy"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator access required"
+          },
+          "404": {
+            "description": "Schedule control disabled"
+          },
+          "503": {
+            "description": "Schedule state temporarily unavailable"
+          }
+        }
+      }
+    },
     "/v1/drive/thumbnail": {
       "get": {
         "summary": "Render a private PNG thumbnail for a JPEG, PNG or HEIC still image",
@@ -11412,6 +11551,39 @@
           },
           "favorite": {
             "type": "boolean"
+          }
+        }
+      },
+      "BackupSchedulePolicy": {
+        "type": "object",
+        "required": [
+          "hour_utc",
+          "minute_utc",
+          "weekdays"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "hour_utc": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 23
+          },
+          "minute_utc": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 59
+          },
+          "weekdays": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 7,
+            "uniqueItems": true,
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 6
+            },
+            "description": "Sunday is 0, Saturday is 6"
           }
         }
       }

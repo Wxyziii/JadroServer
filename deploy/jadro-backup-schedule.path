@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for Jadro backup calendar requests
+
+[Path]
+PathChanged=/var/lib/jadro-backup-requests/schedule.json
+Unit=jadro-backup-schedule.service
+
+[Install]
+WantedBy=multi-user.target
