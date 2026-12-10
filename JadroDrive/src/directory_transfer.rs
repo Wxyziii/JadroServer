@@ -170,7 +170,8 @@ pub(crate) async fn execute(
         actor,
         &request,
         control.workspace.as_deref(),
-    )?;
+    )
+    .await?;
     let source_path = checked_path(&request.source.path, false)?;
     let destination_path = checked_path(&request.destination.path, false)?;
     let job_id = control

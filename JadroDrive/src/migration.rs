@@ -144,7 +144,7 @@ pub(crate) async fn transfer<A: DriveAuth>(
     Ok((StatusCode::CREATED, Json(result)))
 }
 
-pub(crate) fn transfer_workspace(
+pub(crate) async fn transfer_workspace(
     volumes: &crate::Drives,
     actor: String,
     request: &Migration,
@@ -157,7 +157,8 @@ pub(crate) fn transfer_workspace(
             return Err(ApiError(StatusCode::BAD_REQUEST));
         }
         let (drive, key) =
-            crate::shared::job_workspace(volumes, &actor, workspace, &request.source.volume)?;
+            crate::shared::job_workspace(volumes, &actor, workspace, &request.source.volume)
+                .await?;
         return Ok((drive.clone(), drive, key));
     }
     Ok((
@@ -174,7 +175,7 @@ pub(crate) async fn execute(
     mut control: Control,
 ) -> Api<Outcome> {
     let (origin, target, actor) =
-        transfer_workspace(volumes, actor, &request, control.workspace.as_deref())?;
+        transfer_workspace(volumes, actor, &request, control.workspace.as_deref()).await?;
     let source_path = checked_path(&request.source.path, false)?;
     let destination_path = checked_path(&request.destination.path, false)?;
     if matches!(request.operation, Operation::Move) && !cfg!(target_os = "linux") {

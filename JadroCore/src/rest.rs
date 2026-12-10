@@ -25,6 +25,11 @@ pub(super) fn router(core: Core) -> Router {
             core.clone(),
             core.db.clone(),
         ))
+        .merge(jadro_drive::workspace_admin_routes(
+            core.drive.clone(),
+            core.identity.clone(),
+            core.db.clone(),
+        ))
         .merge(jadro_drive::photo_folder_routes(
             core.drive.clone(),
             core.clone(),
@@ -212,6 +217,9 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
             "accounts.manage",
             "devices.manage",
         ]);
+        if core.drive.is_some() {
+            capabilities.push("drive.manageWorkspaces");
+        }
     }
     if identity && account_admin && jadro_media::downloads_configured() {
         capabilities.push("media.downloads");
