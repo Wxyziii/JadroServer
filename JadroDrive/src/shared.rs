@@ -200,6 +200,55 @@ pub(crate) async fn discover<A: DriveAuth>(
     Ok(Json(response))
 }
 
+pub(crate) async fn stream<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    Path(workspace): Path<String>,
+    headers: HeaderMap,
+    ws: axum::extract::WebSocketUpgrade,
+) -> Api<Response> {
+    use axum::extract::ws::Message;
+    use std::time::Duration;
+    use tokio::sync::broadcast::error::RecvError;
+
+    let (drive, share, key, actor) = authorize(&state, &headers, &workspace, Access::Read).await?;
+    let id = identifier(&workspace)?;
+    let mut receiver = drive.transfers.subscribe();
+    let message = crate::events::shared_message(&id).to_string();
+    let volume = share.volume;
+    Ok(ws.max_message_size(1024).max_frame_size(1024).on_upgrade(move |mut socket| async move {
+        let mut timer = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            let changed = tokio::select! {
+                incoming = socket.recv() => {
+                    match incoming {
+                        None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                        _ => continue,
+                    }
+                }
+                _ = timer.tick() => false,
+                incoming = receiver.recv() => match incoming {
+                    Ok((owner, event)) if owner == key && matches!(
+                        event["type"].as_str(), Some("drive.shared_changed" | "drive.upload_completed")
+                    ) => true,
+                    Ok(_) => continue,
+                    Err(RecvError::Lagged(_)) => true,
+                    Err(RecvError::Closed) => break,
+                }
+            };
+            if !matches!(authorize(&state, &headers, &id, Access::Read).await,
+                        Ok((_, current, _, current_actor)) if current.volume == volume && current_actor == actor) {
+                break;
+            }
+            if changed && !matches!(
+                tokio::time::timeout(Duration::from_secs(5), socket.send(Message::Text(message.clone().into()))).await,
+                Ok(Ok(()))
+            ) {
+                break;
+            }
+        }
+    }))
+}
+
 pub(crate) async fn entries<A: DriveAuth>(
     State(state): State<DriveState<A>>,
     headers: HeaderMap,
@@ -223,11 +272,13 @@ pub(crate) async fn mkdir<A: DriveAuth>(
 ) -> Api<StatusCode> {
     let (drive, _, key, actor) = authorize(&state, &headers, &id, Access::Write).await?;
     let path = checked_path(&location.path, false)?;
+    let changed = crate::events::SharedChange::new(&drive, &key);
     drive
         .work(key, true, move |workspace| {
             let (dir, name) = parent(&workspace.files()?, &path)?;
             dir.create_dir(name).map_err(fs_error)?;
             tracing::info!(%actor, share=%id, "Created shared Drive directory");
+            changed.publish();
             Ok(StatusCode::CREATED)
         })
         .await
@@ -242,6 +293,7 @@ pub(crate) async fn upload<A: DriveAuth>(
 ) -> Api<StatusCode> {
     let (drive, share, key, actor) = authorize(&state, &headers, &id, Access::Write).await?;
     let path = checked_path(&location.path, false)?;
+    let changed = crate::events::SharedChange::new(&drive, &key);
     drive
         .work(key, true, move |workspace| {
             let (dir, name) = parent(&workspace.files()?, &path)?;
@@ -263,6 +315,7 @@ pub(crate) async fn upload<A: DriveAuth>(
             }
             result?;
             tracing::info!(%actor, share=%id, "Published shared Drive file");
+            changed.publish();
             Ok(StatusCode::CREATED)
         })
         .await
@@ -419,10 +472,13 @@ pub(crate) async fn purge<A: DriveAuth>(
     }
     tx.commit().await.map_err(audit_error)?;
     state.operator(&headers).await?;
+    let changed = crate::events::SharedChange::new(&drive, &key);
     drive
         .work_existing(key, move |workspace| {
             let _policy = policy;
-            Ok(operations::purge_selected(&workspace.trash()?, ids))
+            let result = operations::purge_selected(&workspace.trash()?, ids);
+            changed.publish();
+            Ok(result)
         })
         .await
 }

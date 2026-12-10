@@ -38,3 +38,28 @@ pub(crate) async fn stream<A: DriveAuth>(
         }
     }))
 }
+
+type Channel = tokio::sync::broadcast::Sender<(String, serde_json::Value)>;
+
+pub(crate) struct SharedChange(Option<(Channel, String)>);
+
+impl SharedChange {
+    pub(crate) fn new(drive: &crate::Drive, key: &str) -> Self {
+        Self(
+            key.starts_with(crate::shared::PREFIX)
+                .then(|| (drive.transfers.clone(), key.to_owned())),
+        )
+    }
+
+    pub(crate) fn publish(self) {
+        if let Some((channel, key)) = self.0 {
+            let id = &key[crate::shared::PREFIX.len()..];
+            let message = shared_message(id);
+            let _ = channel.send((key, message));
+        }
+    }
+}
+
+pub(crate) fn shared_message(id: &str) -> serde_json::Value {
+    serde_json::json!({"type":"drive.shared_changed","data":{"workspace":id}})
+}

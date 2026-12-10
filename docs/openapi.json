@@ -5136,6 +5136,37 @@
         }
       }
     },
+    "/v1/drive/shared/{workspace}/events": {
+      "get": {
+        "operationId": "subscribeSharedDriveChanges",
+        "description": "WebSocket invalidation events for a workspace the operator can read. Events have type drive.shared_changed and data.workspace; refresh through REST. No replay.",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "WebSocket upgrade"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Drive access required"
+          },
+          "404": {
+            "description": "Workspace unavailable to the operator"
+          }
+        }
+      }
+    },
     "/v1/drive/directories": {
       "parameters": [
         {

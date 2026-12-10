@@ -331,6 +331,17 @@ async fn claim(db: &SqlitePool) -> Result<Option<Job>, sqlx::Error> {
 }
 
 async fn run(drive: &Drives, db: &SqlitePool, job: Job) -> Result<(), sqlx::Error> {
+    let changed = job.workspace.as_ref().and_then(|workspace| {
+        drive
+            .select(&job.actor, Some(&job.source_volume))
+            .ok()
+            .map(|volume| {
+                crate::events::SharedChange::new(
+                    &volume,
+                    &format!("{}{workspace}", crate::shared::PREFIX),
+                )
+            })
+    });
     let request = Migration {
         source: FileLocation {
             volume: job.source_volume,
@@ -390,6 +401,9 @@ async fn run(drive: &Drives, db: &SqlitePool, job: Job) -> Result<(), sqlx::Erro
     };
     match result {
         Ok(result) => {
+            if let Some(changed) = changed {
+                changed.publish();
+            }
             sqlx::query(
                 "UPDATE drive_copy_jobs SET state='succeeded',bytes_copied=?,sha256=?,bytes_per_second=NULL,updated_at=unixepoch()
                  WHERE id=? AND state='publishing'",

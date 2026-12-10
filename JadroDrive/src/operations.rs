@@ -60,6 +60,7 @@ pub(crate) async fn copy<A: DriveAuth>(
     let source = checked_path(&transfer.source, false)?;
     let target = checked_path(&transfer.destination, false)?;
     let quota = drive.quota;
+    let changed = crate::events::SharedChange::new(&drive, &actor);
     drive
         .work(actor, true, move |workspace| {
             let user_files = workspace.files()?;
@@ -85,6 +86,7 @@ pub(crate) async fn copy<A: DriveAuth>(
                 file.sync_all().map_err(fs_error)?;
                 drop(file);
                 publish(&uploads, OsStr::new(&staging), &destination, &name)?;
+                changed.publish();
                 Ok(StatusCode::CREATED)
             })();
             if result.is_err() {
@@ -106,12 +108,14 @@ pub(crate) async fn move_entry<A: DriveAuth>(
     if !cfg!(target_os = "linux") {
         return Err(ApiError(StatusCode::NOT_IMPLEMENTED));
     }
+    let changed = crate::events::SharedChange::new(&drive, &actor);
     drive
         .work(actor, true, move |workspace| {
             let root = workspace.files()?;
             let (source, name) = parent(&root, &source)?;
             let (target, next) = parent(&root, &target)?;
             publish(&source, &name, &target, &next)?;
+            changed.publish();
             Ok(StatusCode::NO_CONTENT)
         })
         .await
@@ -135,10 +139,12 @@ pub(crate) async fn recycle<A: DriveAuth>(
     if !cfg!(target_os = "linux") {
         return Err(ApiError(StatusCode::NOT_IMPLEMENTED));
     }
+    let changed = crate::events::SharedChange::new(&drive, &actor);
     drive
         .work(actor, true, move |workspace| {
             let (source, name) = parent(&workspace.files()?, &path)?;
             let item = recycle_file(&workspace, &source, &name, location.path, None)?;
+            changed.publish();
             Ok((StatusCode::CREATED, Json(item)))
         })
         .await
@@ -257,6 +263,7 @@ pub(crate) async fn restore<A: DriveAuth>(
     if !cfg!(target_os = "linux") {
         return Err(ApiError(StatusCode::NOT_IMPLEMENTED));
     }
+    let changed = crate::events::SharedChange::new(&drive, &actor);
     drive
         .work(actor, true, move |workspace| {
             let trash = workspace.trash()?;
@@ -264,6 +271,7 @@ pub(crate) async fn restore<A: DriveAuth>(
             let (directory, name) = parent(&workspace.files()?, &checked_path(&info.path, false)?)?;
             publish(&trash, OsStr::new(&data_name(&id)), &directory, &name)?;
             trash.remove_file(meta_name(&id)).map_err(fs_error)?;
+            changed.publish();
             Ok(StatusCode::NO_CONTENT)
         })
         .await

@@ -266,6 +266,7 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
                 "photos.heic",
                 "photos.changes",
                 "drive.archive",
+                "drive.sharedEvents",
             ]);
             if cfg!(target_os = "linux") {
                 capabilities.push("drive.sharedPurge");
