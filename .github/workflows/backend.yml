@@ -34,6 +34,7 @@ jobs:
           bash -n deploy/install.sh
           bash -n deploy/activate.sh
           bash -n deploy/backup.sh
+          bash -n deploy/media-downloads/lifecycle.sh
           bash -n scripts/ubuntu-stage.sh
       - if: runner.os == 'Linux' && github.event_name == 'push'
         run: sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash scripts/ubuntu-stage.sh

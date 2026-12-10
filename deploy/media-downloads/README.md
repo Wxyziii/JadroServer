@@ -7,3 +7,9 @@ Create a fresh directory on the verified workload disk. Copy compose.yaml there.
 Use the rootless daemon to validate the rendered project and start the four services. Verify the qBittorrent Web API rejects unauthenticated calls. Check the three Arr services using their internal health endpoints. Keep provider configuration inside the dedicated private directories. For cleanup, bring down the same Compose project before disposing of its synthetic directory.
 
 This project is a staging fixture. Production acquisition needs source authorization, credential provisioning, a broker for administrative actions, and a verified destination for completed media.
+
+## Persistent isolated service
+
+The system unit runs the fixed project under the existing rootless Docker UID. Give it a root-owned /etc/jadro/media-downloads.env containing JADRO_MEDIA_WORKLOAD_UUID with the verified workload filesystem UUID. Use the dedicated /srv/workloads/jadro-media-downloads directory with the pinned Compose file and initialize only that new directory. Keep the Compose file and its parent outside container write access. Use the same mapped owners for new data and config subdirectories as in staging. Pre-pull the pinned images using the rootless daemon.
+
+Install lifecycle.sh as /usr/local/libexec/jadro-media-downloads and the template as /etc/systemd/system/jadro-media-downloads@.service. Check the workload UUID, rootless daemon and project configuration before enabling the unit using the numeric rootless Docker UID. The unit binds to the workload mount. Stopping it stops the fixed project and leaves its data available for recovery. Check container health and verify that no host ports were published. The persistent service uses the same internal network. Authorized external acquisition, queue credential provisioning and library imports require separate configuration.
