@@ -146,6 +146,7 @@ await_schedule() {
     return 1
 }
 schedule_request "$schedule"
+[[ "$(stat -c '%a:%U:%G' /var/lib/jadro-backup-requests/schedule.json)" == 640:jadro-core:jadro-core ]]
 await_schedule "$schedule"
 grep -q '^OnCalendar=.* UTC$' /etc/systemd/system/jadro-backup.timer.d/50-jadro-schedule.conf
 schedule_request '{"policy":null}'

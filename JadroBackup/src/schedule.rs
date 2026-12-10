@@ -133,10 +133,15 @@ async fn change(
     let result = async {
         let mut options = tokio::fs::OpenOptions::new();
         options.create_new(true).write(true);
-        #[cfg(unix)]
-        options.mode(0o640);
         let mut file = options.open(&pending).await?;
         file.write_all(&bytes).await?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Core has a restrictive umask. Only the completed policy is group-readable.
+            file.set_permissions(std::fs::Permissions::from_mode(0o640))
+                .await?;
+        }
         file.sync_all().await?;
         drop(file);
         tokio::fs::rename(&pending, REQUEST).await?;
