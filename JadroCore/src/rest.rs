@@ -51,6 +51,11 @@ pub(super) fn router(core: Core) -> Router {
             cfg!(target_os = "linux")
                 && std::env::var("JADRO_BACKUP_MANAGE_RETENTION").as_deref() == Ok("1"),
         ))
+        .merge(jadro_backup::schedule_routes(
+            core.identity.clone(),
+            core.db.clone(),
+            jadro_backup::schedule_configured(),
+        ))
         .merge(core.identity.clone().routes())
         .merge(jadro_media::routes(core.identity.clone()))
         .merge(jadro_media::download_routes(
@@ -220,6 +225,9 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
         if core.drive.is_some() {
             capabilities.push("drive.manageWorkspaces");
         }
+    }
+    if account_admin && jadro_backup::schedule_configured() {
+        capabilities.push("backups.schedule");
     }
     if identity && account_admin && jadro_media::downloads_configured() {
         capabilities.push("media.downloads");
