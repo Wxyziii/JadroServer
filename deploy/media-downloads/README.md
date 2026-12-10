@@ -7,3 +7,9 @@ Create a fresh directory on the verified workload disk. Copy compose.yaml there.
 Use the rootless daemon to validate the rendered project and start the four services. Verify the qBittorrent Web API rejects unauthenticated calls. Check the three Arr services using their internal health endpoints. Keep provider configuration inside the dedicated private directories. For cleanup, bring down the same Compose project before disposing of its synthetic directory.
 
 This project is a staging fixture. Production acquisition needs source authorization, credential provisioning, a broker for administrative actions, and a verified destination for completed media.
+
+## Persistent isolated service
+
+Run install.sh as root with the existing rootless Docker account and the verified workload UUID after pre-pulling the pinned images. It initializes the dedicated workload directory and installs the service and UUID guard. A repeat checks existing ownership and contents before starting. Existing different configuration requires review before changing it.
+
+The unit binds to the workload mount. Stopping or disabling it stops the fixed project and preserves its data. Verify all four internal HTTP endpoints and the absence of published host ports after startup. The persistent service stays on the internal network. External acquisition, queue credentials and library imports require separate configuration.

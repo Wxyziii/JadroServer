@@ -1,0 +1,24 @@
+[Unit]
+Description=Isolated Jadro media download services
+Requires=user@%i.service
+After=user@%i.service srv-workloads.mount
+BindsTo=srv-workloads.mount
+RequiresMountsFor=/srv/workloads/jadro-media-downloads
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=%i
+EnvironmentFile=/etc/jadro/media-downloads.env
+ExecStart=/usr/bin/bash /usr/local/libexec/jadro-media-downloads start
+ExecStopPost=/usr/bin/bash /usr/local/libexec/jadro-media-downloads stop
+TimeoutStartSec=150
+TimeoutStopSec=90
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
