@@ -37,6 +37,7 @@ case "${1:-}" in
             if [[ "$attempt" == 15 ]]; then echo 'Rootless Docker did not become ready.' >&2; exit 1; fi
             sleep 1
         done
+        cd -- "$directory"
         compose up --detach --pull never --wait --wait-timeout 60
         ;;
     stop)
