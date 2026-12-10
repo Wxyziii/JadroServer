@@ -794,5 +794,23 @@
       "entries": 2048,
       "depth": 16
     }
+  },
+  "shared_recycle_purge": {
+    "capability": "drive.sharedPurge",
+    "owned": true,
+    "request": {
+      "ids": [
+        "75f48b8f-782a-4194-929c-e1307ec6c951"
+      ],
+      "confirm": true
+    },
+    "response": {
+      "items": [
+        {
+          "id": "75f48b8f-782a-4194-929c-e1307ec6c951",
+          "status": 204
+        }
+      ]
+    }
   }
 }

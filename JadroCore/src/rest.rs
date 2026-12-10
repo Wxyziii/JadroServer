@@ -20,7 +20,11 @@ use uuid::Uuid;
 
 pub(super) fn router(core: Core) -> Router {
     Router::new()
-        .merge(jadro_drive::routes(core.drive.clone(), core.clone()))
+        .merge(jadro_drive::routes(
+            core.drive.clone(),
+            core.clone(),
+            core.db.clone(),
+        ))
         .merge(jadro_drive::photo_folder_routes(
             core.drive.clone(),
             core.clone(),
@@ -247,6 +251,9 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
                 "photos.changes",
                 "drive.archive",
             ]);
+            if cfg!(target_os = "linux") {
+                capabilities.push("drive.sharedPurge");
+            }
         }
         let username: String =
             sqlx::query_scalar("SELECT username FROM operators WHERE id=? AND disabled_at IS NULL")
