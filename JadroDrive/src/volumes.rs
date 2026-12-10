@@ -180,6 +180,7 @@ pub struct Drives {
     operator_defaults: BTreeMap<String, String>,
     shared: Arc<RwLock<Arc<SharedPolicy>>>,
     registry: Option<PathBuf>,
+    pub(crate) managed: Option<sqlx::SqlitePool>,
     reload: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -336,8 +337,15 @@ impl Drives {
                 groups: shared_groups,
             }))),
             registry: None,
+            managed: None,
             reload: Arc::new(tokio::sync::Mutex::new(())),
         })
+    }
+
+    /// Connect managed workspace access checks to the live identity database.
+    pub fn with_managed_database(mut self, db: sqlx::SqlitePool) -> Self {
+        self.managed = Some(db);
+        self
     }
 
     pub(crate) async fn serialize_shared_policy(&self) -> tokio::sync::OwnedMutexGuard<()> {

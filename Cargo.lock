@@ -1179,6 +1179,7 @@ dependencies = [
  "heifer",
  "image",
  "jadro-database",
+ "jadro-identity",
  "kamadak-exif",
  "rustix",
  "serde",

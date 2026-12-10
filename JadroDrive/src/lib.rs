@@ -6,6 +6,8 @@ mod error;
 mod events;
 mod jobs;
 mod listing;
+mod managed;
+pub use managed::routes as workspace_admin_routes;
 mod migration;
 mod operations;
 mod paths;

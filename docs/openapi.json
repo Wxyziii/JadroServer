@@ -7096,145 +7096,6 @@
         }
       }
     },
-    "/v1/backups/schedule": {
-      "get": {
-        "operationId": "getBackupSchedule",
-        "responses": {
-          "200": {
-            "description": "Requested and last applied override",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "requested",
-                    "applied",
-                    "state"
-                  ],
-                  "properties": {
-                    "requested": {
-                      "oneOf": [
-                        {
-                          "$ref": "#/components/schemas/BackupSchedulePolicy"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ]
-                    },
-                    "applied": {
-                      "oneOf": [
-                        {
-                          "$ref": "#/components/schemas/BackupSchedulePolicy"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ]
-                    },
-                    "state": {
-                      "enum": [
-                        "default",
-                        "pending",
-                        "applied"
-                      ]
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid calendar policy"
-          },
-          "401": {
-            "description": "Authentication required"
-          },
-          "403": {
-            "description": "Administrator access required"
-          },
-          "404": {
-            "description": "Schedule control disabled"
-          },
-          "503": {
-            "description": "Schedule state temporarily unavailable"
-          }
-        }
-      },
-      "put": {
-        "operationId": "requestBackupSchedule",
-        "description": "Queue a weekly UTC calendar or a null policy to return to the existing host schedule.",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "policy"
-                ],
-                "additionalProperties": false,
-                "properties": {
-                  "policy": {
-                    "oneOf": [
-                      {
-                        "$ref": "#/components/schemas/BackupSchedulePolicy"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "202": {
-            "description": "Backup schedule request recorded",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "policy"
-                  ],
-                  "additionalProperties": false,
-                  "properties": {
-                    "policy": {
-                      "oneOf": [
-                        {
-                          "$ref": "#/components/schemas/BackupSchedulePolicy"
-                        },
-                        {
-                          "type": "null"
-                        }
-                      ]
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid calendar policy"
-          },
-          "401": {
-            "description": "Authentication required"
-          },
-          "403": {
-            "description": "Administrator access required"
-          },
-          "404": {
-            "description": "Schedule control disabled"
-          },
-          "503": {
-            "description": "Schedule state temporarily unavailable"
-          }
-        }
-      }
-    },
     "/v1/drive/thumbnail": {
       "get": {
         "summary": "Render a private PNG thumbnail for a JPEG, PNG or HEIC still image",
@@ -7424,6 +7285,333 @@
             "description": "Volume unavailable"
           }
         }
+      },
+      "post": {
+        "operationId": "createManagedWorkspace",
+        "responses": {
+          "201": {
+            "description": "Created managed workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "workspace",
+                    "membership"
+                  ],
+                  "properties": {
+                    "workspace": {
+                      "$ref": "#/components/schemas/ManagedWorkspace"
+                    },
+                    "membership": {
+                      "type": "array",
+                      "maxItems": 128,
+                      "items": {
+                        "$ref": "#/components/schemas/WorkspacePermission"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid workspace configuration"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator access required"
+          },
+          "404": {
+            "description": "Workspace or volume not found"
+          },
+          "409": {
+            "description": "Workspace revision changed or requested policy cannot be applied"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "volume",
+                  "owner",
+                  "quota_bytes"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "volume": {
+                    "type": "string"
+                  },
+                  "owner": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "quota_bytes": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 1
+                  },
+                  "membership": {
+                    "type": "array",
+                    "maxItems": 128,
+                    "items": {
+                      "$ref": "#/components/schemas/WorkspacePermission"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/drive/shared/admin": {
+      "get": {
+        "operationId": "listManagedWorkspaces",
+        "responses": {
+          "200": {
+            "description": "Administrative managed workspace page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "items",
+                    "next_after"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ManagedWorkspace"
+                      }
+                    },
+                    "next_after": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid workspace configuration"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator access required"
+          },
+          "404": {
+            "description": "Workspace or volume not found"
+          },
+          "409": {
+            "description": "Workspace revision changed or requested policy cannot be applied"
+          }
+        },
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/drive/shared/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getManagedWorkspace",
+        "responses": {
+          "200": {
+            "description": "Administrative metadata and permissions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "workspace",
+                    "membership"
+                  ],
+                  "properties": {
+                    "workspace": {
+                      "$ref": "#/components/schemas/ManagedWorkspace"
+                    },
+                    "membership": {
+                      "type": "array",
+                      "maxItems": 128,
+                      "items": {
+                        "$ref": "#/components/schemas/WorkspacePermission"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid workspace configuration"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator access required"
+          },
+          "404": {
+            "description": "Workspace or volume not found"
+          },
+          "409": {
+            "description": "Workspace revision changed or requested policy cannot be applied"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateManagedWorkspace",
+        "responses": {
+          "200": {
+            "description": "Workspace changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "workspace",
+                    "membership"
+                  ],
+                  "properties": {
+                    "workspace": {
+                      "$ref": "#/components/schemas/ManagedWorkspace"
+                    },
+                    "membership": {
+                      "type": "array",
+                      "maxItems": 128,
+                      "items": {
+                        "$ref": "#/components/schemas/WorkspacePermission"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid workspace configuration"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator access required"
+          },
+          "404": {
+            "description": "Workspace or volume not found"
+          },
+          "409": {
+            "description": "Workspace revision changed or requested policy cannot be applied"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "revision"
+                ],
+                "properties": {
+                  "revision": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 1
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "quota_bytes": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 1
+                  },
+                  "membership": {
+                    "type": "array",
+                    "maxItems": 128,
+                    "items": {
+                      "$ref": "#/components/schemas/WorkspacePermission"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "archiveManagedWorkspace",
+        "responses": {
+          "204": {
+            "description": "Workspace archived and its stored files retained"
+          },
+          "400": {
+            "description": "Invalid workspace configuration"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator access required"
+          },
+          "404": {
+            "description": "Workspace or volume not found"
+          },
+          "409": {
+            "description": "Workspace revision changed or requested policy cannot be applied"
+          }
+        },
+        "parameters": [
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 1
+            }
+          }
+        ]
       }
     },
     "/v1/drive/shared/{id}/entries": {
@@ -8610,6 +8798,145 @@
           },
           "503": {
             "description": "Registry or audit destination unavailable"
+          }
+        }
+      }
+    },
+    "/v1/backups/schedule": {
+      "get": {
+        "operationId": "getBackupSchedule",
+        "responses": {
+          "200": {
+            "description": "Requested and last applied override",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "requested",
+                    "applied",
+                    "state"
+                  ],
+                  "properties": {
+                    "requested": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BackupSchedulePolicy"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "applied": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BackupSchedulePolicy"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "state": {
+                      "enum": [
+                        "default",
+                        "pending",
+                        "applied"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid calendar policy"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator access required"
+          },
+          "404": {
+            "description": "Schedule control disabled"
+          },
+          "503": {
+            "description": "Schedule state temporarily unavailable"
+          }
+        }
+      },
+      "put": {
+        "operationId": "requestBackupSchedule",
+        "description": "Queue a weekly UTC calendar or a null policy to return to the existing host schedule.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "policy"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "policy": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/BackupSchedulePolicy"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Backup schedule request recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "policy"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "policy": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/BackupSchedulePolicy"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid calendar policy"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator access required"
+          },
+          "404": {
+            "description": "Schedule control disabled"
+          },
+          "503": {
+            "description": "Schedule state temporarily unavailable"
           }
         }
       }
@@ -11551,6 +11878,79 @@
           },
           "favorite": {
             "type": "boolean"
+          }
+        }
+      },
+      "ManagedWorkspace": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "volume",
+          "owner",
+          "quota_bytes",
+          "revision",
+          "archived_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "volume": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "quota_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "archived_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "WorkspacePermission": {
+        "type": "object",
+        "required": [
+          "kind",
+          "principal",
+          "access"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "user",
+              "group"
+            ]
+          },
+          "principal": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "access": {
+            "enum": [
+              "read",
+              "write"
+            ]
           }
         }
       },

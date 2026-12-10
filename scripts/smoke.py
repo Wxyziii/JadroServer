@@ -534,6 +534,33 @@ def smoke(directory, binaries, stack):
                        "groups":[group["id"]]}
     request("/v1/account", operator["token"], status=403)
     assert request("/v1/account", admin)["account_type"] == "owner"
+    shared = "/v1/drive/shared"
+    workspace_spec = {"name":"Managed fixture","owner":drive_user["id"],"volume":"primary","quota_bytes":32,
+                      "membership":[{"kind":"user","principal":muted_member["id"],"access":"read"}]}
+    request(shared, drive_token, workspace_spec, status=403)
+    managed = request(shared, admin, workspace_spec, status=201)
+    managed_id = managed["workspace"]["id"]
+    managed_url = shared + "/" + managed_id
+    assert request(managed_url, admin) == managed
+    assert request(shared+"/admin", admin)["items"] == [managed["workspace"]]
+    assert request(shared, drive_token)["items"][0]["owned"] is True
+    assert request(shared, muted)["items"][0]["access"] == "read"
+    request(managed_url+"/directories", muted, {"path":"denied"}, status=403)
+    renamed = request(managed_url, admin, {"revision":1,"name":" Renamed workspace ","membership":[]}, method="PATCH")
+    assert renamed["workspace"]["name"] == "Renamed workspace" and renamed["workspace"]["revision"] == 2
+    request(managed_url+"/entries", muted, status=404)
+    request(managed_url, admin, {"revision":2,"membership":[
+        {"kind":"group","principal":group["id"],"access":"write"}]}, method="PATCH")
+    request(group_url, admin, {"members":[drive_user["id"],muted_member["id"]]}, method="PATCH")
+    request(managed_url+"/directories", muted, {"path":"preserved"}, status=201)
+    request(group_url, admin, {"members":[drive_user["id"]]}, method="PATCH")
+    request(managed_url+"/entries", muted, status=404)
+    request(managed_url+"?revision=2", admin, status=409, method="DELETE")
+    request(managed_url+"?revision=3", admin, status=204, method="DELETE")
+    assert (drive_root/"users"/("shared-"+managed_id)/"files"/"preserved").is_dir()
+    assert request(managed_url, admin)["workspace"]["archived_at"] is not None
+    assert request(shared, drive_token)["items"] == []
+
 
     assert request(groups, admin)["items"] == [group]
     request(groups, admin, {"name":"household"}, status=409)

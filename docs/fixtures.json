@@ -813,6 +813,24 @@
       ]
     }
   },
+  "managed_workspace": {
+    "workspace": {
+      "id": "76ba8603-85ac-47ce-8394-e6ee9975431d",
+      "name": "Household files",
+      "volume": "primary",
+      "owner": "e6a81520-bf75-4dfc-b474-f9c837555e88",
+      "quota_bytes": 67108864,
+      "revision": 1,
+      "archived_at": null
+    },
+    "membership": [
+      {
+        "kind": "group",
+        "principal": "efdbcaca-abb0-48ef-beb0-783e5621525a",
+        "access": "write"
+      }
+    ]
+  },
   "backup_schedule": {
     "requested": {
       "hour_utc": 2,

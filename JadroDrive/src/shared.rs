@@ -69,22 +69,37 @@ impl Share {
     }
 }
 
-fn select(drives: &Drives, actor: &str, id: &str, needed: Access) -> Api<(Drive, Share, String)> {
+async fn select(
+    drives: &Drives,
+    actor: &str,
+    id: &str,
+    needed: Access,
+) -> Api<(Drive, Share, String)> {
     let id = identifier(id)?;
     let policy = drives.shared_policy()?;
-    let share = policy
-        .workspaces
-        .get(&id)
-        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    let access = share
-        .access(actor, &policy.groups)
-        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let (share, access) = if let Some(share) = policy.workspaces.get(&id) {
+        let access = share
+            .access(actor, &policy.groups)
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+        (share.clone(), access)
+    } else {
+        let db = drives
+            .managed
+            .as_ref()
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+        let (_, share, access) = crate::managed::visible(db, actor, Some(&id))
+            .await?
+            .into_iter()
+            .next()
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+        (share, access)
+    };
     if access < needed {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
     Ok((
         drives.select(actor, Some(&share.volume))?,
-        share.clone(),
+        share,
         format!("{PREFIX}{id}"),
     ))
 }
@@ -100,7 +115,7 @@ async fn authorize<A: DriveAuth>(
         .drive
         .as_ref()
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    let (drive, share, key) = select(drives, &actor, id, needed)?;
+    let (drive, share, key) = select(drives, &actor, id, needed).await?;
     Ok((drive, share, key, actor))
 }
 
@@ -130,15 +145,27 @@ pub(crate) async fn discover<A: DriveAuth>(
     if !(1..=max_limit).contains(&limit) {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
+    let mut workspaces: BTreeMap<_, _> = if let Some(db) = &drives.managed {
+        crate::managed::visible(db, &actor, None)
+            .await?
+            .into_iter()
+            .map(|(id, share, access)| (id, (share, access)))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
+    for (id, share) in &policy.workspaces {
+        workspaces.remove(id);
+        if let Some(access) = share.access(&actor, &policy.groups) {
+            workspaces.insert(id.clone(), (share.clone(), access));
+        }
+    }
     let mut items = Vec::new();
     let mut next_after = None;
-    for (id, share) in &policy.workspaces {
+    for (id, (share, access)) in &workspaces {
         if after.as_ref().is_some_and(|after| id <= after) {
             continue;
         }
-        let Some(access) = share.access(&actor, &policy.groups) else {
-            continue;
-        };
         let Ok(drive) = drives.select(&actor, Some(&share.volume)) else {
             continue;
         };
@@ -158,7 +185,7 @@ pub(crate) async fn discover<A: DriveAuth>(
                 })
                 .await
                 .ok();
-            if select(drives, &actor, id, Access::Read).is_err() {
+            if select(drives, &actor, id, Access::Read).await.is_err() {
                 continue;
             }
             item["used_bytes"] = json!(usage.map(|(used, _)| used));
@@ -465,13 +492,13 @@ pub(crate) async fn finish_upload<A: DriveAuth>(
     transfer::finish_upload(state, Path(id), headers).await
 }
 
-pub(crate) fn job_workspace(
+pub(crate) async fn job_workspace(
     drives: &Drives,
     actor: &str,
     workspace: &str,
     volume: &str,
 ) -> Api<(Drive, String)> {
-    let (mut drive, share, key) = select(drives, actor, workspace, Access::Write)?;
+    let (mut drive, share, key) = select(drives, actor, workspace, Access::Write).await?;
     if share.volume != volume {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }

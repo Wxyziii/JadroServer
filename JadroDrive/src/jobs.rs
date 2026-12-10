@@ -122,7 +122,7 @@ async fn submit<A: DriveAuth>(
         {
             return Err(ApiError(StatusCode::BAD_REQUEST));
         }
-        crate::shared::job_workspace(drive, &actor, workspace, &data.source.volume)?;
+        crate::shared::job_workspace(drive, &actor, workspace, &data.source.volume).await?;
     } else {
         drive.select(&actor, Some(&data.source.volume))?;
         drive.select(&actor, Some(&data.destination.volume))?;
@@ -166,13 +166,12 @@ async fn submit<A: DriveAuth>(
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
-fn visible(drives: Option<&Drives>, actor: &str, job: &Job) -> Api<()> {
+async fn visible(drives: Option<&Drives>, actor: &str, job: &Job) -> Api<()> {
     if let Some(workspace) = &job.workspace {
-        drives
-            .and_then(|drives| {
-                crate::shared::job_workspace(drives, actor, workspace, &job.source_volume).ok()
-            })
-            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+        let drives = drives.ok_or(ApiError(StatusCode::NOT_FOUND))?;
+        crate::shared::job_workspace(drives, actor, workspace, &job.source_volume)
+            .await
+            .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
     }
     Ok(())
 }
@@ -189,11 +188,13 @@ async fn list<A: DriveAuth>(
     .fetch_all(&db)
     .await
     .map_err(sql_error)?;
-    Ok(Json(
-        jobs.into_iter()
-            .filter(|job| visible(state.drive.as_ref(), &actor, job).is_ok())
-            .collect(),
-    ))
+    let mut items = Vec::new();
+    for job in jobs {
+        if visible(state.drive.as_ref(), &actor, &job).await.is_ok() {
+            items.push(job);
+        }
+    }
+    Ok(Json(items))
 }
 
 async fn status<A: DriveAuth>(
@@ -203,7 +204,7 @@ async fn status<A: DriveAuth>(
 ) -> Api<Json<Job>> {
     let actor = state.operator(&headers).await?;
     let job = find(&db, &actor, &id).await?;
-    visible(state.drive.as_ref(), &actor, &job)?;
+    visible(state.drive.as_ref(), &actor, &job).await?;
     Ok(Json(job))
 }
 
@@ -214,7 +215,7 @@ async fn cancel<A: DriveAuth>(
 ) -> Api<Json<Job>> {
     let actor = state.operator(&headers).await?;
     let job = find(&db, &actor, &id).await?;
-    visible(state.drive.as_ref(), &actor, &job)?;
+    visible(state.drive.as_ref(), &actor, &job).await?;
     let updated = sqlx::query_as(
         "UPDATE drive_copy_jobs SET cancel_requested=1,updated_at=unixepoch()
          WHERE id=? AND actor=? AND state IN ('queued','running') RETURNING *",
@@ -238,7 +239,7 @@ async fn retry<A: DriveAuth>(
 ) -> Api<(StatusCode, Json<Job>)> {
     let actor = state.operator(&headers).await?;
     let job = find(&db, &actor, &id).await?;
-    visible(state.drive.as_ref(), &actor, &job)?;
+    visible(state.drive.as_ref(), &actor, &job).await?;
     if job.state != "failed" {
         return Err(ApiError(StatusCode::CONFLICT));
     }
@@ -366,7 +367,9 @@ async fn run(drive: &Drives, db: &SqlitePool, job: Job) -> Result<(), sqlx::Erro
                 return Ok(());
             }
             if let Some(workspace) = &workspace {
-                crate::shared::job_workspace(&policy, &requester, workspace, &volume)?;
+                handle.block_on(crate::shared::job_workspace(
+                    &policy, &requester, workspace, &volume,
+                ))?;
             }
             last_check = Some(Instant::now());
             let started = started.get_or_insert_with(Instant::now);

@@ -71,7 +71,7 @@ async fn main() -> Result<()> {
     let http: SocketAddr = setting("JADRO_HTTP_BIND")?.parse()?;
     let grpc: SocketAddr = setting("JADRO_GRPC_BIND")?.parse()?;
     let core = Core {
-        drive: Drives::configure(http, grpc)?,
+        drive: Drives::configure(http, grpc)?.map(|drive| drive.with_managed_database(db.clone())),
         identity: Identity::new(
             db.clone(),
             digest(&secret_file("JADRO_ADMIN_TOKEN_FILE")?),
