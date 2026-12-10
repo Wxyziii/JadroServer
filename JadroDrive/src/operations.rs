@@ -276,40 +276,50 @@ pub(crate) struct PurgeInput {
     confirm: bool,
 }
 
+impl PurgeInput {
+    pub(crate) fn selection(self) -> Api<BTreeSet<String>> {
+        if !self.confirm || self.ids.is_empty() || self.ids.len() > 100 {
+            return Err(ApiError(StatusCode::BAD_REQUEST));
+        }
+        if !cfg!(target_os = "linux") {
+            return Err(ApiError(StatusCode::NOT_IMPLEMENTED));
+        }
+        let ids = self
+            .ids
+            .iter()
+            .map(|id| identifier(id))
+            .collect::<Api<BTreeSet<_>>>()?;
+        if ids.len() != self.ids.len() {
+            return Err(ApiError(StatusCode::BAD_REQUEST));
+        }
+        Ok(ids)
+    }
+}
+
 pub(crate) async fn purge<A: DriveAuth>(
     State(state): State<DriveState<A>>,
     headers: HeaderMap,
     Json(input): Json<PurgeInput>,
 ) -> Api<Json<Value>> {
     let (drive, actor) = state.access(&headers).await?;
-    if !input.confirm || input.ids.is_empty() || input.ids.len() > 100 {
-        return Err(ApiError(StatusCode::BAD_REQUEST));
-    }
-    if !cfg!(target_os = "linux") {
-        return Err(ApiError(StatusCode::NOT_IMPLEMENTED));
-    }
-    let ids = input
-        .ids
-        .iter()
-        .map(|id| identifier(id))
-        .collect::<Api<BTreeSet<_>>>()?;
-    if ids.len() != input.ids.len() {
-        return Err(ApiError(StatusCode::BAD_REQUEST));
-    }
+    let ids = input.selection()?;
     drive
         .work(actor, true, move |workspace| {
-            let trash = workspace.trash()?;
-            let results = ids
-                .into_iter()
-                .map(|id| {
-                    let status = purge_entry(&trash, &id)
-                        .map_or_else(|error| error.0, |_| StatusCode::NO_CONTENT);
-                    json!({"id":id,"status":status.as_u16()})
-                })
-                .collect::<Vec<_>>();
-            Ok(Json(json!({"items":results})))
+            Ok(purge_selected(&workspace.trash()?, ids))
         })
         .await
+}
+
+pub(crate) fn purge_selected(trash: &Dir, ids: BTreeSet<String>) -> Json<Value> {
+    let items = ids
+        .into_iter()
+        .map(|id| {
+            let status =
+                purge_entry(trash, &id).map_or_else(|error| error.0, |_| StatusCode::NO_CONTENT);
+            json!({"id":id,"status":status.as_u16()})
+        })
+        .collect::<Vec<_>>();
+    Json(json!({"items":items}))
 }
 
 fn sync_trash(trash: &Dir) -> Api<()> {

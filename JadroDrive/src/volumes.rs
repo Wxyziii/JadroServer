@@ -340,6 +340,10 @@ impl Drives {
         })
     }
 
+    pub(crate) async fn serialize_shared_policy(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.reload.clone().lock_owned().await
+    }
+
     pub(crate) fn shared_policy(&self) -> Api<Arc<SharedPolicy>> {
         self.shared
             .read()

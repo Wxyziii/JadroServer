@@ -535,6 +535,19 @@ request(share_path + "/copy", {"source": "nested/resume.txt", "destination": "ne
 request(share_path + "/move", {"source": "nested/copied.txt", "destination": "nested/moved.txt"}, status=204)
 trash = request(share_path + "/trash", {"path": "nested/moved.txt"}, status=201)
 request(share_path + "/trash/" + trash["id"] + "/restore", {}, status=204)
+request(share_path + "/copy", {"source":"nested/moved.txt","destination":"nested/purge-fixture.txt"}, status=201)
+purged_id = request(share_path + "/trash", {"path":"nested/purge-fixture.txt"}, status=201)["id"]
+purge_path = share_path + "/trash/purge"
+selection = {"ids":[purged_id],"confirm":True}
+request(purge_path, selection, status=403)
+token = reader_token
+request(purge_path, selection, status=403)
+token = session["token"]
+request(purge_path, selection | {"confirm":False}, status=400)
+assert request(purge_path, selection) == {"items":[{"id":purged_id,"status":204}]}
+assert request(purge_path, selection) == {"items":[{"id":purged_id,"status":404}]}
+request(share_path + "/trash/" + purged_id + "/restore", {}, status=404)
+
 token = reader_token
 assert request(share_path + "/preview?path=nested/moved.txt")["text"] == "resume123"
 assert len(request(share_path + "/search?contains=moved")["items"]) == 1
@@ -581,6 +594,7 @@ registry["shared_workspaces"][share_id]["quota_bytes"] = 128
 config_path.write_text(json.dumps(registry))
 assert before_reload == core_pid()
 assert any(row["action"] == "drive.shared.policy.updated" for row in request("/v1/audit?order=desc&limit=20")["items"])
+assert any(row["action"] == "drive.shared.purge_requested" and row["target"].endswith("/"+purged_id) for row in request("/v1/audit?order=desc&limit=40")["items"])
 registry["shared_groups"][group_id] = []
 config_path.write_text(json.dumps(registry))
 request(reload_path, {}, status=204)

@@ -361,6 +361,45 @@ pub(crate) async fn recycle<A: DriveAuth>(
     operations::recycle(state, headers, Json(body)).await
 }
 
+pub(crate) async fn purge<A: DriveAuth>(
+    State(state): State<DriveState<A>>,
+    axum::Extension(db): axum::Extension<sqlx::SqlitePool>,
+    Path(workspace): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<operations::PurgeInput>,
+) -> Api<Json<Value>> {
+    let drives = state
+        .drive
+        .as_ref()
+        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let policy = drives.serialize_shared_policy().await;
+    let (drive, share, key, actor) = authorize(&state, &headers, &workspace, Access::Write).await?;
+    if share.owner != actor {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
+    let ids = input.selection()?;
+    let audit_error = |_| ApiError(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut tx = db.begin().await.map_err(audit_error)?;
+    for id in &ids {
+        jadro_database::audit(
+            &mut tx,
+            &actor,
+            "drive.shared.purge_requested",
+            &format!("{key}/{id}"),
+        )
+        .await
+        .map_err(audit_error)?;
+    }
+    tx.commit().await.map_err(audit_error)?;
+    state.operator(&headers).await?;
+    drive
+        .work_existing(key, move |workspace| {
+            let _policy = policy;
+            Ok(operations::purge_selected(&workspace.trash()?, ids))
+        })
+        .await
+}
+
 pub(crate) async fn restore<A: DriveAuth>(
     State(state): State<DriveState<A>>,
     Path((workspace, id)): Path<(String, String)>,

@@ -6814,6 +6814,107 @@
         }
       }
     },
+    "/v1/drive/shared/{workspace}/trash/purge": {
+      "post": {
+        "summary": "Permanently remove selected shared Recycle Bin entries",
+        "description": "The owner of the shared workspace can purge explicitly confirmed entries. Core audits each requested entry before deletion.",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "ids",
+                  "confirm"
+                ],
+                "properties": {
+                  "ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "uniqueItems": true
+                  },
+                  "confirm": {
+                    "const": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-entry purge results. Status 204 confirms deletion.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "status"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "status": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing confirmation, invalid ID or invalid batch"
+          },
+          "401": {
+            "description": "Operator session required"
+          },
+          "403": {
+            "description": "Operator access denied"
+          },
+          "501": {
+            "description": "Purge requires Linux"
+          },
+          "503": {
+            "description": "Storage unavailable"
+          },
+          "404": {
+            "description": "Workspace is unavailable to the caller"
+          }
+        }
+      }
+    },
     "/v1/backups/retention": {
       "get": {
         "summary": "Read the requested backup retention policy",

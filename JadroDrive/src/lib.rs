@@ -117,7 +117,7 @@ impl<A: DriveAuth> DriveState<A> {
 /// Mount Drive's versioned routes using the server's operator-session provider.
 ///
 /// Pass `None` when storage is disabled. Requests then return 404.
-pub fn routes<S, A>(drive: Option<Drives>, auth: A) -> Router<S>
+pub fn routes<S, A>(drive: Option<Drives>, auth: A, db: sqlx::SqlitePool) -> Router<S>
 where
     A: DriveAuth,
     S: Clone + Send + Sync + 'static,
@@ -164,6 +164,10 @@ where
         .route(
             "/v1/drive/shared/{workspace}/trash",
             get(shared::trash::<A>).post(shared::recycle::<A>),
+        )
+        .route(
+            "/v1/drive/shared/{workspace}/trash/purge",
+            post(shared::purge::<A>).layer(axum::Extension(db)),
         )
         .route(
             "/v1/drive/shared/{workspace}/trash/{id}/restore",
