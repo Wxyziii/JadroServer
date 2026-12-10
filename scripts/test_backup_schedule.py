@@ -12,7 +12,7 @@ class BackupScheduleTests(unittest.TestCase):
     def test_calendar_is_normalized_and_uses_utc(self):
         policy = controller.checked_policy({"policy": {"hour_utc": 2, "minute_utc": 30, "weekdays": [5, 1, 3]}})
         self.assertEqual(policy["weekdays"], [1, 3, 5])
-        self.assertEqual(controller.timer_override(policy), b"[Timer]\nOnCalendar=\nOnCalendar=Mon,Wed,Fri *-*-* 02:30:00 UTC\n")
+        self.assertEqual(controller.timer_override(policy), controller.STAMP + b"[Timer]\nOnCalendar=\nOnCalendar=Mon,Wed,Fri *-*-* 02:30:00 UTC\n")
 
     def test_null_restores_host_configuration(self):
         self.assertIsNone(controller.timer_override(controller.checked_policy({"policy": None})))

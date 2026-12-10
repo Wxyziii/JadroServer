@@ -12,6 +12,7 @@ REQUEST = Path("/var/lib/jadro-backup-requests/schedule.json")
 STATUS = Path("/var/lib/jadro-backup-status/schedule.json")
 DROPIN = Path("/etc/systemd/system/jadro-backup.timer.d/50-jadro-schedule.conf")
 TIMER = "jadro-backup.timer"
+STAMP = b"# Managed by JadroServer backup schedule\n"
 WEEKDAYS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
 
 
@@ -38,7 +39,7 @@ def timer_override(policy):
         return None
     days = ",".join(WEEKDAYS[day] for day in policy["weekdays"])
     hour, minute = policy["hour_utc"], policy["minute_utc"]
-    return f"[Timer]\nOnCalendar=\nOnCalendar={days} *-*-* {hour:02d}:{minute:02d}:00 UTC\n".encode()
+    return STAMP + f"[Timer]\nOnCalendar=\nOnCalendar={days} *-*-* {hour:02d}:{minute:02d}:00 UTC\n".encode()
 
 
 def read_request():
@@ -92,7 +93,10 @@ def existing_override():
         return None
     if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > 512:
         raise ValueError("Existing backup timer override is unsafe")
-    return DROPIN.read_bytes()
+    content = DROPIN.read_bytes()
+    if not content.startswith(STAMP):
+        raise ValueError("Existing backup timer override is not managed by JadroServer")
+    return content
 
 
 def apply(policy):
