@@ -22,6 +22,7 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 kamadak-exif = "0.6.2"
 time = "0.3"
 heifer = { version = "=1.3.0", default-features = false, features = ["heic"] }
+tar = { version = "0.4.46", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["fs"] }

@@ -88,7 +88,8 @@
       "photos.favorites",
       "photos.albums",
       "photos.heic",
-      "photos.changes"
+      "photos.changes",
+      "drive.archive"
     ],
     "groups": [
       "00000000-0000-4000-8000-000000000007"
@@ -772,5 +773,26 @@
         "id": "fe5965d7-52f5-4d6a-a431-89e2d8226dcb"
       }
     ]
+  },
+  "drive_folder_archive": {
+    "path": "docs",
+    "content_type": "application/x-tar",
+    "file_name": "folder.tar",
+    "members": [
+      {
+        "path": "empty",
+        "type": "directory"
+      },
+      {
+        "path": "report.txt",
+        "type": "file",
+        "size": 12
+      }
+    ],
+    "limits": {
+      "bytes": 33554432,
+      "entries": 2048,
+      "depth": 16
+    }
   }
 }

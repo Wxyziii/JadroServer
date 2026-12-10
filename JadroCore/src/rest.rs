@@ -245,6 +245,7 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
                 "photos.albums",
                 "photos.heic",
                 "photos.changes",
+                "drive.archive",
             ]);
         }
         let username: String =

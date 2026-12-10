@@ -7048,6 +7048,67 @@
         }
       }
     },
+    "/v1/drive/archive": {
+      "get": {
+        "operationId": "archivePrivateDriveFolder",
+        "description": "Return a bounded uncompressed TAR of the selected folder. Entries have relative paths and contain regular files and directories.",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Folder relative to its workspace. An empty path means the workspace root."
+          },
+          {
+            "name": "Jadro-Drive-Volume",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Folder archive",
+            "content": {
+              "application/x-tar": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid folder path"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Drive permission denied or the folder contains an unsafe entry"
+          },
+          "404": {
+            "description": "Folder or workspace unavailable to this account"
+          },
+          "409": {
+            "description": "Directory content or workspace assignment changed"
+          },
+          "413": {
+            "description": "Archive size, file-count or depth limit exceeded"
+          },
+          "429": {
+            "description": "Archive capacity in use"
+          },
+          "503": {
+            "description": "Storage unavailable"
+          }
+        }
+      }
+    },
     "/v1/drive/shared": {
       "get": {
         "summary": "List shared workspaces visible to the operator",
@@ -7663,6 +7724,68 @@
           }
         }
       ]
+    },
+    "/v1/drive/shared/{workspace}/archive": {
+      "get": {
+        "operationId": "archiveSharedDriveFolder",
+        "description": "Return a bounded uncompressed TAR of the selected folder. Entries have relative paths and contain regular files and directories.",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Folder relative to its workspace. An empty path means the workspace root."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Folder archive",
+            "content": {
+              "application/x-tar": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid folder path"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Drive permission denied or the folder contains an unsafe entry"
+          },
+          "404": {
+            "description": "Folder or workspace unavailable to this account"
+          },
+          "409": {
+            "description": "Directory content or workspace assignment changed"
+          },
+          "413": {
+            "description": "Archive size, file-count or depth limit exceeded"
+          },
+          "429": {
+            "description": "Archive capacity in use"
+          },
+          "503": {
+            "description": "Storage unavailable"
+          }
+        }
+      }
     },
     "/v1/drive/shared/{workspace}/copy": {
       "parameters": [
