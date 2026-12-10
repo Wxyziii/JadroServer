@@ -1,0 +1,15 @@
+[Unit]
+Description=Apply the typed Jadro backup calendar
+After=jadro-backup.timer
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/libexec/jadro-backup-schedule.py
+SupplementaryGroups=jadro-core
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_CHOWN
+ReadWritePaths=/etc/systemd/system/jadro-backup.timer.d /var/lib/jadro-backup-status

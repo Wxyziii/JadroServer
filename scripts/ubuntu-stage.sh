@@ -86,7 +86,7 @@ curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups
     python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["available_bytes"]>0 and d["retention"]=={"daily":7,"weekly":4,"monthly":6} and d["snapshots"]'
 curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups/history" |
     python3 -c 'import json,sys; x=json.load(sys.stdin)["items"]; assert [run["state"] for run in x[:3]]==["succeeded","failed","succeeded"] and x[1]["destination"]=="unverified"'
-printf '[Service]\nEnvironment=JADRO_BACKUP_MANUAL=1\nEnvironment=JADRO_BACKUP_MANAGE_RETENTION=1\nReadWritePaths=/var/lib/jadro-backup-requests\n' > /etc/systemd/system/jadro-core.service.d/70-jadro-backup-requests.conf
+printf '[Service]\nEnvironment=JADRO_BACKUP_MANUAL=1\nEnvironment=JADRO_BACKUP_MANAGE_RETENTION=1\nEnvironment=JADRO_BACKUP_MANAGE_SCHEDULE=1\nReadWritePaths=/var/lib/jadro-backup-requests\n' > /etc/systemd/system/jadro-core.service.d/70-jadro-backup-requests.conf
 systemctl daemon-reload
 printf '[Service]\nEnvironment=JADRO_BACKUP_STATUS_MOUNT=%s\nEnvironment=JADRO_BACKUP_STATUS_UUID=%s\n' \
     "$mount_dir" "$uuid" > /etc/systemd/system/jadro-core.service.d/71-jadro-backup-destination.conf
@@ -124,6 +124,35 @@ fi
 curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$base/v1/backups/run-health" |
     python3 -c 'import json,sys; run=json.load(sys.stdin); assert run["state"]=="succeeded" and run["finished_at"]>=run["started_at"]'
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$stage/ca.pem" "$base/v1/backups/run-health")" == 401 ]]
+schedule_url="$base/v1/backups/schedule"
+[[ "$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$stage/ca.pem" "$schedule_url")" == 401 ]]
+curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$schedule_url" |
+    python3 -c 'import json,sys; assert json.load(sys.stdin)=={"requested":None,"applied":None,"state":"default"}'
+systemctl start jadro-backup.timer jadro-backup-schedule.path
+schedule=$(python3 -c 'from datetime import datetime, timedelta, timezone; import json; t=datetime.now(timezone.utc)+timedelta(hours=3); print(json.dumps({"policy":{"hour_utc":t.hour,"minute_utc":t.minute,"weekdays":[0,1,2,3,4,5,6]}}))')
+schedule_request() {
+    curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" -X PUT \
+        -H 'Content-Type: application/json' -d "$1" "$schedule_url" >/dev/null
+}
+await_schedule() {
+    for attempt in {1..15}; do
+        if curl -fsS --config "$stage/curl.conf" --cacert "$stage/ca.pem" "$schedule_url" |
+            python3 -c 'import json,sys; result=json.load(sys.stdin); value=json.loads(sys.argv[1])["policy"]; assert result=={"requested":value,"applied":value,"state":"default" if value is None else "applied"}' "$1"; then
+            return
+        fi
+        sleep 1
+    done
+    systemctl --no-pager status jadro-backup-schedule.service || true
+    return 1
+}
+schedule_request "$schedule"
+await_schedule "$schedule"
+grep -q '^OnCalendar=.* UTC$' /etc/systemd/system/jadro-backup.timer.d/50-jadro-schedule.conf
+schedule_request '{"policy":null}'
+await_schedule '{"policy":null}'
+[[ ! -e /etc/systemd/system/jadro-backup.timer.d/50-jadro-schedule.conf ]]
+systemctl stop jadro-backup-schedule.path jadro-backup.timer
+echo "Typed backup schedule applied and restored without changing retention."
 status_file=/var/lib/jadro-backup-status/latest.json
 systemctl stop jadro-backup.service
 cp -p "$status_file" "$stage/backup-latest.json"
