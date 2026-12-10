@@ -127,6 +127,10 @@ where
     Router::new()
         .route("/v1/drive/volumes", get(volumes::list::<A>))
         .route("/v1/drive/shared", get(shared::discover::<A>))
+        .route(
+            "/v1/drive/shared/{workspace}/events",
+            get(shared::stream::<A>),
+        )
         .route("/v1/drive/shared/{id}/entries", get(shared::entries::<A>))
         .route(
             "/v1/drive/shared/{id}/files",

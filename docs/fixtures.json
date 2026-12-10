@@ -843,5 +843,11 @@
     },
     "applied": null,
     "state": "pending"
+  },
+  "shared_drive_event": {
+    "type": "drive.shared_changed",
+    "data": {
+      "workspace": "76ba8603-85ac-47ce-8394-e6ee9975431d"
+    }
   }
 }

@@ -42,7 +42,7 @@ def wait(check, timeout=30):
     raise AssertionError(f"timed out waiting for {check.__name__}: {last_error}")
 
 
-def connect_events(stack, port, path, token, tls, cookie=None):
+def connect_events(stack, port, path, token, tls, cookie=None, expected=101):
     raw = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=10))
     sock = stack.enter_context(tls.wrap_socket(raw, server_hostname="localhost"))
     key = base64.b64encode(secrets.token_bytes(16)).decode()
@@ -55,7 +55,7 @@ def connect_events(stack, port, path, token, tls, cookie=None):
         f"Sec-WebSocket-Key: {key}\r\n{auth}\r\n\r\n"
     ).encode())
     incoming = stack.enter_context(sock.makefile("rb"))
-    assert incoming.readline().startswith(b"HTTP/1.1 101 ")
+    assert incoming.readline().startswith(f"HTTP/1.1 {expected} ".encode())
     for line in incoming:
         if line == b"\r\n":
             break
@@ -530,7 +530,7 @@ def smoke(directory, binaries, stack):
     group_url = groups + "/" + group["id"]
     account = request("/v1/account", drive_token)
     assert account == {"id":drive_user["id"],"username":"drive-user","display_name":"drive-user",
-                       "account_type":"family","capabilities":["devices.self","media.request","drive.personal","drive.shared","photos.favorites","photos.albums","photos.heic","photos.changes","drive.archive"] + (["drive.sharedPurge"] if sys.platform.startswith("linux") else []),
+                       "account_type":"family","capabilities":["devices.self","media.request","drive.personal","drive.shared","photos.favorites","photos.albums","photos.heic","photos.changes","drive.archive","drive.sharedEvents"] + (["drive.sharedPurge"] if sys.platform.startswith("linux") else []),
                        "groups":[group["id"]]}
     request("/v1/account", operator["token"], status=403)
     assert request("/v1/account", admin)["account_type"] == "owner"
@@ -546,9 +546,15 @@ def smoke(directory, binaries, stack):
     assert request(shared, drive_token)["items"][0]["owned"] is True
     assert request(shared, muted)["items"][0]["access"] == "read"
     request(managed_url+"/directories", muted, {"path":"denied"}, status=403)
+    shared_events = connect_events(stack, http, managed_url, muted, tls)
+    connect_events(stack, http, managed_url, admin, tls, expected=403)
+    request(managed_url+"/directories", drive_token, {"path":"event-fixture"}, status=201)
+    assert read_event(shared_events) == {"type":"drive.shared_changed","data":{"workspace":managed_id}}
+
     renamed = request(managed_url, admin, {"revision":1,"name":" Renamed workspace ","membership":[]}, method="PATCH")
     assert renamed["workspace"]["name"] == "Renamed workspace" and renamed["workspace"]["revision"] == 2
     request(managed_url+"/entries", muted, status=404)
+    assert shared_events.read(1) == b""
     request(managed_url, admin, {"revision":2,"membership":[
         {"kind":"group","principal":group["id"],"access":"write"}]}, method="PATCH")
     request(group_url, admin, {"members":[drive_user["id"],muted_member["id"]]}, method="PATCH")
