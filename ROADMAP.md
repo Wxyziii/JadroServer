@@ -12,3 +12,6 @@ For the owner priorities, family/mobile release sequence and deferred feature pr
 | 5. Games | Cross-host ARK transfers, SteamCMD and templates for Minecraft Java/Bedrock, Unturned, Rust, CS2, Terraria and Valheim | Restore and transfer test worlds across isolated hosts |
 | 6. Admin and development | Authorized service, process, log, SMART, package, network, firewall, power and terminal jobs. Scoped GitHub, repo, dev container and build/deploy support | Least privilege and audit checks |
 | 7. OpenRouter | Provider interface, model discovery, fail-closed free models, limits, usage and approved structured tool proposals | No paid fallback in free mode. Changes require authorized approval. |
+
+Current status per feature, with evidence, is tracked in the JadroWorkspace roadmap
+([ROADMAP.md](https://github.com/Wxyziii/JadroWorkspace/blob/main/ROADMAP.md), private).
