@@ -16,4 +16,6 @@ Cross-repository status, the evidence-based roadmap, agent handoffs, skills and 
 MCP server live in the private [JadroWorkspace](https://github.com/Wxyziii/JadroWorkspace) repository. Check its feature matrix and
 handoffs before starting a milestone; record client-facing contract changes there after merge.
 This file stays authoritative for JadroServer code. Agents prepare production deployments; the
-owner authorizes and runs them.
+owner authorizes and runs them. Merging follows the JadroWorkspace
+[merge policy](https://github.com/Wxyziii/JadroWorkspace/blob/main/docs/development/merge-policy.md): `./jadro pr merge` checks CI, reviews, conflicts, concurrent work and risk;
+security-sensitive changes need the other agent's review, critical ones the owner. A merge is not a deployment.
