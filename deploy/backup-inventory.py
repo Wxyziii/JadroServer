@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Publish a bounded, path-free snapshot inventory for the Core API."""
 import datetime
-import grp
 import json
 import os
 from pathlib import Path
@@ -82,6 +81,8 @@ def append_history(status_dir):
 
 
 def write_record(status_dir, name, record):
+    import grp  # Only the Ubuntu publisher needs Unix group lookup.
+
     fd, filename = tempfile.mkstemp(prefix=f".{name}.", dir=status_dir)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as output:
