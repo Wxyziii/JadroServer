@@ -24,6 +24,7 @@ trap cleanup EXIT
 umask 077
 apt-get update -qq
 apt-get install -y -qq restic sqlite3
+python3 -m unittest discover -s scripts -p test_backup_restic.py
 bash deploy/install.sh --fresh-host stage-a "$workspace/target/release"
 [[ "$(stat -c %a /opt/jadro)" == 755 ]]
 bash deploy/install.sh --fresh-host stage-a "$workspace/target/release"
