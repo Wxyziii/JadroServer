@@ -14,6 +14,24 @@ import tempfile
 import time
 
 
+def backup_id(lines):
+    """Accept one Restic backup summary, including older short snapshot IDs."""
+    result = None
+    for line in lines:
+        message = json.loads(line)
+        if message.get("message_type") != "summary":
+            continue
+        value = message.get("snapshot_id")
+        if result is not None or not isinstance(value, str) or not re.fullmatch(
+            r"[0-9a-f]{8}(?:[0-9a-f]{56})?", value
+        ):
+            raise ValueError("Invalid Restic backup summary")
+        result = value
+    if result is None:
+        raise ValueError("Missing Restic backup summary")
+    return result
+
+
 def publish(mount, status_dir, retention):
     with subprocess.Popen(
         ["restic", "snapshots", "--json", "--tag", "jadro", "--latest", "64"],
@@ -100,7 +118,9 @@ def requested_retention():
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "append-history":
+    if sys.argv[1] == "backup-id":
+        print(backup_id(sys.stdin.buffer))
+    elif sys.argv[1] == "append-history":
         append_history(sys.argv[2])
     elif sys.argv[1] == "requested-retention":
         requested_retention()
