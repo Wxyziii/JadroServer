@@ -1,7 +1,6 @@
 syntax = "proto3";
 package jadro.agent.v1;
 
-// Directory invalidations stay on private and shared Core WebSockets.
 // Drive file operations and search stay on Core HTTPS. AgentGateway carries machine telemetry and jobs.
 service AgentGateway {
   rpc Enroll(Enrollment) returns (Identity);
@@ -110,3 +109,5 @@ message SmartDisk {
   optional uint64 power_on_hours = 5;
   optional uint64 media_errors = 6;
 }
+
+// Directory invalidations stay on private and shared Core WebSockets.
