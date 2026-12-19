@@ -83,7 +83,7 @@ def smb(account, command, *, denied=False, legacy=False):
     if rejected != denied or (denied and not legacy and not any(
         reason in transcript for reason in (b"NT_STATUS_ACCESS_DENIED", b"NT_STATUS_LOGON_FAILURE",
             b"NT_STATUS_OBJECT_NAME_NOT_FOUND", b"NT_STATUS_ACCOUNT_DISABLED",
-            b"NT_STATUS_OBJECT_PATH_NOT_FOUND", b"NT_STATUS_MEDIA_WRITE_PROTECTED")
+            b"NT_STATUS_OBJECT_PATH_NOT_FOUND", b"NT_STATUS_STOPPED_ON_SYMLINK", b"NT_STATUS_MEDIA_WRITE_PROTECTED")
     )):
         raise RuntimeError(f"Unexpected result for {command}: {p.returncode}, "
                            f"{p.stdout[-300:]!r} {p.stderr[-300:]!r}")
