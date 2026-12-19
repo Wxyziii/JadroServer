@@ -45,7 +45,8 @@ follow symlinks = no
 wide links = no
 """)
 os.chdir(base)
-Path("/run/samba").mkdir(exist_ok=True, mode=0o755)
+Path("/run/samba").mkdir(exist_ok=True)
+Path("/run/samba").chmod(0o755)
 
 
 def run(*args, **kw):
@@ -76,7 +77,14 @@ def smb(account, command, *, denied=False, legacy=False):
         "--client-protection=encrypt"]
     p = subprocess.run(["smbclient", "//127.0.0.1/Family", *auth, *protocol, "-c", command],
                        timeout=45, capture_output=True)
-    if (p.returncode != 0) != denied:
+    # Some smbclient commands (notably del) return zero on server rejection.
+    transcript = p.stdout + p.stderr
+    rejected = p.returncode != 0 or b"NT_STATUS_" in transcript
+    if rejected != denied or (denied and not legacy and not any(
+        reason in transcript for reason in (b"NT_STATUS_ACCESS_DENIED", b"NT_STATUS_LOGON_FAILURE",
+            b"NT_STATUS_OBJECT_NAME_NOT_FOUND", b"NT_STATUS_ACCOUNT_DISABLED",
+            b"NT_STATUS_OBJECT_PATH_NOT_FOUND", b"NT_STATUS_MEDIA_WRITE_PROTECTED")
+    )):
         raise RuntimeError(f"Unexpected result for {command}: {p.returncode}, "
                            f"{p.stdout[-300:]!r} {p.stderr[-300:]!r}")
 
