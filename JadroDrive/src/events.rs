@@ -9,13 +9,16 @@ use axum::{
 
 pub(crate) async fn stream<A: DriveAuth>(
     State(state): State<DriveState<A>>,
+    axum::extract::Query(options): axum::extract::Query<crate::directory_watch::Options>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Api<Response> {
     let (drive, actor) = state.access(&headers).await?;
     let mut receiver = drive.transfers.subscribe();
+    let mut watch = options.start(&drive, &actor).await?;
     Ok(ws.max_message_size(1024).max_frame_size(1024).on_upgrade(move |mut socket| async move {
         let mut check = tokio::time::interval(Duration::from_secs(5));
+        check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 incoming = socket.recv() => match incoming {
@@ -24,6 +27,16 @@ pub(crate) async fn stream<A: DriveAuth>(
                 },
                 _ = check.tick() => {
                     if !matches!(state.auth.operator_id(&headers).await, Ok(ref id) if id == &actor) { break; }
+                    match crate::directory_watch::changed(&mut watch,&drive,&actor).await {
+                        Ok(false)=>{},
+                        Err(_)=>break,
+                        Ok(true)=>{
+                            if !matches!(state.auth.operator_id(&headers).await, Ok(ref id) if id == &actor) {break;}
+                            let frame=serde_json::json!({"type":"drive.directory_changed","data":{}});
+                            if !matches!(tokio::time::timeout(Duration::from_secs(5),
+                                socket.send(Message::Text(frame.to_string().into()))).await,Ok(Ok(()))) {break;}
+                        }
+                    }
                 },
                 result = receiver.recv() => match result {
                     Ok((owner,event)) if owner == actor => {

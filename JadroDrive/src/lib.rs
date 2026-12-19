@@ -2,6 +2,7 @@
 
 mod archive;
 mod directory_transfer;
+mod directory_watch;
 mod error;
 mod events;
 mod jobs;

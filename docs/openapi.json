@@ -5122,7 +5122,7 @@
       ],
       "get": {
         "operationId": "streamDriveEvents",
-        "description": "Authenticated WebSocket upgrade. See drive.md for event payloads and reconciliation.",
+        "description": "Authenticated WebSocket upgrade. See drive.md for event payloads and reconciliation. With watch, changes invalidate the selected directory through drive.directory_changed. Scan errors close the stream. Refresh on reconnect.",
         "tags": [
           "Jadro Drive"
         ],
@@ -5132,14 +5132,39 @@
           },
           "default": {
             "description": "Request failed. Use the HTTP status for filesystem, authorization and input failures."
+          },
+          "400": {
+            "description": "Unsafe relative path"
+          },
+          "404": {
+            "description": "Workspace or directory unavailable"
+          },
+          "413": {
+            "description": "Directory exceeds scan limit"
+          },
+          "429": {
+            "description": "Watch or operation limit reached"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "watch",
+            "in": "query",
+            "required": false,
+            "allowEmptyValue": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "description": "Existing relative directory to monitor for metadata changes, empty for root. Requires drive.directoryWatch. Omit to keep the original stream."
+          }
+        ]
       }
     },
     "/v1/drive/shared/{workspace}/events": {
       "get": {
         "operationId": "subscribeSharedDriveChanges",
-        "description": "WebSocket invalidation events for a workspace the operator can read. Events have type drive.shared_changed and data.workspace; refresh through REST. No replay.",
+        "description": "WebSocket invalidation events for a workspace the operator can read. Events have type drive.shared_changed and data.workspace; refresh through REST. No replay. With watch, changes invalidate the selected directory through drive.shared_changed. Scan errors close the stream. Refresh on reconnect.",
         "parameters": [
           {
             "name": "workspace",
@@ -5149,6 +5174,17 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "watch",
+            "in": "query",
+            "required": false,
+            "allowEmptyValue": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "description": "Existing relative directory to monitor for metadata changes, empty for root. Requires drive.directoryWatch. Omit to keep the original stream."
           }
         ],
         "responses": {
@@ -5162,7 +5198,16 @@
             "description": "Drive access required"
           },
           "404": {
-            "description": "Workspace unavailable to the operator"
+            "description": "Workspace or directory unavailable"
+          },
+          "400": {
+            "description": "Unsafe relative path"
+          },
+          "413": {
+            "description": "Directory exceeds scan limit"
+          },
+          "429": {
+            "description": "Watch or operation limit reached"
           }
         }
       }

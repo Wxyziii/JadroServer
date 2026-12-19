@@ -76,3 +76,26 @@ The host-managed registry accepts top-level shared_groups and shared_workspaces 
 Shared workspaces use distinct storage and a shared quota, independent from private files. Shared writes use the same workspace lock and established no-overwrite publication. The API supports listing, search, usage, ranged download, previews, thumbnails, file copies, moves, and Recycle Bin restoration. The direct file creation route remains limited to 4 MiB. Resumable uploads can reserve up to 10 GiB within the shared quota and are visible and mutable only to their original writer. Shared writes emit operator and workspace IDs to the Core journal. Existing private transfer, purge, SMB and Syncthing paths have their own configuration.
 
 To queue a file or directory copy within a shared workspace, set workspace to its UUID on POST /v1/drive/transfer-jobs and use that workspace’s assigned volume for both ends. Write access is required at submission, during processing and before the worker enters publication. The queue uses the shared quota and workspace write lock. Job history remains scoped to the submitting operator and is hidden if write access is removed. Background moves and transfers to other workspaces require separate support.
+
+## External changes in the open directory
+
+For accounts with drive.directoryWatch, connect to the private or shared events
+WebSocket with an optional URL-encoded watch query, for example
+`/v1/drive/events?watch=Family%2FPhotos` or
+`/v1/drive/shared/{workspace}/events?watch=` for the shared root. Use the same
+session and volume as the directory listing. Connect before listing. Replace
+the subscription on navigation. Omit watch for the original event stream.
+
+Core compares direct child names, file types, sizes and modification times at
+five-second intervals. The private event is
+`{"type":"drive.directory_changed","data":{}}`. Shared clients receive the
+existing drive.shared_changed event. Invalidate and refetch through authorized
+REST routes on receipt and after reconnect. Coalesce duplicate hints from API
+writes. No names or contents are sent. An inaccessible or deleted directory can
+close the stream. Reconcile its parent and retry with backoff.
+
+The limit is 64 watched sockets per Core, two simultaneous scans and 50,000
+entries per directory. Watch only the open directory. Deep changes, transient
+writes between scans and replacements with identical metadata may go undetected.
+This mechanism does not synchronize SMB locks, implement a change journal or
+trigger a full photo index. The existing photo indexer runs separately.

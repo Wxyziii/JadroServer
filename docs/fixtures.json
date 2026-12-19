@@ -1,4 +1,14 @@
 {
+  "directoryInvalidation": {
+    "type": "drive.directory_changed",
+    "data": {}
+  },
+  "sharedDirectoryInvalidation": {
+    "type": "drive.shared_changed",
+    "data": {
+      "workspace": "00000000-0000-4000-8000-000000000092"
+    }
+  },
   "event": {
     "type": "job.updated",
     "machine_id": "00000000-0000-4000-8000-000000000001",
