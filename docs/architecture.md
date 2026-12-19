@@ -36,3 +36,33 @@ Core runs embedded SQLx migrations, enables WAL and foreign keys and sets a five
 ## ADR 3 · Typed job boundary
 
 The only job implementation reads system data using sysinfo. Job input carries no program or argument list. Disruptive jobs need action-specific idempotency and narrowly scoped privileges. HomeOps informed the planned temporary-upload, recycle and bounded-listing design. Its path-based resolver needs review before use with concurrent Samba and Syncthing writers. The archived portal and HomeOps informed migration and service layout.
+
+## ADR 4 · Network shares and identity mapping
+
+Phase one persists disabled share definitions. One managed workspace maps to at
+most one definition. Core owns administrator authorization, revisions and audit.
+The workspace supplies the volume, owner, user/group ACL and quota. No client path,
+Samba directive or password enters this model. Existing host-managed exports
+remain outside this inventory. Migration 24 is additive. Before deploying, stop
+writers and verify a database backup. Roll back the binary and compatible
+pre-migration database together with Core stopped, retaining the new database,
+WAL and SHM separately for reconciliation.
+
+Proposed activation boundary, pending independent review and staging
+
+* Use a restricted host helper to map active Jadro operator IDs to unique
+  non-login Unix identities and Samba passdb credentials. Use separate SMB
+  passwords. Never reuse a bearer token or derive a password from an API login.
+  Recheck group membership and effective Drive authorization at activation.
+  Disconnect sessions on revocation and fail closed if identity refresh fails.
+* Publish only verified workspace files roots under an approved mount UUID.
+  Reject overlapping parent exports, aliases, symlinks, hard links and nested
+  mounts. Restrict protected content at both the Drive and filesystem layers.
+  Credentials protect access. Disk encryption is a separate host decision.
+* Require SMB 3 signing and encryption, explicit nonempty valid users, no guests
+  and explicit LAN and tailnet interfaces and firewall rules. Validate with
+  testparm before atomic installation. Keep a last-known-good configuration and
+  reconcile effective sessions and grants after reload or rollback.
+* Block writes until the common quota policy in drive-project-quotas.md, lock
+  coordination, external change delivery and recovery drills pass. The definition
+  alone confers no access. Activation and credential lifecycle are separate gates.

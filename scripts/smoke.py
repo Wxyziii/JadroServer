@@ -541,6 +541,28 @@ def smoke(directory, binaries, stack):
     managed = request(shared, admin, workspace_spec, status=201)
     managed_id = managed["workspace"]["id"]
     managed_url = shared + "/" + managed_id
+    shares = "/v1/shares"
+    spec = {"workspace":managed_id, "name":"Family_Photos", "read_only":True}
+    assert "shares.definitions" in request("/v1/account", admin)["capabilities"]
+    request(shares, status=401)
+    request(shares, drive_token, status=403)
+    request(shares, muted, spec, status=403)
+    request(shares, admin, spec | {"name":"../unsafe"}, status=400)
+    request(shares, admin, spec | {"path":"/"}, status=422, raw=True)
+    request(shares, admin, spec | {"password":"invalid"}, status=422, raw=True)
+    definition = request(shares, admin, spec, status=201)
+    share_url = shares + "/" + definition["id"]
+    assert definition["state"] == "disabled" and definition["quota_bytes"] == 32
+    assert request(share_url, admin) == definition
+    inventory = request(shares, admin)
+    assert inventory["shares"] == [definition] and not inventory["capabilities"]["apply"]
+    request(shares, admin, spec, status=409)
+    request(share_url, drive_token, {"revision":1,"name":"bad"}, method="PATCH", status=403)
+    changed = request(share_url, admin, {"revision":1,"read_only":False}, method="PATCH")
+    assert changed["revision"] == 2 and not changed["read_only"] and changed["state"] == "disabled"
+    request(share_url, admin, {"revision":1,"name":"stale"}, method="PATCH", status=409)
+    request(share_url+"?revision=1", admin, method="DELETE", status=409)
+    request(share_url+"?revision=2", muted, method="DELETE", status=403)
     assert request(managed_url, admin) == managed
     assert request(shared+"/admin", admin)["items"] == [managed["workspace"]]
     assert request(shared, drive_token)["items"][0]["owned"] is True
@@ -563,6 +585,13 @@ def smoke(directory, binaries, stack):
     request(managed_url+"/entries", muted, status=404)
     request(managed_url+"?revision=2", admin, status=409, method="DELETE")
     request(managed_url+"?revision=3", admin, status=204, method="DELETE")
+    assert request(share_url, admin)["state"] == "archived"
+    request(share_url, admin, {"revision":2,"name":"revive"}, method="PATCH", status=409)
+    request(share_url+"?revision=2", admin, method="DELETE", status=204)
+    request(share_url, admin, status=404)
+    request(shares, admin, spec, status=409)
+    assert {"drive.share.created","drive.share.updated","drive.share.deleted"} <= {
+        row["action"] for row in request("/v1/audit?order=desc&limit=50", admin)["items"]}
     assert (drive_root/"users"/("shared-"+managed_id)/"files"/"preserved").is_dir()
     assert request(managed_url, admin)["workspace"]["archived_at"] is not None
     assert request(shared, drive_token)["items"] == []

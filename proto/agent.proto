@@ -1,6 +1,8 @@
 syntax = "proto3";
 package jadro.agent.v1;
 
+// Network share definitions are Core HTTPS metadata only. No Agent RPC or credentials.
+
 // Drive file operations and search stay on Core HTTPS. AgentGateway carries machine telemetry and jobs.
 service AgentGateway {
   rpc Enroll(Enrollment) returns (Identity);

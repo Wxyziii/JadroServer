@@ -22,10 +22,10 @@ use crate::{
 const MAX_MANAGED: i64 = 1024;
 
 #[derive(Clone)]
-struct Admin {
-    drive: Option<Drives>,
-    identity: Identity,
-    db: SqlitePool,
+pub(crate) struct Admin {
+    pub(crate) drive: Option<Drives>,
+    pub(crate) identity: Identity,
+    pub(crate) db: SqlitePool,
 }
 
 #[derive(FromRow, Serialize)]
@@ -332,6 +332,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>(
     db: SqlitePool,
 ) -> Router<S> {
     Router::new()
+        .merge(crate::network_shares::routes())
         .route("/v1/drive/shared", post(create))
         .route("/v1/drive/shared/admin", get(list))
         .route(

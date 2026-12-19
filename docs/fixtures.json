@@ -849,5 +849,27 @@
     "data": {
       "workspace": "76ba8603-85ac-47ce-8394-e6ee9975431d"
     }
+  },
+  "networkShareInventory": {
+    "shares": [
+      {
+        "id": "00000000-0000-4000-8000-000000000091",
+        "workspace": "00000000-0000-4000-8000-000000000092",
+        "owner": "00000000-0000-4000-8000-000000000093",
+        "name": "Family_Photos",
+        "volume": "primary",
+        "quota_bytes": 10737418240,
+        "read_only": true,
+        "revision": 1,
+        "state": "disabled"
+      }
+    ],
+    "capabilities": {
+      "definitions": true,
+      "apply": false,
+      "credentials": false,
+      "sessions": false,
+      "write": false
+    }
   }
 }

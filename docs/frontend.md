@@ -104,3 +104,29 @@ The drive.manageWorkspaces administrator capability advertises managed shared wo
 The backups.schedule account capability advertises GET and PUT /v1/backups/schedule. The administrator sends policy with hour_utc, minute_utc and weekdays. Sunday is 0. Send an explicit null policy to remove the managed override and return to the host calendar. A 202 acknowledges the request. Poll the GET endpoint until the requested policy is applied. A pending policy leaves the applied value visible. Existing timer jitter and missed-run behavior continue to apply.
 
 The drive.sharedEvents capability advertises WSS /v1/drive/shared/{workspace}/events with the existing session authentication. The drive.shared_changed message contains data.workspace and asks the client to refresh that workspace over REST. It covers committed file and folder operations, upload completion, successful background transfers, and Recycle Bin changes. On reconnect, refresh from REST before applying hints. Core rechecks workspace access on delivery and at intervals of five seconds. These events carry no paths, upload IDs, or actor details.
+
+## Network share definitions (R16)
+
+Check GET /v1/account for shares.definitions before showing the administrative
+editor. Older releases omit this capability. Use the existing admin session and
+browser CSRF rules. GET /v1/shares lists managed definitions only. The fixture
+networkShareInventory in docs/fixtures.json is deterministic. Do not present this
+as the inventory of host-configured Samba exports or assume SMB connectivity.
+The apply, credentials, sessions and write flags are false. Keep those actions
+hidden. No WebSocket frame or Agent RPC is added. Refresh after each mutation.
+
+POST /v1/shares accepts an existing managed workspace ID and returns 201.
+
+```json
+{"name":"Family_Photos","workspace":"00000000-0000-4000-8000-000000000092","read_only":true}
+```
+
+GET /v1/shares/{id} returns the definition. PATCH accepts a revision and at least
+one change, for example `{"revision":1,"name":"Family_Archive"}`. read_only is
+requested policy only. State remains disabled until a separate activation feature
+ships. Archived workspaces cannot be edited. DELETE /v1/shares/{id}?revision=2
+returns 204 and preserves the workspace and files. At 409 refresh both the
+definition and the workspace before retrying. Check 401/403 before displaying
+administrative data. Schema errors may return plain text. Never submit passwords.
+Use GET /v1/audit to inspect drive.share.created, drive.share.updated and
+drive.share.deleted by definition ID. See docs/openapi.json for request limits.
