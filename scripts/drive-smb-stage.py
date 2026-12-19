@@ -22,7 +22,7 @@ for parent in (files.parent, files.parent.parent):
 config = base / "smb.conf"
 config.write_text(f"""[global]
 server role = standalone server
-interfaces = lo
+interfaces = 127.0.0.1/8
 bind interfaces only = yes
 hosts allow = 127.0.0.1
 smb ports = 445
@@ -45,6 +45,7 @@ follow symlinks = no
 wide links = no
 """)
 os.chdir(base)
+Path("/run/samba").mkdir(exist_ok=True, mode=0o755)
 
 
 def run(*args, **kw):
@@ -82,8 +83,8 @@ def smb(account, command, *, denied=False, legacy=False):
 
 @contextmanager
 def server():
-    proc = subprocess.Popen(["smbd", "--foreground", "--no-process-group", "-s", config],
-                            start_new_session=True)
+    proc = subprocess.Popen(["smbd", "--foreground", "--debug-stdout", "--no-process-group", "-s", config],
+                            stdin=subprocess.PIPE, start_new_session=True)
     try:
         for _ in range(80):
             if proc.poll() is not None:
