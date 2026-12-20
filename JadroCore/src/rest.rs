@@ -494,16 +494,20 @@ async fn enqueue(
 ) -> Api<(StatusCode, Json<Value>)> {
     let id = Uuid::new_v4().to_string();
     let mut tx = core.db.begin_with("BEGIN IMMEDIATE").await?;
-    let templates: String = sqlx::query_scalar("SELECT docker_templates FROM machines WHERE id=?")
-        .bind(machine)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let (templates, pause_resume): (String, bool) =
+        sqlx::query_as("SELECT docker_templates,docker_pause_resume FROM machines WHERE id=?")
+            .bind(machine)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let workload_action = if let Some((operation, template)) = workload {
         let templates: Vec<String> = serde_json::from_str(&templates)
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
         if !templates.iter().any(|candidate| candidate == template) {
             return Err(ApiError(StatusCode::NOT_FOUND));
+        }
+        if operation.requires_pause_resume() && !pause_resume {
+            return Err(ApiError(StatusCode::CONFLICT));
         }
         Some(format!("docker:{}:{template}", operation.name()))
     } else {
@@ -550,16 +554,16 @@ async fn list_workloads(
     headers: HeaderMap,
 ) -> Api<Json<Value>> {
     core.identity.admin(&headers).await?;
-    let templates: String = sqlx::query_scalar("SELECT docker_templates FROM machines WHERE id=?")
-        .bind(&machine)
-        .fetch_optional(&core.db)
-        .await?
-        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let (templates, pause_resume): (String, bool) =
+        sqlx::query_as("SELECT docker_templates,docker_pause_resume FROM machines WHERE id=?")
+            .bind(&machine)
+            .fetch_optional(&core.db)
+            .await?
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let templates: Vec<String> = serde_json::from_str(&templates)
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-    Ok(Json(
-        json!({"templates":templates,"operations":Operation::ALL}),
-    ))
+    let operations: Vec<_> = Operation::supported(pause_resume).collect();
+    Ok(Json(json!({"templates":templates,"operations":operations})))
 }
 
 #[derive(Deserialize)]
@@ -800,5 +804,37 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(state, "succeeded");
+        let unsupported = enqueue(
+            &core,
+            "node-a",
+            "operator",
+            Some((Operation::Pause, "example")),
+        )
+        .await;
+        assert!(matches!(unsupported, Err(ApiError(StatusCode::CONFLICT))));
+        let mut upgraded = request(&first);
+        upgraded.get_mut().docker_pause_resume = true;
+        core.poll(upgraded).await.unwrap();
+        let (_, queued) = enqueue(
+            &core,
+            "node-a",
+            "operator",
+            Some((Operation::Pause, "example")),
+        )
+        .await
+        .unwrap();
+        assert!(
+            core.poll(request(&first))
+                .await
+                .unwrap()
+                .into_inner()
+                .job_id
+                .is_empty()
+        );
+        let mut upgraded = request(&first);
+        upgraded.get_mut().docker_pause_resume = true;
+        let leased = core.poll(upgraded).await.unwrap().into_inner();
+        assert_eq!(leased.job_id, queued["id"]);
+        assert_eq!(leased.action, "docker:pause:example");
     }
 }

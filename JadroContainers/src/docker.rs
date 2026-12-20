@@ -291,8 +291,13 @@ impl Docker {
             return Ok("Container already absent".into());
         }
         let id = id.context("template container is absent")?;
+        if operation.requires_pause_resume() {
+            return self
+                .set_paused(id, matches!(operation, Operation::Pause))
+                .await;
+        }
         let arguments: &[&str] = match operation {
-            Operation::Create => unreachable!(),
+            Operation::Create | Operation::Pause | Operation::Resume => unreachable!(),
             Operation::Start => &["container", "start", id],
             Operation::Stop => &["container", "stop", "--time", "8", id],
             Operation::Restart => &["container", "restart", "--time", "8", id],
@@ -309,6 +314,31 @@ impl Docker {
             ],
         };
         self.command(arguments, Duration::from_secs(18)).await
+    }
+
+    async fn set_paused(&self, id: &str, pause: bool) -> Result<String> {
+        #[derive(Deserialize)]
+        struct State {
+            #[serde(rename = "Running")]
+            running: bool,
+            #[serde(rename = "Paused")]
+            paused: bool,
+        }
+
+        let state = self
+            .command(
+                &["container", "inspect", "--format", "{{json .State}}", id],
+                Duration::from_secs(5),
+            )
+            .await?;
+        let state: State = serde_json::from_str(&state)?;
+        ensure!(state.running, "template container is not running");
+        if state.paused != pause {
+            let command = if pause { "pause" } else { "unpause" };
+            self.command(&["container", command, id], Duration::from_secs(12))
+                .await?;
+        }
+        Ok(serde_json::json!({"paused": pause}).to_string())
     }
 
     async fn compose_create(

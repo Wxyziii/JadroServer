@@ -133,6 +133,7 @@ impl agent_gateway_server::AgentGateway for Core {
         {
             return Err(Status::invalid_argument("invalid Docker templates"));
         }
+        let pause_resume = report.docker_pause_resume && !docker_templates.is_empty();
         docker_templates.sort_unstable();
         docker_templates.dedup();
         let template_json = serde_json::to_string(&docker_templates)
@@ -239,13 +240,18 @@ impl agent_gateway_server::AgentGateway for Core {
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(rpc_error)?;
-        sqlx::query("UPDATE machines SET docker_templates=? WHERE id=? AND docker_templates!=?")
-            .bind(&template_json)
-            .bind(&machine)
-            .bind(&template_json)
-            .execute(&mut *tx)
-            .await
-            .map_err(rpc_error)?;
+        sqlx::query(
+            "UPDATE machines SET docker_templates=?,docker_pause_resume=?
+                    WHERE id=? AND (docker_templates!=? OR docker_pause_resume!=?)",
+        )
+        .bind(&template_json)
+        .bind(pause_resume)
+        .bind(&machine)
+        .bind(&template_json)
+        .bind(pause_resume)
+        .execute(&mut *tx)
+        .await
+        .map_err(rpc_error)?;
         let mut notifications = Vec::new();
         if offline_at.is_some() {
             sqlx::query("UPDATE machines SET offline_at=NULL WHERE id=?")
@@ -333,11 +339,13 @@ impl agent_gateway_server::AgentGateway for Core {
                 AND (workload_action IS NULL OR EXISTS (
                     SELECT 1 FROM json_each(?) WHERE workload_template=value
                 ))
+                AND (? OR (coalesce(workload_action,'') NOT LIKE 'docker:pause:%'
+                    AND coalesce(workload_action,'') NOT LIKE 'docker:resume:%'))
                 ORDER BY created_at,id LIMIT 1
              ) AND NOT EXISTS (
                 SELECT 1 FROM jobs WHERE machine_id=? AND state='running' AND lease_until>unixepoch()
              ) RETURNING id, coalesce(workload_action,action)"
-        ).bind(&lease).bind(&machine).bind(&template_json).bind(&machine).fetch_optional(&mut *tx).await.map_err(rpc_error)?;
+        ).bind(&lease).bind(&machine).bind(&template_json).bind(pause_resume).bind(&machine).fetch_optional(&mut *tx).await.map_err(rpc_error)?;
         if let Some((id, _)) = &job {
             audit(&mut tx, &machine, "job.leased", id)
                 .await

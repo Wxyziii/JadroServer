@@ -100,6 +100,7 @@ async fn main() -> Result<()> {
             }
         }
         let mut report = sampler.report().await;
+        report.docker_pause_resume = docker.is_some();
         report.docker_templates = docker.as_ref().map(Docker::names).unwrap_or_default();
         match client.poll(authenticated(report, &credential)).await {
             Ok(response) => {
