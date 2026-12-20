@@ -8,6 +8,62 @@ use subtle::ConstantTimeEq;
 use tonic::{Request, Response as RpcResponse, Status};
 use uuid::Uuid;
 
+fn validate_inventory(
+    snapshot: jadro_protocol::wire::ContainerInventory,
+    templates: &[String],
+) -> Result<String, Status> {
+    let invalid = || Status::invalid_argument("invalid container inventory");
+    if snapshot.entries.len() > 32
+        || (!snapshot.available && !snapshot.entries.is_empty())
+        || (snapshot.available && snapshot.entries.len() != templates.len())
+    {
+        return Err(invalid());
+    }
+    let mut rows = std::collections::BTreeMap::new();
+    let mut bindings = std::collections::BTreeSet::new();
+    for row in snapshot.entries {
+        if templates.binary_search(&row.template).is_err()
+            || !matches!(row.engine.as_str(), "docker" | "compose")
+            || !matches!(
+                row.state.as_str(),
+                "created"
+                    | "running"
+                    | "paused"
+                    | "restarting"
+                    | "removing"
+                    | "exited"
+                    | "dead"
+                    | "unknown"
+                    | "absent"
+                    | "conflict"
+            )
+        {
+            return Err(invalid());
+        }
+        let game = match (row.edition.as_deref(), row.host_port) {
+            (None, None) => serde_json::Value::Null,
+            (Some("java" | "bedrock"), Some(port))
+                if (1024..=65535).contains(&port) && row.engine == "docker" =>
+            {
+                let edition = row.edition.as_deref().expect("validated edition");
+                let transport = if edition == "java" { "tcp" } else { "udp" };
+                if !bindings.insert((transport, port)) {
+                    return Err(invalid());
+                }
+                serde_json::json!({"edition":edition,"host_port":port,
+                    "transport":transport,"bind":"loopback"})
+            }
+            _ => return Err(invalid()),
+        };
+        let template = row.template;
+        let value = serde_json::json!({"template":template,"engine":row.engine,"state":row.state,"game":game});
+        if rows.insert(template, value).is_some() {
+            return Err(invalid());
+        }
+    }
+    Ok(serde_json::json!({"available":snapshot.available,"items":rows.into_values().collect::<Vec<_>>()}).to_string())
+}
+
 fn rpc_error(error: sqlx::Error) -> Status {
     tracing::error!(%error, "agent database operation failed");
     Status::internal("database operation failed")
@@ -138,6 +194,10 @@ impl agent_gateway_server::AgentGateway for Core {
         docker_templates.dedup();
         let template_json = serde_json::to_string(&docker_templates)
             .map_err(|_| Status::internal("invalid Docker templates"))?;
+        let inventory = report
+            .container_inventory
+            .map(|snapshot| validate_inventory(snapshot, &docker_templates))
+            .transpose()?;
         let units = report.units;
         if units.len() > 16
             || units.iter().any(|unit| {
@@ -249,6 +309,18 @@ impl agent_gateway_server::AgentGateway for Core {
         .bind(&machine)
         .bind(&template_json)
         .bind(pause_resume)
+        .execute(&mut *tx)
+        .await
+        .map_err(rpc_error)?;
+        sqlx::query(
+            "UPDATE machines SET container_inventory=?,container_inventory_at=
+                    CASE WHEN ? IS NULL THEN NULL ELSE unixepoch() END
+                    WHERE id=? AND (? IS NOT NULL OR container_inventory IS NOT NULL)",
+        )
+        .bind(&inventory)
+        .bind(&inventory)
+        .bind(&machine)
+        .bind(&inventory)
         .execute(&mut *tx)
         .await
         .map_err(rpc_error)?;

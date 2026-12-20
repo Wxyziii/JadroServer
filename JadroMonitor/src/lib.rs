@@ -101,6 +101,7 @@ impl Sampler {
 
         Report {
             hardware: Some(hardware),
+            container_inventory: None,
             docker_pause_resume: false,
             docker_templates: Vec::new(),
             units: service_monitor::sample(&self.units).await,

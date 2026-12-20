@@ -852,5 +852,28 @@
   },
   "docker_pause_resume_job": {
     "operation": "pause"
+  },
+  "container_inventory": {
+    "status": "ready",
+    "observed_at": 1796515200,
+    "items": [
+      {
+        "template": "fixture-java",
+        "engine": "docker",
+        "state": "running",
+        "game": {
+          "edition": "java",
+          "bind": "loopback",
+          "host_port": 25575,
+          "transport": "tcp"
+        }
+      },
+      {
+        "template": "fixture-worker",
+        "engine": "compose",
+        "state": "absent",
+        "game": null
+      }
+    ]
   }
 }

@@ -91,6 +91,10 @@ pub(super) fn router(core: Core) -> Router {
         .route("/v1/machines/{machine}/notifications", get(notifications))
         .route("/v1/machines/{machine}/workloads", get(list_workloads))
         .route(
+            "/v1/machines/{machine}/workloads/inventory",
+            get(container_inventory),
+        )
+        .route(
             "/v1/machines/{machine}/workloads/{template}/jobs",
             post(queue_workload),
         )
@@ -566,6 +570,39 @@ async fn list_workloads(
     Ok(Json(json!({"templates":templates,"operations":operations})))
 }
 
+async fn container_inventory(
+    State(core): State<Core>,
+    Path(machine): Path<String>,
+    headers: HeaderMap,
+) -> Api<Json<Value>> {
+    core.identity.admin(&headers).await?;
+    let (record, observed_at, fresh): (Option<String>, Option<i64>, bool) = sqlx::query_as(
+        "SELECT container_inventory,container_inventory_at,
+             coalesce(container_inventory_at > unixepoch()-360,0)
+             FROM machines WHERE id=?",
+    )
+    .bind(&machine)
+    .fetch_optional(&core.db)
+    .await?
+    .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let Some(record) = record else {
+        return Ok(Json(
+            json!({"status":"unsupported","observed_at":null,"items":[]}),
+        ));
+    };
+    let record: Value =
+        serde_json::from_str(&record).map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+    let status = match (fresh, record["available"].as_bool()) {
+        (false, _) => "stale",
+        (true, Some(true)) => "ready",
+        (true, Some(false)) => "unavailable",
+        _ => return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR)),
+    };
+    Ok(Json(
+        json!({"status":status,"observed_at":observed_at,"items":record["items"]}),
+    ))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WorkloadInput {
@@ -836,5 +873,47 @@ mod tests {
         let leased = core.poll(upgraded).await.unwrap().into_inner();
         assert_eq!(leased.job_id, queued["id"]);
         assert_eq!(leased.action, "docker:pause:example");
+        let mut live = request(&first);
+        live.get_mut().container_inventory = Some(jadro_protocol::wire::ContainerInventory {
+            available: true,
+            entries: vec![jadro_protocol::wire::ManagedContainer {
+                template: "example".into(),
+                engine: "docker".into(),
+                state: "running".into(),
+                edition: Some("java".into()),
+                host_port: Some(25575),
+            }],
+        });
+        let mut invalid = live.get_ref().clone();
+        invalid.container_inventory.as_mut().unwrap().entries[0].template = "other".into();
+        let mut bad = request(&first);
+        *bad.get_mut() = invalid;
+        assert_eq!(
+            core.poll(bad).await.unwrap_err().code(),
+            tonic::Code::InvalidArgument
+        );
+        core.poll(live).await.unwrap();
+        let persisted: String =
+            sqlx::query_scalar("SELECT container_inventory FROM machines WHERE id='node-a'")
+                .fetch_one(&core.db)
+                .await
+                .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&persisted).unwrap()["items"][0]["game"]["transport"],
+            "tcp"
+        );
+        let unaffected: Option<String> =
+            sqlx::query_scalar("SELECT container_inventory FROM machines WHERE id='node-b'")
+                .fetch_one(&core.db)
+                .await
+                .unwrap();
+        assert!(unaffected.is_none());
+        core.poll(request(&first)).await.unwrap();
+        let removed: Option<String> =
+            sqlx::query_scalar("SELECT container_inventory FROM machines WHERE id='node-a'")
+                .fetch_one(&core.db)
+                .await
+                .unwrap();
+        assert!(removed.is_none());
     }
 }

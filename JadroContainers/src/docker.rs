@@ -137,6 +137,28 @@ impl Template {
     }
 }
 
+/// Sanitized row for a configured, locally approved template.
+pub struct ContainerRow {
+    pub template: String,
+    pub engine: &'static str,
+    pub state: &'static str,
+    pub edition: Option<&'static str>,
+    pub host_port: Option<u16>,
+}
+
+fn inventory_state(state: &str) -> &'static str {
+    match state {
+        "created" => "created",
+        "running" => "running",
+        "paused" => "paused",
+        "restarting" => "restarting",
+        "removing" => "removing",
+        "exited" => "exited",
+        "dead" => "dead",
+        _ => "unknown",
+    }
+}
+
 pub struct Docker {
     socket: String,
     templates: BTreeMap<String, Template>,
@@ -258,6 +280,84 @@ impl Docker {
 
     pub fn names(&self) -> Vec<String> {
         self.templates.keys().cloned().collect()
+    }
+
+    pub async fn inventory(&self) -> Result<Vec<ContainerRow>> {
+        let names = self
+            .templates
+            .keys()
+            .map(|name| format!("jadro-{name}"))
+            .collect::<Vec<_>>()
+            .join("|");
+        let filter = format!("name=^/({names})$");
+        let format = r#"{{.Names}} {{.ID}} {{.State}} {{.Label "org.jadro.template"}} {{.Label "org.jadro.fingerprint"}}"#;
+        let output = self
+            .command(
+                &[
+                    "container",
+                    "ls",
+                    "--all",
+                    "--no-trunc",
+                    "--filter",
+                    &filter,
+                    "--format",
+                    format,
+                ],
+                Duration::from_secs(5),
+            )
+            .await?;
+        let mut rows = BTreeMap::<&str, &[&str]>::new();
+        let fields: Vec<Vec<_>> = output
+            .lines()
+            .map(|line| line.split_whitespace().collect())
+            .collect();
+        for row in &fields {
+            if let Some(template) = row.first().and_then(|name| name.strip_prefix("jadro-")) {
+                ensure!(
+                    self.templates.contains_key(template),
+                    "unexpected inventory row"
+                );
+                ensure!(
+                    rows.insert(template, row).is_none(),
+                    "duplicate inventory row"
+                );
+            }
+        }
+        self.templates
+            .iter()
+            .map(|(name, template)| {
+                let state = if let Some(row) = rows.get(name.as_str()) {
+                    let fingerprint = jadro_common::digest(&serde_json::to_string(template)?);
+                    match row {
+                        [_, id, state, owner, metadata]
+                            if *owner == name
+                                && *metadata == fingerprint
+                                && id.len() == 64
+                                && id.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+                        {
+                            inventory_state(state)
+                        }
+                        _ => "conflict",
+                    }
+                } else {
+                    "absent"
+                };
+                Ok(ContainerRow {
+                    template: name.clone(),
+                    engine: if template.engine.is_container() {
+                        "docker"
+                    } else {
+                        "compose"
+                    },
+                    state,
+                    edition: template.minecraft.as_ref().map(|game| match game.edition {
+                        Edition::Java => "java",
+                        Edition::Bedrock => "bedrock",
+                    }),
+                    host_port: template.minecraft.as_ref().map(|game| game.host_port),
+                })
+            })
+            .collect()
     }
 
     pub async fn execute(&self, operation: Operation, template_id: &str) -> Result<String> {

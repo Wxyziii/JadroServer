@@ -31,3 +31,21 @@ already in the requested state. Containers that are absent or stopped fail the
 job. The result contains JSON with a paused boolean. Job updates use the existing
 WebSocket frame. Refresh inspect after the job succeeds. Pause freezes the game
 process and does not replace a graceful stop or world backup.
+
+### Per-machine inventory
+
+GET /v1/machines/{machine}/workloads/inventory is administrator-only. It returns
+the latest bounded inventory from that Agent. Each row identifies one approved
+template, its engine and observed state. Minecraft rows also show edition and
+the configured loopback host port and transport. The Agent checks ownership and
+the template fingerprint before reporting a container as managed. A name
+collision or mismatched fingerprint reports conflict. The response contains no
+host paths, container environment or credentials.
+
+Poll until the inventory is ready after connecting or after a job finishes.
+Treat unsupported as an older Agent or a machine with workloads disabled.
+Unavailable means the Agent reported a failed Docker scan. Stale means the last
+snapshot is over six minutes old. Keep stale rows visibly marked and never
+infer absence from unavailable data. Existing job.updated events can trigger a
+refresh, but a snapshot may arrive on the following Agent poll. See the
+container_inventory fixture for the app response shape.

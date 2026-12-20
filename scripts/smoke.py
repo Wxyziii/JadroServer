@@ -719,12 +719,22 @@ def smoke(directory, binaries, stack):
     request(permission, admin, {"enabled":True}, method="PUT", status=204)
     assert request("/v1/drive/entries", drive_token)["items"]
     assert request(photos, drive_token) == expected_photos
+    inventory_url = path + "/workloads/inventory"
+    request(inventory_url, operator["token"], status=403)
+    if not docker_image:
+        assert request(inventory_url, admin) == {"status":"unsupported","observed_at":None,"items":[]}
     if docker_image:
         workloads = path + "/workloads"
         def advertised():
             return request(workloads, admin)["templates"] == sorted(definitions)
 
         wait(advertised)
+        def inventory_contains(template, state):
+            response = request(inventory_url, admin)
+            return (response["status"] == "ready" and response["observed_at"] is not None
+                    and any(row["template"] == template and row["state"] == state
+                            for row in response["items"]))
+        wait(lambda: inventory_contains("test-pause", "absent"))
         request(workloads, operator["token"], status=403)
         request(workloads + "/missing/jobs", admin, {"operation": "create"}, status=404)
         def docker_job(operation, template="test-pause"):
@@ -746,9 +756,11 @@ def smoke(directory, binaries, stack):
         for _ in range(2):
             assert json.loads(docker_job("pause")) == {"paused": True}
         assert json.loads(docker_job("inspect"))["Paused"]
+        wait(lambda: inventory_contains("test-pause", "paused"))
         for _ in range(2):
             assert json.loads(docker_job("resume")) == {"paused": False}
         assert not json.loads(docker_job("inspect"))["Paused"]
+        wait(lambda: inventory_contains("test-pause", "running"))
         docker_job("stats")
         docker_job("logs")
         docker_job("restart")
@@ -767,6 +779,13 @@ def smoke(directory, binaries, stack):
                 docker_job("create", template)
                 docker_job("start", template)
                 assert json.loads(docker_job("inspect", template))["Running"]
+                wait(lambda: inventory_contains(template, "running"))
+                row = next(row for row in request(inventory_url, admin)["items"]
+                           if row["template"] == template)
+                assert row["game"] == {
+                    "edition": edition, "host_port": int(outside),
+                    "transport": inner.split("/")[1], "bind": "loopback",
+                }
                 config = subprocess.check_output(
                     ["docker", "--host", "unix://" + os.environ["JADRO_DOCKER_SOCKET"],
                      "inspect", name], text=True, timeout=10)

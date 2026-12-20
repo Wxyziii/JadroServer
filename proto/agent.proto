@@ -40,6 +40,18 @@ message Report {
   optional uint64 sampled_at = 11;
   // Installed Agent supports pause and resume for owned workload containers.
   bool docker_pause_resume = 12;
+  ContainerInventory container_inventory = 13;
+}
+message ContainerInventory {
+  bool available = 1;
+  repeated ManagedContainer entries = 2;
+}
+message ManagedContainer {
+  string template = 1;
+  string engine = 2;
+  string state = 3;
+  optional string edition = 4;
+  optional uint32 host_port = 5;
 }
 message CpuCore {
   uint32 index = 1;

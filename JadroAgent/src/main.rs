@@ -102,6 +102,30 @@ async fn main() -> Result<()> {
         let mut report = sampler.report().await;
         report.docker_pause_resume = docker.is_some();
         report.docker_templates = docker.as_ref().map(Docker::names).unwrap_or_default();
+        if let Some(docker) = &docker {
+            report.container_inventory = Some(match docker.inventory().await {
+                Ok(entries) => ContainerInventory {
+                    available: true,
+                    entries: entries
+                        .into_iter()
+                        .map(|row| ManagedContainer {
+                            template: row.template,
+                            engine: row.engine.into(),
+                            state: row.state.into(),
+                            edition: row.edition.map(str::to_owned),
+                            host_port: row.host_port.map(u32::from),
+                        })
+                        .collect(),
+                },
+                Err(error) => {
+                    tracing::debug!(%error, "Docker inventory unavailable");
+                    ContainerInventory {
+                        available: false,
+                        entries: Vec::new(),
+                    }
+                }
+            });
+        }
         match client.poll(authenticated(report, &credential)).await {
             Ok(response) => {
                 if !connected {

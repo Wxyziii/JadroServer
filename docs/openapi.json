@@ -8974,6 +8974,47 @@
           }
         }
       }
+    },
+    "/v1/machines/{machine}/workloads/inventory": {
+      "get": {
+        "operationId": "listManagedContainers",
+        "description": "Administrator only. Returns the most recent snapshot for one machine. Stale and unavailable snapshots must not be used to infer that a container is absent.",
+        "tags": [
+          "Docker workloads"
+        ],
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedContainerInventory"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Authorization, validation, missing template or queue failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -12022,6 +12063,115 @@
             "description": "Sunday is 0, Saturday is 6"
           }
         }
+      },
+      "ManagedContainerInventory": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "stale",
+              "unavailable",
+              "unsupported"
+            ]
+          },
+          "observed_at": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "object",
+              "properties": {
+                "template": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]{0,47}$"
+                },
+                "engine": {
+                  "type": "string",
+                  "enum": [
+                    "docker",
+                    "compose"
+                  ]
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "created",
+                    "running",
+                    "paused",
+                    "restarting",
+                    "removing",
+                    "exited",
+                    "dead",
+                    "unknown",
+                    "absent",
+                    "conflict"
+                  ]
+                },
+                "game": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "edition": {
+                          "type": "string",
+                          "enum": [
+                            "java",
+                            "bedrock"
+                          ]
+                        },
+                        "host_port": {
+                          "type": "integer",
+                          "minimum": 1024,
+                          "maximum": 65535
+                        },
+                        "transport": {
+                          "type": "string",
+                          "enum": [
+                            "tcp",
+                            "udp"
+                          ]
+                        },
+                        "bind": {
+                          "const": "loopback"
+                        }
+                      },
+                      "required": [
+                        "edition",
+                        "host_port",
+                        "transport",
+                        "bind"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "template",
+                "engine",
+                "state",
+                "game"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "status",
+          "observed_at",
+          "items"
+        ],
+        "additionalProperties": false
       }
     },
     "parameters": {
