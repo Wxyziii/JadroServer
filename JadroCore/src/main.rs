@@ -1,6 +1,7 @@
 mod background;
 mod gateway;
 mod rest;
+mod web;
 
 use anyhow::{Result, ensure};
 use jadro_common::{digest, secret_file, setting};
@@ -102,7 +103,8 @@ async fn main() -> Result<()> {
     let key = setting("JADRO_TLS_KEY")?;
     let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert, &key).await?;
     let identity = TlsIdentity::from_pem(tokio::fs::read(cert).await?, tokio::fs::read(key).await?);
-    let router = rest::router(core.clone());
+    // The browser client, when the host serves one, on the same origin as the API.
+    let router = rest::router(core.clone()).merge(web::routes(web::root()?));
     let grpc_server = Server::builder()
         .concurrency_limit_per_connection(16)
         .tls_config(ServerTlsConfig::new().identity(identity))?
