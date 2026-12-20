@@ -35,6 +35,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>(games: Games) -> Router<S> {
         .route("/v1/games/icon", get(icon))
         .route("/v1/games/events", get(events))
         .route("/v1/games/sources", get(sources))
+        .route("/v1/games/packs/search", get(search_packs))
         .route("/v1/games/sources/{source}/key", put(set_key))
         .route("/v1/games/servers", get(servers).post(create))
         .route(&at(""), get(server).patch(edit).delete(remove))
@@ -123,6 +124,30 @@ macro_rules! job {
     }};
 }
 
+/// Modpacks fit any server, so they can be chosen before the server exists.
+async fn search_packs(
+    State(games): State<Games>,
+    headers: HeaderMap,
+    Query(query): Queries,
+) -> Answer {
+    games.admin(&headers).await?;
+    let get = |key: &str| query.get(key).map(String::as_str).unwrap_or_default();
+    let number = |key: &str, other| get(key).parse().unwrap_or(other);
+    let text: String = get("q").chars().take(200).collect();
+    let fit = crate::sources::Fit {
+        kind: "fabric".into(),
+        game: String::new(),
+    };
+    let found = games.web.search(
+        get("source"),
+        "modpack",
+        &fit,
+        &text,
+        number("offset", 0),
+        number("limit", 20),
+    );
+    Ok(Json(found.await?))
+}
 async fn catalog(State(games): State<Games>, headers: HeaderMap) -> Answer {
     games.admin(&headers).await?;
     let types = games.web.types().await;
