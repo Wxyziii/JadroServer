@@ -63,6 +63,11 @@ pub(super) async fn maintain(db: SqlitePool, retention_seconds: i64, audit_secon
             "DELETE FROM sessions WHERE expires_at<unixepoch()",
             "DELETE FROM identity_devices WHERE expires_at<=unixepoch()",
             "DELETE FROM identity_device_invitations WHERE expires_at<=unixepoch()",
+            "DELETE FROM live_jobs WHERE updated_at < unixepoch()-? AND state!='running'",
+            "DELETE FROM jobs WHERE id IN (SELECT id FROM jobs WHERE updated_at < unixepoch()-? AND state IN ('succeeded','failed') LIMIT 10000)",
+            "DELETE FROM drive_copy_jobs WHERE id IN (SELECT id FROM drive_copy_jobs WHERE updated_at < unixepoch()-?
+                AND state IN ('succeeded','failed','cancelled','interrupted') LIMIT 10000)",
+            "DELETE FROM game_samples WHERE time < unixepoch()-86400",
             "DELETE FROM service_status WHERE last_seen < unixepoch()-?",
             "DELETE FROM notifications WHERE id IN (SELECT id FROM notifications WHERE recorded_at < unixepoch()-? LIMIT 10000)",
             "DELETE FROM audit WHERE id IN (SELECT id FROM audit WHERE at < unixepoch()-? LIMIT 10000)",

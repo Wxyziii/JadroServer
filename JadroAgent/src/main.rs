@@ -40,6 +40,34 @@ async fn execute(job: Assignment, sampler: &Sampler, docker: Option<&Docker>) ->
     }
 }
 
+/// Offers live container and game management if the host administrator enabled it.
+#[cfg(unix)]
+async fn serve_live_calls(endpoint: &Endpoint, credential: &str) {
+    match jadro_containers::Host::configure().await {
+        Ok(Some(host)) => {
+            tokio::spawn(jadro_link::serve(
+                endpoint.connect_lazy(),
+                credential.to_owned(),
+                host.capabilities(),
+                move |request, session| host.clone().answer(request, session),
+            ));
+        }
+        // Says so, or Core would keep offering what this host turned off.
+        Ok(None) => {
+            tokio::spawn(jadro_link::serve(
+                endpoint.connect_lazy(),
+                credential.to_owned(),
+                jadro_link::nothing(),
+                |_, session| async {
+                    let refused = jadro_link::Fault::new(403, "This machine doesn't allow it");
+                    (session, Err(refused))
+                },
+            ));
+        }
+        Err(error) => tracing::warn!(%error, "live container management disabled"),
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     initialize()?;
@@ -56,10 +84,16 @@ async fn main() -> Result<()> {
         "Agent requires an HTTPS gRPC URL"
     );
     let ca = tokio::fs::read(setting("JADRO_TLS_CA")?).await?;
-    let endpoint = Endpoint::from_shared(address)?
-        .timeout(Duration::from_secs(10))
+    let base = Endpoint::from_shared(address)?
         .connect_timeout(Duration::from_secs(10))
         .tls_config(ClientTlsConfig::new().ca_certificate(Certificate::from_pem(ca)))?;
+    let endpoint = base.clone().timeout(Duration::from_secs(10));
+    // Live calls may take as long as they need, so a lost connection is noticed by keep-alives.
+    #[cfg(unix)]
+    let endpoint_for_calls = base
+        .http2_keep_alive_interval(Duration::from_secs(20))
+        .keep_alive_timeout(Duration::from_secs(10))
+        .keep_alive_while_idle(true);
     let mut client = agent_gateway_client::AgentGatewayClient::new(endpoint.connect_lazy());
     let credential = secret_file("JADRO_AGENT_TOKEN_FILE")?;
     let name = setting("JADRO_MACHINE_NAME")?;
@@ -80,6 +114,8 @@ async fn main() -> Result<()> {
         memory_bytes: sampler.memory_bytes(),
         credential_sha256: digest(&credential),
     };
+    #[cfg(unix)]
+    serve_live_calls(&endpoint_for_calls, &credential).await;
     let mut interval = tokio::time::interval(Duration::from_secs(seconds));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut completion: Option<Completion> = None;
@@ -100,7 +136,32 @@ async fn main() -> Result<()> {
             }
         }
         let mut report = sampler.report().await;
+        report.docker_pause_resume = docker.is_some();
         report.docker_templates = docker.as_ref().map(Docker::names).unwrap_or_default();
+        if let Some(docker) = &docker {
+            report.container_inventory = Some(match docker.inventory().await {
+                Ok(entries) => ContainerInventory {
+                    available: true,
+                    entries: entries
+                        .into_iter()
+                        .map(|row| ManagedContainer {
+                            template: row.template,
+                            engine: row.engine.into(),
+                            state: row.state.into(),
+                            edition: row.edition.map(str::to_owned),
+                            host_port: row.host_port.map(u32::from),
+                        })
+                        .collect(),
+                },
+                Err(error) => {
+                    tracing::debug!(%error, "Docker inventory unavailable");
+                    ContainerInventory {
+                        available: false,
+                        entries: Vec::new(),
+                    }
+                }
+            });
+        }
         match client.poll(authenticated(report, &credential)).await {
             Ok(response) => {
                 if !connected {

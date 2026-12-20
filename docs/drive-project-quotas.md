@@ -13,3 +13,19 @@ Project quotas account for allocated blocks and inodes. The existing REST quota 
 5. For rollback, close write ingress, reconcile any writes accepted on the candidate, then restore the prior registry and mount binding. Keep the previous data and configuration until rollback is no longer needed. Verify readiness, authorization and a representative read from each volume before reopening access.
 
 The preferred rehearsal is copy-and-cutover on separately approved storage. No production filesystem feature change is part of this change.
+
+## Accounting decision for network writers
+
+Keep the logical workspace limit, including unfilled upload reservations,
+as the primary limit. Enforce independent hard limits on project blocks and
+inodes as a second check. Neither limit can compensate for exhaustion of the
+other. Report filesystem quota exhaustion as HTTP 507. An upload record with
+missing staged data retains its full reservation until reconciled.
+
+The staging runner executes the Drive accounting test under an unprivileged UID
+inside an inherited ext4 project. It checks an outstanding reservation, a sparse
+file over the logical limit and an allocation below the logical limit that fails
+at the kernel limit. This verifies the two checks in Drive. Samba still needs a
+synchronous admission check serialized with Drive mutations and reservations,
+including truncate, sparse extension, copy and rename operations. Keep production
+exports read-only until this is implemented and verified.

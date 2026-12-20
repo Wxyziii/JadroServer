@@ -1,11 +1,31 @@
 syntax = "proto3";
 package jadro.agent.v1;
 
+// Network share definitions are Core HTTPS metadata only. No Agent RPC or credentials.
+
 // Drive file operations and search stay on Core HTTPS. AgentGateway carries machine telemetry and jobs.
 service AgentGateway {
   rpc Enroll(Enrollment) returns (Identity);
   rpc Poll(Report) returns (Assignment);
   rpc Complete(Completion) returns (Acknowledgement);
+  // Live calls. The Agent dials out, waits on Listen, and answers each Call on its own Serve
+  // stream, so one slow transfer never holds up another. Older Agents never open Listen.
+  rpc Listen(Hello) returns (stream Call);
+  rpc Serve(stream Frame) returns (stream Frame);
+}
+// Capabilities enabled by the host administrator, as a small JSON object.
+message Hello { string capabilities = 1; }
+message Call {
+  string id = 1;
+  string request = 2;
+}
+// The first frame on Serve names the call. A failed call ends with a status and a message.
+message Frame {
+  string call_id = 1;
+  bytes data = 2;
+  bool end = 3;
+  uint32 status = 4;
+  string error = 5;
 }
 message Enrollment {
   string name = 1;
@@ -38,6 +58,20 @@ message Report {
   repeated CpuCore cpu_cores = 9;
   optional uint64 uptime_seconds = 10;
   optional uint64 sampled_at = 11;
+  // Installed Agent supports pause and resume for owned workload containers.
+  bool docker_pause_resume = 12;
+  ContainerInventory container_inventory = 13;
+}
+message ContainerInventory {
+  bool available = 1;
+  repeated ManagedContainer entries = 2;
+}
+message ManagedContainer {
+  string template = 1;
+  string engine = 2;
+  string state = 3;
+  optional string edition = 4;
+  optional uint32 host_port = 5;
 }
 message CpuCore {
   uint32 index = 1;
@@ -109,3 +143,5 @@ message SmartDisk {
   optional uint64 power_on_hours = 5;
   optional uint64 media_errors = 6;
 }
+
+// Directory invalidations stay on private and shared Core WebSockets.

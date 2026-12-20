@@ -17,8 +17,10 @@ use crate::{
 };
 
 const MAX_INPUT: u64 = photo_heic::MAX_INPUT;
-const MAX_PIXELS: u64 = 16_000_000;
-const MAX_EDGE: u32 = 8192;
+// A 48-megapixel phone photo and a 16,000-pixel panorama both fit. Two decoders at a time
+// bound memory to about 700 MB.
+const MAX_PIXELS: u64 = 64_000_000;
+const MAX_EDGE: u32 = 16_384;
 const THUMB_EDGE: u32 = 256;
 // Decoding uses more memory than ordinary Drive reads. Limit concurrent work across volumes.
 static DECODERS: Semaphore = Semaphore::const_new(2);
@@ -77,7 +79,7 @@ fn png_thumbnail(data: &[u8]) -> Api<Vec<u8>> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_EDGE);
     limits.max_image_height = Some(MAX_EDGE);
-    limits.max_alloc = Some(128 * 1024 * 1024);
+    limits.max_alloc = Some(photo_heic::MAX_DECODE_BYTES);
     reader.limits(limits);
     let mut decoder = reader.into_decoder().map_err(image_error)?;
     let (width, height) = decoder.dimensions();

@@ -12,6 +12,7 @@ use jadro_protocol::wire::agent_gateway_server;
 use serde_json::Value;
 use sqlx::SqlitePool;
 use std::net::SocketAddr;
+use std::time::Duration;
 use tokio::sync::broadcast;
 use tonic::transport::{Identity as TlsIdentity, Server, ServerTlsConfig};
 
@@ -21,6 +22,9 @@ struct Core {
     identity: Identity,
     events: broadcast::Sender<Event>,
     drive: Option<Drives>,
+    games: Option<jadro_games::Games>,
+    /// Agents that are connected for live calls.
+    hub: jadro_link::Hub,
 }
 
 #[derive(Clone)]
@@ -43,6 +47,14 @@ impl DriveAuth for Core {
 }
 
 impl Core {
+    /// Audited live work on machines.
+    fn jobs(&self) -> jadro_link::Jobs {
+        let core = self.clone();
+        jadro_link::Jobs {
+            db: self.db.clone(),
+            emit: std::sync::Arc::new(move |machine, kind, data| core.emit(machine, kind, data)),
+        }
+    }
     fn emit(&self, machine: &str, kind: &'static str, data: Value) {
         let _ = self.events.send(Event {
             machine: machine.into(),
@@ -70,7 +82,7 @@ async fn main() -> Result<()> {
     ensure!((1..=3650).contains(&audit_days), "invalid audit retention");
     let http: SocketAddr = setting("JADRO_HTTP_BIND")?.parse()?;
     let grpc: SocketAddr = setting("JADRO_GRPC_BIND")?.parse()?;
-    let core = Core {
+    let mut core = Core {
         drive: Drives::configure(http, grpc)?.map(|drive| drive.with_managed_database(db.clone())),
         identity: Identity::new(
             db.clone(),
@@ -79,7 +91,13 @@ async fn main() -> Result<()> {
         )?,
         db,
         events: broadcast::channel(256).0,
+        games: None,
+        hub: jadro_link::Hub::default(),
     };
+    let jobs = core.jobs();
+    jobs.recover().await?;
+    core.games =
+        jadro_games::Games::configure(core.identity.clone(), jobs, core.hub.clone()).await?;
     let cert = setting("JADRO_TLS_CERT")?;
     let key = setting("JADRO_TLS_KEY")?;
     let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert, &key).await?;
@@ -126,10 +144,40 @@ async fn main() -> Result<()> {
                 Err(error) => Some(Err(error)),
             }
         });
+    // systemd stops Core with SIGTERM. Let running requests finish for up to ten seconds.
+    let handle = axum_server::Handle::new();
+    let stopping = handle.clone();
+    tokio::spawn(async move {
+        stopped().await;
+        tracing::info!("core stopping");
+        stopping.graceful_shutdown(Some(Duration::from_secs(10)));
+    });
     tokio::select! {
-        result = axum_server::from_tcp_rustls(http_listener,tls)?.map(|acceptor| acceptor.acceptor(connection::Limits::default())).serve(router.into_make_service()) => result?,
-        result = grpc_server.serve_with_incoming(incoming) => result?,
-        result = tokio::signal::ctrl_c() => result?,
+        result = axum_server::from_tcp_rustls(http_listener,tls)?.handle(handle).map(|acceptor| acceptor.acceptor(connection::Limits::default())).serve(router.into_make_service()) => result?,
+        result = grpc_server.serve_with_incoming_shutdown(incoming, async {
+            stopped().await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }) => result?,
     }
     Ok(())
+}
+
+async fn stopped() {
+    #[cfg(unix)]
+    {
+        let Ok(mut terminate) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        else {
+            let _ = tokio::signal::ctrl_c().await;
+            return;
+        };
+        tokio::select! {
+            _ = terminate.recv() => {},
+            _ = tokio::signal::ctrl_c() => {},
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }

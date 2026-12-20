@@ -81,20 +81,28 @@ destination=verified
 export RESTIC_REPOSITORY="$mount_handle/${repo#"$mount/"}"
 export RESTIC_PASSWORD_FILE
 
-phase=database
-publish_status running null null
-test -f /var/lib/jadro-core/core.db
-sqlite3 -readonly /var/lib/jadro-core/core.db ".timeout 5000" ".backup $snapshot"
-[[ "$(sqlite3 -readonly "$snapshot" 'PRAGMA quick_check;')" == ok ]]
+# Validate the entire host policy before creating any snapshot.
+protected_file() {
+    local mode
+    [[ -f "$1" && ! -L "$1" && "$(stat -c %u -- "$1")" == 0 ]] || return 1
+    mode=$(stat -c %a -- "$1") || return 1
+    (( (8#$mode & $2) == 0 ))
+}
+protected_file "$RESTIC_PASSWORD_FILE" 077
+protected_file "$JADRO_BACKUP_PATHS" 022
+selection=(--files-from-verbatim "$JADRO_BACKUP_PATHS")
+if [[ -n "${JADRO_BACKUP_EXCLUDES:-}" ]]; then
+    protected_file "$JADRO_BACKUP_EXCLUDES" 022
+    selection+=(--exclude-file "$JADRO_BACKUP_EXCLUDES")
+fi
+check_options=()
+case "${JADRO_BACKUP_CHECK_PERCENT:-0}" in
+    0) ;;
+    100) check_options+=(--read-data) ;;
+    [1-9]|[1-9][0-9]) check_options+=("--read-data-subset=$JADRO_BACKUP_CHECK_PERCENT%") ;;
+    *) echo 'Invalid repository check percentage' >&2; exit 1 ;;
+esac
 
-phase=backup
-publish_status running null null
-restic backup --tag jadro --files-from-verbatim "$JADRO_BACKUP_PATHS" "$snapshot"
-phase=repository_check
-publish_status running null null
-restic check
-phase=retention
-publish_status running null null
 daily=$(retention_count "${JADRO_BACKUP_KEEP_DAILY:-7}")
 weekly=$(retention_count "${JADRO_BACKUP_KEEP_WEEKLY:-4}")
 monthly=$(retention_count "${JADRO_BACKUP_KEEP_MONTHLY:-6}")
@@ -104,6 +112,25 @@ if [[ "${JADRO_BACKUP_MANAGED_RETENTION:-0}" == 1 ]]; then
         read -r daily weekly monthly <<< "$requested"
     fi
 fi
-restic forget --tag jadro --keep-daily "$daily" --keep-weekly "$weekly" --keep-monthly "$monthly"
+phase=database
+publish_status running null null
+test -f /var/lib/jadro-core/core.db
+sqlite3 -readonly /var/lib/jadro-core/core.db ".timeout 5000" ".backup $snapshot"
+[[ "$(sqlite3 -readonly "$snapshot" 'PRAGMA quick_check;')" == ok ]]
+
+phase=backup
+publish_status running null null
+snapshot_id=$(restic backup --json --tag jadro "${selection[@]}" "$snapshot" |
+    python3 "$(dirname -- "$0")/backup-inventory.py" backup-id)
+phase=repository_check
+publish_status running null null
+restic check "${check_options[@]}"
+# A successful backup can still omit SQLite due to an exclusion rule.
+# Require a byte-identical readback before expiring any older snapshot.
+restic dump "$snapshot_id" "$snapshot" | cmp -s -- "$snapshot" -
+phase=retention
+publish_status running null null
+# Pruning frees the space of forgotten snapshots; without it the repository only grows.
+restic forget --prune --tag jadro --keep-daily "$daily" --keep-weekly "$weekly" --keep-monthly "$monthly"
 python3 "$(dirname -- "$0")/backup-inventory.py" "$mount_handle" "$status_dir" "$daily" "$weekly" "$monthly"
 phase=complete

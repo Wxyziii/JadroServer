@@ -59,3 +59,29 @@ To enable administrator-managed retention, set JADRO_BACKUP_MANAGE_RETENTION=1 i
 ### Backup schedule requests
 
 Install the schedule controller and its units with the backend deployment. To enable this optional administration route, keep the standard backup timer active, enable jadro-backup-schedule.path and set JADRO_BACKUP_MANAGE_SCHEDULE=1 for Core, using the existing backup request write directory. Run jadro-backup-schedule.service once at enablement to reconcile any saved request. With no request, the controller leaves the existing timer alone. It validates requests as a fixed UTC calendar and changes only its own backup timer override. It needs no Restic credentials and preserves retention, timer jitter and the persistent timer setting.
+
+### Backup verification and rollback
+
+The host administrator can set two optional values in the root-controlled backup
+service environment. Keep a protected copy of the prior environment and runner,
+inventory helper and service unit together before upgrading.
+
+* JADRO_BACKUP_EXCLUDES points to a root-owned Restic exclude file. Protect its
+  parent directories from other writers. Review a dry run on staging, including
+  recovery configuration. An excluded Core database fails the readback gate.
+* JADRO_BACKUP_CHECK_PERCENT defaults to 0 for a structural check. Integers
+  1 through 99 also sample that percentage of packs. Set 100 to read all data.
+  Allow for additional disk traffic and time before the next timer activation.
+
+Every run compares the database from the newly reported snapshot with the
+online SQLite copy before retention. A failed comparison stops expiration and
+leaves the snapshot for investigation. Check the repository_check phase and
+service journal. This check covers only SQLite. Continue isolated recovery
+drills for other files. The unit lowers relative CPU and I/O scheduling weights
+and requests memory reclaim above half of system memory.
+
+For rollback, pause the timer and manual dispatch, wait for any run to finish,
+restore the saved files as a set, reload systemd and resume the previously
+enabled triggers. No database schema or repository format change is required.
+Run python3 -m unittest discover -s scripts -p test_backup_restic.py with
+Restic installed for a disposable encrypted round trip.

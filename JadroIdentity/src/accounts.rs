@@ -105,13 +105,16 @@ async fn password(
         .bind(&operator)
         .fetch_one(&identity.db)
         .await?;
-    let permit = identity
-        .login
-        .hashing
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?;
-    identity.login.login_attempt().await?;
+    // Wrong current passwords count against this account only, as at sign-in.
+    let limit_key = format!("account:{operator}");
+    identity.login.login_allowed(&limit_key).await?;
+    let permit = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        identity.login.hashing.clone().acquire_owned(),
+    )
+    .await
+    .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?
+    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
     let verified_hash = current_hash.clone();
     let new_hash = tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -120,13 +123,15 @@ async fn password(
                 .verify_password(input.current_password.as_bytes(), &hash)
                 .is_ok()
         });
-        if !verified {
-            return Err(ApiError(StatusCode::UNAUTHORIZED));
-        }
-        hash_password(&input.new_password)
+        verified.then(|| hash_password(&input.new_password))
     })
     .await
-    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+    identity
+        .login
+        .login_result(&limit_key, new_hash.is_some())
+        .await;
+    let new_hash = new_hash.ok_or(ApiError(StatusCode::UNAUTHORIZED))??;
 
     let mut tx = identity.db.begin().await?;
     let changed = sqlx::query(

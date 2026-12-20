@@ -1,9 +1,9 @@
 name: Drive project quota staging
 on:
   push:
-    paths: ['scripts/drive-quota-stage.sh', '.github/workflows/drive-quota.yml']
+    paths: ['JadroDrive/src/quota.rs', 'JadroDrive/src/error.rs', 'scripts/drive-quota-stage.sh', '.github/workflows/drive-quota.yml']
   pull_request:
-    paths: ['scripts/drive-quota-stage.sh', '.github/workflows/drive-quota.yml']
+    paths: ['JadroDrive/src/quota.rs', 'JadroDrive/src/error.rs', 'scripts/drive-quota-stage.sh', '.github/workflows/drive-quota.yml']
 permissions:
   contents: read
 jobs:
@@ -15,8 +15,12 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - run: |
           sudo apt-get update
           sudo apt-get install -y quota
           bash -n scripts/drive-quota-stage.sh
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash scripts/drive-quota-stage.sh
+          cargo test --locked -p jadro-drive --lib --no-run --message-format=json > "$RUNNER_TEMP/drive-build.json"
+          binary=$(jq -r 'select(.target.name == "jadro_drive" and .executable != null) | .executable' "$RUNNER_TEMP/drive-build.json")
+          test -x "$binary"
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash scripts/drive-quota-stage.sh "$binary"

@@ -53,6 +53,7 @@ impl Identity {
         Router::new()
             .route("/v1/operators", post(create))
             .route("/v1/operators/{id}", delete(disable))
+            .route("/v1/operators/{id}/enable", post(enable))
             .route(
                 "/v1/operators/{id}/machines/{machine}",
                 put(assign).delete(unassign),
@@ -171,10 +172,16 @@ struct LoginState {
     attempts: std::sync::Arc<tokio::sync::Mutex<LoginAttempts>>,
 }
 
+/// Failed sign-ins per username. A flood of guesses slows down only the account it targets,
+/// never everybody's sign-in.
+#[derive(Default)]
 struct LoginAttempts {
-    window: std::time::Instant,
-    used: u32,
+    failures: std::collections::HashMap<String, (std::time::Instant, u32)>,
 }
+
+const FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
+const FAILURES_PER_ACCOUNT: u32 = 10;
+const TRACKED_ACCOUNTS: usize = 4096;
 
 impl LoginState {
     pub fn new(origin: Option<String>) -> Result<Self> {
@@ -195,24 +202,45 @@ impl LoginState {
             hashing: std::sync::Arc::new(Semaphore::new(2)),
             unknown_hash: hash_password(&token())
                 .map_err(|_| anyhow::anyhow!("cannot initialize password hasher"))?,
-            attempts: std::sync::Arc::new(tokio::sync::Mutex::new(LoginAttempts {
-                window: std::time::Instant::now(),
-                used: 0,
-            })),
+            attempts: std::sync::Arc::default(),
         })
     }
 
-    async fn login_attempt(&self) -> Api<()> {
+    async fn login_allowed(&self, username: &str) -> Api<()> {
+        let attempts = self.attempts.lock().await;
+        match attempts.failures.get(username) {
+            Some((since, count))
+                if since.elapsed() < FAILURE_WINDOW && *count >= FAILURES_PER_ACCOUNT =>
+            {
+                Err(ApiError(StatusCode::TOO_MANY_REQUESTS))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    async fn login_result(&self, username: &str, verified: bool) {
         let mut attempts = self.attempts.lock().await;
-        if attempts.window.elapsed() >= Duration::from_secs(60) {
-            attempts.window = std::time::Instant::now();
-            attempts.used = 0;
+        if verified {
+            attempts.failures.remove(username);
+            return;
         }
-        if attempts.used >= 30 {
-            return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
+        if attempts.failures.len() >= TRACKED_ACCOUNTS {
+            attempts
+                .failures
+                .retain(|_, (since, _)| since.elapsed() < FAILURE_WINDOW);
         }
-        attempts.used += 1;
-        Ok(())
+        if attempts.failures.len() >= TRACKED_ACCOUNTS && !attempts.failures.contains_key(username)
+        {
+            return;
+        }
+        let entry = attempts
+            .failures
+            .entry(username.to_owned())
+            .or_insert((std::time::Instant::now(), 0));
+        if entry.0.elapsed() >= FAILURE_WINDOW {
+            *entry = (std::time::Instant::now(), 0);
+        }
+        entry.1 += 1;
     }
 }
 
@@ -249,6 +277,14 @@ fn check_origin(state: &LoginState, headers: &HeaderMap) -> Api<()> {
     }
 }
 
+/// A same-site page can open a WebSocket with the session cookie, and WebSockets skip CORS, so
+/// every upgrade needs the same origin check as a change.
+fn needs_origin(method: &axum::http::Method, path: &str, headers: &HeaderMap) -> bool {
+    !matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD)
+        || headers.contains_key(header::UPGRADE)
+        || path.ends_with("/events")
+}
+
 pub async fn protect_browser(
     State(identity): State<Identity>,
     request: axum::extract::Request,
@@ -257,10 +293,7 @@ pub async fn protect_browser(
     let headers = request.headers();
     if cookie_token(headers).is_some()
         && !headers.contains_key(header::AUTHORIZATION)
-        && (!matches!(
-            *request.method(),
-            axum::http::Method::GET | axum::http::Method::HEAD
-        ) || request.uri().path().ends_with("/events"))
+        && needs_origin(request.method(), request.uri().path(), headers)
         && let Err(error) = check_origin(&identity.login, headers)
     {
         return error.into_response();
@@ -362,13 +395,15 @@ async fn login(
     if !valid_username(&input.username) || !valid_password(&input.password) {
         return Err(ApiError(StatusCode::UNAUTHORIZED));
     }
-    let permit = identity
-        .login
-        .hashing
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?;
-    identity.login.login_attempt().await?;
+    identity.login.login_allowed(&input.username).await?;
+    // Two password hashes at a time bound the processor. Callers queue briefly instead of failing.
+    let permit = tokio::time::timeout(
+        Duration::from_secs(10),
+        identity.login.hashing.clone().acquire_owned(),
+    )
+    .await
+    .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?
+    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
     let record = sqlx::query_as::<_, (String, String, String)>(
         "SELECT id,role,password_hash FROM operators WHERE username=? AND disabled_at IS NULL",
     )
@@ -389,6 +424,10 @@ async fn login(
     })
     .await
     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+    identity
+        .login
+        .login_result(&input.username, verified && record.is_some())
+        .await;
     let (id, role, password_hash) = record
         .filter(|_| verified)
         .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
@@ -520,6 +559,27 @@ async fn disable(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Turn a disabled account back on. It keeps its files and settings and must sign in again.
+async fn enable(
+    State(identity): State<Identity>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Api<StatusCode> {
+    let actor = identity.admin(&headers).await?;
+    let mut tx = identity.db.begin().await?;
+    let enabled =
+        sqlx::query("UPDATE operators SET disabled_at=NULL WHERE id=? AND disabled_at IS NOT NULL")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+    if enabled.rows_affected() == 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
+    audit(&mut tx, &actor, "operator.enabled", &id).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Deserialize)]
 struct Scope {
     capability: String,
@@ -634,4 +694,22 @@ async fn revoke_agent(
     audit(&mut tx, &actor, "agent.credential_revoked", &machine).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::Method;
+
+    #[test]
+    fn upgrades_and_changes_need_the_browser_origin() {
+        let plain = HeaderMap::new();
+        let mut upgrade = HeaderMap::new();
+        upgrade.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+        let console = "/v1/machines/m/docker/containers/c/console";
+        assert!(needs_origin(&Method::GET, console, &upgrade));
+        assert!(needs_origin(&Method::GET, "/v1/drive/events", &plain));
+        assert!(needs_origin(&Method::POST, "/v1/session", &plain));
+        assert!(!needs_origin(&Method::GET, "/v1/account", &plain));
+    }
 }

@@ -36,7 +36,9 @@ pub(crate) fn fs_error(error: io::Error) -> ApiError {
         io::ErrorKind::AlreadyExists => StatusCode::CONFLICT,
         io::ErrorKind::PermissionDenied => StatusCode::FORBIDDEN,
         io::ErrorKind::InvalidInput | io::ErrorKind::NotADirectory => StatusCode::BAD_REQUEST,
-        io::ErrorKind::StorageFull => StatusCode::INSUFFICIENT_STORAGE,
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => {
+            StatusCode::INSUFFICIENT_STORAGE
+        }
         _ => {
             tracing::warn!(kind=?error.kind(), raw=error.raw_os_error(), "drive filesystem operation failed");
             StatusCode::INTERNAL_SERVER_ERROR

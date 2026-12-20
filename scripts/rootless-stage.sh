@@ -74,4 +74,4 @@ sudo install -m 0755 target/debug/jadro-core target/debug/jadro-agent "$test_dir
 sudo install -m 0644 scripts/smoke.py "$test_dir/"
 sudo install -D -m 0644 scripts/fixtures/thumbnail-fixture.heic "$test_dir/fixtures/thumbnail-fixture.heic"
 "${rootless[@]}" "JADRO_DOCKER_SOCKET=$socket" "JADRO_TEST_DOCKER_IMAGE=$image" \
-    python3 "$test_dir/smoke.py" "$test_dir"
+    "JADRO_TEST_MINECRAFT_PROFILE=1" python3 "$test_dir/smoke.py" "$test_dir"

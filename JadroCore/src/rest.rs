@@ -66,6 +66,17 @@ pub(super) fn router(core: Core) -> Router {
             core.identity.clone(),
             core.db.clone(),
         ))
+        .merge(jadro_containers::routes(
+            core.identity.clone(),
+            core.jobs(),
+            core.hub.clone(),
+        ))
+        .merge(
+            core.games
+                .clone()
+                .map(jadro_games::routes)
+                .unwrap_or_default(),
+        )
         .merge(jadro_backup::destination_routes(core.identity.clone()))
         .merge(jadro_backup::routes(
             core.identity.clone(),
@@ -90,6 +101,10 @@ pub(super) fn router(core: Core) -> Router {
         .route("/v1/machines/{machine}/jobs/{id}", get(job))
         .route("/v1/machines/{machine}/notifications", get(notifications))
         .route("/v1/machines/{machine}/workloads", get(list_workloads))
+        .route(
+            "/v1/machines/{machine}/workloads/inventory",
+            get(container_inventory),
+        )
         .route(
             "/v1/machines/{machine}/workloads/{template}/jobs",
             post(queue_workload),
@@ -224,7 +239,11 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
         ]);
         if core.drive.is_some() {
             capabilities.push("drive.manageWorkspaces");
+            capabilities.extend(["shares.definitions", "shares.accessPreview"]);
         }
+        let offered = jadro_containers::capabilities(&core.db).await?;
+        let games = core.games.is_some();
+        capabilities.extend(offered.iter().filter(|c| games || !c.starts_with("games.")));
     }
     if account_admin && jadro_backup::schedule_configured() {
         capabilities.push("backups.schedule");
@@ -267,6 +286,7 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
                 "photos.changes",
                 "drive.archive",
                 "drive.sharedEvents",
+                "drive.directoryWatch",
             ]);
             if cfg!(target_os = "linux") {
                 capabilities.push("drive.sharedPurge");
@@ -494,16 +514,20 @@ async fn enqueue(
 ) -> Api<(StatusCode, Json<Value>)> {
     let id = Uuid::new_v4().to_string();
     let mut tx = core.db.begin_with("BEGIN IMMEDIATE").await?;
-    let templates: String = sqlx::query_scalar("SELECT docker_templates FROM machines WHERE id=?")
-        .bind(machine)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let (templates, pause_resume): (String, bool) =
+        sqlx::query_as("SELECT docker_templates,docker_pause_resume FROM machines WHERE id=?")
+            .bind(machine)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let workload_action = if let Some((operation, template)) = workload {
         let templates: Vec<String> = serde_json::from_str(&templates)
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
         if !templates.iter().any(|candidate| candidate == template) {
             return Err(ApiError(StatusCode::NOT_FOUND));
+        }
+        if operation.requires_pause_resume() && !pause_resume {
+            return Err(ApiError(StatusCode::CONFLICT));
         }
         Some(format!("docker:{}:{template}", operation.name()))
     } else {
@@ -550,15 +574,48 @@ async fn list_workloads(
     headers: HeaderMap,
 ) -> Api<Json<Value>> {
     core.identity.admin(&headers).await?;
-    let templates: String = sqlx::query_scalar("SELECT docker_templates FROM machines WHERE id=?")
-        .bind(&machine)
-        .fetch_optional(&core.db)
-        .await?
-        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let (templates, pause_resume): (String, bool) =
+        sqlx::query_as("SELECT docker_templates,docker_pause_resume FROM machines WHERE id=?")
+            .bind(&machine)
+            .fetch_optional(&core.db)
+            .await?
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let templates: Vec<String> = serde_json::from_str(&templates)
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+    let operations: Vec<_> = Operation::supported(pause_resume).collect();
+    Ok(Json(json!({"templates":templates,"operations":operations})))
+}
+
+async fn container_inventory(
+    State(core): State<Core>,
+    Path(machine): Path<String>,
+    headers: HeaderMap,
+) -> Api<Json<Value>> {
+    core.identity.admin(&headers).await?;
+    let (record, observed_at, fresh): (Option<String>, Option<i64>, bool) = sqlx::query_as(
+        "SELECT container_inventory,container_inventory_at,
+             coalesce(container_inventory_at > unixepoch()-360,0)
+             FROM machines WHERE id=?",
+    )
+    .bind(&machine)
+    .fetch_optional(&core.db)
+    .await?
+    .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let Some(record) = record else {
+        return Ok(Json(
+            json!({"status":"unsupported","observed_at":null,"items":[]}),
+        ));
+    };
+    let record: Value =
+        serde_json::from_str(&record).map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+    let status = match (fresh, record["available"].as_bool()) {
+        (false, _) => "stale",
+        (true, Some(true)) => "ready",
+        (true, Some(false)) => "unavailable",
+        _ => return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR)),
+    };
     Ok(Json(
-        json!({"templates":templates,"operations":Operation::ALL}),
+        json!({"status":status,"observed_at":observed_at,"items":record["items"]}),
     ))
 }
 
@@ -587,9 +644,13 @@ async fn workload_job(
     headers: HeaderMap,
 ) -> Api<Json<Value>> {
     core.identity.admin(&headers).await?;
-    let (action,state,attempts,output,updated_at): (String,String,i64,Option<String>,i64) = sqlx::query_as(
+    let row: Option<(String,String,i64,Option<String>,i64)> = sqlx::query_as(
         "SELECT workload_action,state,attempts,output,updated_at FROM jobs WHERE id=? AND machine_id=? AND workload_action IS NOT NULL"
-    ).bind(&id).bind(&machine).fetch_optional(&core.db).await?.ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    ).bind(&id).bind(&machine).fetch_optional(&core.db).await?;
+    let Some((action, state, attempts, output, updated_at)) = row else {
+        let job = core.jobs().find(&machine, &id).await;
+        return job.map(Json).map_err(|fault| ApiError(fault.status));
+    };
     Ok(Json(
         json!({"id":id,"action":action,"state":state,"attempts":attempts,"output":output,"updated_at":updated_at}),
     ))
@@ -735,6 +796,8 @@ mod tests {
             db,
             events: broadcast::channel(8).0,
             drive: None,
+            games: None,
+            hub: jadro_link::Hub::default(),
         };
         let first = token();
         let second = token();
@@ -800,5 +863,79 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(state, "succeeded");
+        let unsupported = enqueue(
+            &core,
+            "node-a",
+            "operator",
+            Some((Operation::Pause, "example")),
+        )
+        .await;
+        assert!(matches!(unsupported, Err(ApiError(StatusCode::CONFLICT))));
+        let mut upgraded = request(&first);
+        upgraded.get_mut().docker_pause_resume = true;
+        core.poll(upgraded).await.unwrap();
+        let (_, queued) = enqueue(
+            &core,
+            "node-a",
+            "operator",
+            Some((Operation::Pause, "example")),
+        )
+        .await
+        .unwrap();
+        assert!(
+            core.poll(request(&first))
+                .await
+                .unwrap()
+                .into_inner()
+                .job_id
+                .is_empty()
+        );
+        let mut upgraded = request(&first);
+        upgraded.get_mut().docker_pause_resume = true;
+        let leased = core.poll(upgraded).await.unwrap().into_inner();
+        assert_eq!(leased.job_id, queued["id"]);
+        assert_eq!(leased.action, "docker:pause:example");
+        let mut live = request(&first);
+        live.get_mut().container_inventory = Some(jadro_protocol::wire::ContainerInventory {
+            available: true,
+            entries: vec![jadro_protocol::wire::ManagedContainer {
+                template: "example".into(),
+                engine: "docker".into(),
+                state: "running".into(),
+                edition: Some("java".into()),
+                host_port: Some(25575),
+            }],
+        });
+        let mut invalid = live.get_ref().clone();
+        invalid.container_inventory.as_mut().unwrap().entries[0].template = "other".into();
+        let mut bad = request(&first);
+        *bad.get_mut() = invalid;
+        assert_eq!(
+            core.poll(bad).await.unwrap_err().code(),
+            tonic::Code::InvalidArgument
+        );
+        core.poll(live).await.unwrap();
+        let persisted: String =
+            sqlx::query_scalar("SELECT container_inventory FROM machines WHERE id='node-a'")
+                .fetch_one(&core.db)
+                .await
+                .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&persisted).unwrap()["items"][0]["game"]["transport"],
+            "tcp"
+        );
+        let unaffected: Option<String> =
+            sqlx::query_scalar("SELECT container_inventory FROM machines WHERE id='node-b'")
+                .fetch_one(&core.db)
+                .await
+                .unwrap();
+        assert!(unaffected.is_none());
+        core.poll(request(&first)).await.unwrap();
+        let removed: Option<String> =
+            sqlx::query_scalar("SELECT container_inventory FROM machines WHERE id='node-a'")
+                .fetch_one(&core.db)
+                .await
+                .unwrap();
+        assert!(removed.is_none());
     }
 }

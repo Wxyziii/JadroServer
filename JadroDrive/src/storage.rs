@@ -20,6 +20,7 @@ use crate::{
 };
 
 const DEFAULT_QUOTA_BYTES: u64 = 50 * 1024 * 1024 * 1024;
+const DEFAULT_UPLOAD_EXPIRY_SECONDS: u64 = 7 * 86_400;
 
 #[derive(Default)]
 pub(crate) struct WorkspaceWrites {
@@ -47,7 +48,8 @@ impl WorkspaceWrites {
 pub struct Drive {
     pub(crate) root: Root,
     writes: Arc<WorkspaceWrites>,
-    operations: Arc<Semaphore>,
+    reads: Arc<Semaphore>,
+    changes: Arc<Semaphore>,
     pub(crate) transfers: broadcast::Sender<(String, Value)>,
     pub(crate) quota: u64,
     pub(crate) upload_max_age: Option<Duration>,
@@ -66,18 +68,21 @@ impl Drive {
             .unwrap_or(DEFAULT_QUOTA_BYTES);
         let quota = volume_quota.unwrap_or(quota);
         ensure!(quota > 0, "Drive quota must be positive");
-        let upload_max_age = std::env::var("JADRO_DRIVE_UPLOAD_EXPIRY_SECONDS")
-            .ok()
-            .map(|value| value.parse::<u64>())
-            .transpose()?;
+        // Unfinished uploads expire after a week unless the host sets another age, or 0 to keep them.
+        let upload_max_age = match std::env::var("JADRO_DRIVE_UPLOAD_EXPIRY_SECONDS") {
+            Ok(value) => value.parse::<u64>()?,
+            Err(_) => DEFAULT_UPLOAD_EXPIRY_SECONDS,
+        };
         ensure!(
-            upload_max_age.is_none_or(|seconds| (86_400..=31_536_000).contains(&seconds)),
-            "Drive upload expiry must be between one day and one year"
+            upload_max_age == 0 || (86_400..=31_536_000).contains(&upload_max_age),
+            "Drive upload expiry must be 0 or between one day and one year"
         );
+        let upload_max_age = (upload_max_age > 0).then_some(upload_max_age);
         Ok(Self {
             root,
             writes,
-            operations: Arc::new(Semaphore::new(8)),
+            reads: Arc::new(Semaphore::new(8)),
+            changes: Arc::new(Semaphore::new(4)),
             transfers: broadcast::channel(128).0,
             quota,
             upload_max_age: upload_max_age.map(Duration::from_secs),
@@ -116,22 +121,26 @@ impl Drive {
         create: bool,
         operation: impl FnOnce(Workspace) -> Api<T> + Send + 'static,
     ) -> Api<T> {
-        let operation_slot = self
-            .operations
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?;
+        // Wait for this account's turn first and hold nothing meanwhile, so one account's queue
+        // of changes can't take the volume's slots from everybody else.
         let write_slot = if write {
             Some(
-                self.writes
-                    .slot(&actor)?
-                    .acquire_owned()
-                    .await
-                    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?,
+                tokio::time::timeout(
+                    Duration::from_secs(30),
+                    self.writes.slot(&actor)?.acquire_owned(),
+                )
+                .await
+                .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?
+                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?,
             )
         } else {
             None
         };
+        let pool = if write { &self.changes } else { &self.reads };
+        let operation_slot = pool
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?;
         tokio::task::spawn_blocking(move || {
             let _slots = (operation_slot, write_slot);
             let workspace = if create {

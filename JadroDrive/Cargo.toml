@@ -16,6 +16,7 @@ jadro-identity = { path = "../JadroIdentity" }
 jadro-database = { path = "../JadroDatabase" }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "rt", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
+tokio-stream.workspace = true
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }

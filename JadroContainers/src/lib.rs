@@ -1,4 +1,14 @@
 pub mod contract;
 mod docker;
+#[cfg(unix)]
+mod engine;
+#[cfg(unix)]
+mod host;
+#[cfg(unix)]
+mod host_games;
+mod server;
 
 pub use docker::Docker;
+#[cfg(unix)]
+pub use host::Host;
+pub use server::{capabilities, routes};

@@ -42,7 +42,7 @@ def wait(check, timeout=30):
     raise AssertionError(f"timed out waiting for {check.__name__}: {last_error}")
 
 
-def connect_events(stack, port, path, token, tls, cookie=None, expected=101):
+def connect_events(stack, port, path, token, tls, cookie=None, expected=101, query=""):
     raw = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=10))
     sock = stack.enter_context(tls.wrap_socket(raw, server_hostname="localhost"))
     key = base64.b64encode(secrets.token_bytes(16)).decode()
@@ -50,7 +50,7 @@ def connect_events(stack, port, path, token, tls, cookie=None, expected=101):
         f"Cookie: {cookie}\r\nOrigin: https://localhost:{port}"
     )
     sock.sendall((
-        f"GET {path}/events HTTP/1.1\r\nHost: localhost:{port}\r\n"
+        f"GET {path}/events{query} HTTP/1.1\r\nHost: localhost:{port}\r\n"
         "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
         f"Sec-WebSocket-Key: {key}\r\n{auth}\r\n\r\n"
     ).encode())
@@ -131,7 +131,14 @@ def smoke(directory, binaries, stack):
     if docker_image:
         templates = directory / "docker-templates.json"
         approved = {"image": docker_image, "memory_mb": 64, "milli_cpus": 200, "persistent_data": True}
-        templates.write_text(json.dumps({"test-pause": approved, "test-compose": approved | {"engine": "compose"}}))
+        definitions = {"test-pause": approved, "test-compose": approved | {"engine": "compose"}}
+        if os.environ.get("JADRO_TEST_MINECRAFT_PROFILE") == "1":
+            for edition, port in (("java", 25576), ("bedrock", 19142)):
+                definitions[f"test-{edition}"] = approved | {
+                    "memory_mb": 512,
+                    "minecraft": {"edition": edition, "host_port": port, "eula_accepted": True},
+                }
+        templates.write_text(json.dumps(definitions))
         env["JADRO_DOCKER_TEMPLATES"] = str(templates)
     tls = ssl.create_default_context(cafile=str(ca))
     next_connection = 0.0
@@ -270,9 +277,19 @@ def smoke(directory, binaries, stack):
     assert renewed["refresh_token"] != trusted["refresh_token"]
     request(path + "/telemetry", trusted["token"], status=403)
     request(path + "/telemetry", renewed["token"])
-    request("/v1/session/refresh", body=refresh_payload, status=401)
+    # A repeat right after a rotation is a lost reply: the device rotates once more.
+    retried = request("/v1/session/refresh", body=refresh_payload)
+    assert retried["device_id"] == trusted["device_id"]
+    assert retried["refresh_token"] not in (trusted["refresh_token"], renewed["refresh_token"])
     request(path + "/telemetry", renewed["token"], status=403)
-    request("/v1/session/refresh", body={"refresh_token": renewed["refresh_token"]}, status=401)
+    request(path + "/telemetry", retried["token"])
+    # Once the retry window has passed, any spent token means the device was copied.
+    with contextlib.closing(sqlite3.connect(database)) as connection:
+        connection.execute("UPDATE identity_spent_refresh SET spent_at=spent_at-61")
+        connection.commit()
+    request("/v1/session/refresh", body=refresh_payload, status=401)
+    request(path + "/telemetry", retried["token"], status=403)
+    request("/v1/session/refresh", body={"refresh_token": retried["refresh_token"]}, status=401)
     assert request("/v1/devices", native)["items"] == []
     assert any(item["action"] == "device.refresh_reused" and item["target"] == trusted["device_id"]
                for item in request("/v1/audit?order=desc&limit=10", admin)["items"])
@@ -385,6 +402,12 @@ def smoke(directory, binaries, stack):
     request(upload_path + "/bytes", drive_token, b"world!", method="PATCH", status=204,
             extra={"Upload-Offset": "6", "Content-Type": "application/octet-stream"})
     workspace = drive_root / "users" / drive_user["id"] / "files"
+    connect_events(stack, http, drive, drive_token, tls, expected=400, query="?watch=../outside")
+    external = connect_events(stack, http, drive, drive_token, tls, query="?watch=docs")
+    external_file = workspace / "docs" / "outside-client.txt"
+    external_file.write_bytes(b"external")
+    assert read_event(external) == {"type":"drive.directory_changed","data":{}}
+    external_file.unlink()
     collision = workspace / "docs" / "report.txt"
     collision.write_text("external writer")
     request(upload_path + "/complete", drive_token, {}, status=409)
@@ -415,7 +438,10 @@ def smoke(directory, binaries, stack):
     with large_fixture.open("wb") as large:
         large.truncate(32 * 1024 * 1024 + 1)
     try:
-        request(archive_url, drive_token, status=413)
+        # Archives stream, so a folder past the former 32 MiB limit downloads whole.
+        streamed = request(archive_url, drive_token, raw=True)
+        with tarfile.open(fileobj=io.BytesIO(streamed), mode="r:") as decoded:
+            assert decoded.getmember("oversized.fixture").size == 32 * 1024 * 1024 + 1
     finally:
         large_fixture.unlink()
 
@@ -530,7 +556,7 @@ def smoke(directory, binaries, stack):
     group_url = groups + "/" + group["id"]
     account = request("/v1/account", drive_token)
     assert account == {"id":drive_user["id"],"username":"drive-user","display_name":"drive-user",
-                       "account_type":"family","capabilities":["devices.self","media.request","drive.personal","drive.shared","photos.favorites","photos.albums","photos.heic","photos.changes","drive.archive","drive.sharedEvents"] + (["drive.sharedPurge"] if sys.platform.startswith("linux") else []),
+                       "account_type":"family","capabilities":["devices.self","media.request","drive.personal","drive.shared","photos.favorites","photos.albums","photos.heic","photos.changes","drive.archive","drive.sharedEvents","drive.directoryWatch"] + (["drive.sharedPurge"] if sys.platform.startswith("linux") else []),
                        "groups":[group["id"]]}
     request("/v1/account", operator["token"], status=403)
     assert request("/v1/account", admin)["account_type"] == "owner"
@@ -541,6 +567,36 @@ def smoke(directory, binaries, stack):
     managed = request(shared, admin, workspace_spec, status=201)
     managed_id = managed["workspace"]["id"]
     managed_url = shared + "/" + managed_id
+    shares = "/v1/shares"
+    spec = {"workspace":managed_id, "name":"Family_Photos", "read_only":True}
+    assert "shares.definitions" in request("/v1/account", admin)["capabilities"]
+    request(shares, status=401)
+    request(shares, drive_token, status=403)
+    request(shares, muted, spec, status=403)
+    request(shares, admin, spec | {"name":"../unsafe"}, status=400)
+    request(shares, admin, spec | {"path":"/"}, status=422, raw=True)
+    request(shares, admin, spec | {"password":"invalid"}, status=422, raw=True)
+    definition = request(shares, admin, spec, status=201)
+    share_url = shares + "/" + definition["id"]
+    assert definition["state"] == "disabled" and definition["quota_bytes"] == 32
+    assert request(share_url, admin) == definition
+    preview_url = share_url + "/access-preview"
+    request(preview_url, status=401)
+    request(preview_url, muted, status=403)
+    def access_preview():
+        result = request(preview_url, admin)
+        return {entry["operator"]: entry["requested_access"] for entry in result["principals"]}
+    assert access_preview() == {drive_user["id"]: "read", muted_member["id"]: "read"}
+    inventory = request(shares, admin)
+    assert inventory["shares"] == [definition] and not inventory["capabilities"]["apply"]
+    request(shares, admin, spec, status=409)
+    request(share_url, drive_token, {"revision":1,"name":"bad"}, method="PATCH", status=403)
+    changed = request(share_url, admin, {"revision":1,"read_only":False}, method="PATCH")
+    assert access_preview() == {drive_user["id"]: "write", muted_member["id"]: "read"}
+    assert changed["revision"] == 2 and not changed["read_only"] and changed["state"] == "disabled"
+    request(share_url, admin, {"revision":1,"name":"stale"}, method="PATCH", status=409)
+    request(share_url+"?revision=1", admin, method="DELETE", status=409)
+    request(share_url+"?revision=2", muted, method="DELETE", status=403)
     assert request(managed_url, admin) == managed
     assert request(shared+"/admin", admin)["items"] == [managed["workspace"]]
     assert request(shared, drive_token)["items"][0]["owned"] is True
@@ -551,6 +607,11 @@ def smoke(directory, binaries, stack):
     request(managed_url+"/directories", drive_token, {"path":"event-fixture"}, status=201)
     assert read_event(shared_events) == {"type":"drive.shared_changed","data":{"workspace":managed_id}}
 
+    watched = connect_events(stack, http, managed_url, muted, tls, query="?watch=event-fixture")
+    external_file = drive_root/"users"/("shared-"+managed_id)/"files"/"event-fixture"/"external.txt"
+    external_file.write_bytes(b"external")
+    assert read_event(watched) == {"type":"drive.shared_changed","data":{"workspace":managed_id}}
+    external_file.unlink()
     renamed = request(managed_url, admin, {"revision":1,"name":" Renamed workspace ","membership":[]}, method="PATCH")
     assert renamed["workspace"]["name"] == "Renamed workspace" and renamed["workspace"]["revision"] == 2
     request(managed_url+"/entries", muted, status=404)
@@ -558,11 +619,21 @@ def smoke(directory, binaries, stack):
     request(managed_url, admin, {"revision":2,"membership":[
         {"kind":"group","principal":group["id"],"access":"write"}]}, method="PATCH")
     request(group_url, admin, {"members":[drive_user["id"],muted_member["id"]]}, method="PATCH")
+    assert access_preview() == {drive_user["id"]: "write", muted_member["id"]: "write"}
     request(managed_url+"/directories", muted, {"path":"preserved"}, status=201)
     request(group_url, admin, {"members":[drive_user["id"]]}, method="PATCH")
     request(managed_url+"/entries", muted, status=404)
+    assert access_preview() == {drive_user["id"]: "write"}
     request(managed_url+"?revision=2", admin, status=409, method="DELETE")
     request(managed_url+"?revision=3", admin, status=204, method="DELETE")
+    assert request(share_url, admin)["state"] == "archived"
+    assert request(preview_url, admin) == {"revision":2,"state":"archived","principals":[]}
+    request(share_url, admin, {"revision":2,"name":"revive"}, method="PATCH", status=409)
+    request(share_url+"?revision=2", admin, method="DELETE", status=204)
+    request(share_url, admin, status=404)
+    request(shares, admin, spec, status=409)
+    assert {"drive.share.created","drive.share.updated","drive.share.deleted"} <= {
+        row["action"] for row in request("/v1/audit?order=desc&limit=50", admin)["items"]}
     assert (drive_root/"users"/("shared-"+managed_id)/"files"/"preserved").is_dir()
     assert request(managed_url, admin)["workspace"]["archived_at"] is not None
     assert request(shared, drive_token)["items"] == []
@@ -712,12 +783,22 @@ def smoke(directory, binaries, stack):
     request(permission, admin, {"enabled":True}, method="PUT", status=204)
     assert request("/v1/drive/entries", drive_token)["items"]
     assert request(photos, drive_token) == expected_photos
+    inventory_url = path + "/workloads/inventory"
+    request(inventory_url, operator["token"], status=403)
+    if not docker_image:
+        assert request(inventory_url, admin) == {"status":"unsupported","observed_at":None,"items":[]}
     if docker_image:
         workloads = path + "/workloads"
         def advertised():
-            return request(workloads, admin)["templates"] == ["test-compose", "test-pause"]
+            return request(workloads, admin)["templates"] == sorted(definitions)
 
         wait(advertised)
+        def inventory_contains(template, state):
+            response = request(inventory_url, admin)
+            return (response["status"] == "ready" and response["observed_at"] is not None
+                    and any(row["template"] == template and row["state"] == state
+                            for row in response["items"]))
+        wait(lambda: inventory_contains("test-pause", "absent"))
         request(workloads, operator["token"], status=403)
         request(workloads + "/missing/jobs", admin, {"operation": "create"}, status=404)
         def docker_job(operation, template="test-pause"):
@@ -735,6 +816,15 @@ def smoke(directory, binaries, stack):
         docker_job("create")
         docker_job("start")
         assert json.loads(docker_job("inspect"))["Running"]
+        assert {"pause", "resume"} <= set(request(workloads, admin)["operations"])
+        for _ in range(2):
+            assert json.loads(docker_job("pause")) == {"paused": True}
+        assert json.loads(docker_job("inspect"))["Paused"]
+        wait(lambda: inventory_contains("test-pause", "paused"))
+        for _ in range(2):
+            assert json.loads(docker_job("resume")) == {"paused": False}
+        assert not json.loads(docker_job("inspect"))["Paused"]
+        wait(lambda: inventory_contains("test-pause", "running"))
         docker_job("stats")
         docker_job("logs")
         docker_job("restart")
@@ -746,6 +836,37 @@ def smoke(directory, binaries, stack):
                                           "jadro-test-pause-data"])
         assert json.loads(volume)[0]["Labels"]["org.jadro.template"] == "test-pause"
         print("Rootless Docker create, start, inspect, stats, logs, restart, stop and remove passed")
+        if os.environ.get("JADRO_TEST_MINECRAFT_PROFILE") == "1":
+            for edition, inner, outside in (("java", "25565/tcp", "25576"), ("bedrock", "19132/udp", "19142")):
+                template = f"test-{edition}"
+                name = f"jadro-{template}"
+                docker_job("create", template)
+                docker_job("start", template)
+                assert json.loads(docker_job("inspect", template))["Running"]
+                wait(lambda: inventory_contains(template, "running"))
+                row = next(row for row in request(inventory_url, admin)["items"]
+                           if row["template"] == template)
+                assert row["game"] == {
+                    "edition": edition, "host_port": int(outside),
+                    "transport": inner.split("/")[1], "bind": "loopback",
+                }
+                config = subprocess.check_output(
+                    ["docker", "--host", "unix://" + os.environ["JADRO_DOCKER_SOCKET"],
+                     "inspect", name], text=True, timeout=10)
+                container = json.loads(config)[0]
+                assert container["HostConfig"]["PortBindings"] == {
+                    inner: [{"HostIp": "127.0.0.1", "HostPort": outside}]}
+                assert container["Config"]["User"] == "65532:65532"
+                assert container["HostConfig"]["ReadonlyRootfs"]
+                assert sorted(container["NetworkSettings"]["Networks"]) == [name + "-network"]
+                assert any(mount["Name"] == name + "-data" and mount["Destination"] == "/data"
+                           for mount in container["Mounts"])
+                docker_job("stop", template)
+                docker_job("remove", template)
+                subprocess.run(["docker", "--host", "unix://" + os.environ["JADRO_DOCKER_SOCKET"],
+                                "volume", "inspect", name + "-data"],
+                               check=True, stdout=subprocess.DEVNULL, timeout=10)
+            print("Minecraft template wiring passed using a synthetic container image")
         docker_job("create", "test-compose")
         definition = json.loads(subprocess.check_output(
             ["/usr/bin/docker", "--host", host, "container", "inspect", "jadro-test-compose"]))[0]
@@ -758,6 +879,8 @@ def smoke(directory, binaries, stack):
             ("jadro-test-compose-data", "/data")]
         docker_job("start", "test-compose")
         assert json.loads(docker_job("inspect", "test-compose"))["Running"]
+        assert json.loads(docker_job("pause", "test-compose"))["paused"]
+        assert not json.loads(docker_job("resume", "test-compose"))["paused"]
         docker_job("stop", "test-compose")
         docker_job("remove", "test-compose")
         docker_job("create", "test-compose")

@@ -23,8 +23,11 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-const MAX_ENTRIES: usize = 10_000;
-const MAX_DEPTH: usize = 16;
+const MAX_ENTRIES: usize = 500_000;
+const MAX_DEPTH: usize = 48;
+/// New or changed photos decoded per scan of a folder. The rest follow in the next scans, so a
+/// large first import shows photos within a minute and never holds the volume for long.
+const DECODES_PER_SCAN: usize = 2_000;
 const HEADER_BYTES: u64 = 512 * 1024;
 
 #[derive(FromRow)]
@@ -106,6 +109,8 @@ struct Scan<'a> {
     actor: &'a str,
     volume: &'a str,
     remaining: usize,
+    decodes: usize,
+    deferred: bool,
     previous: BTreeMap<String, Photo>,
     changed: Vec<Photo>,
 }
@@ -171,6 +176,13 @@ impl Scan<'_> {
                 self.previous.remove(&path);
                 continue;
             }
+            if self.decodes == 0 {
+                // Keep the existing record, if any, until a later scan reaches this photo.
+                self.deferred = true;
+                self.previous.remove(&path);
+                continue;
+            }
+            self.decodes -= 1;
             let Some((width, height, taken, capture)) = inspect_photo(directory, &name) else {
                 continue;
             };
@@ -218,11 +230,12 @@ async fn scan_root(drives: &Drives, db: &SqlitePool, root: Root) -> Api<()> {
             let folder = open_directory(&workspace.files()?, &directory)?;
             let mut scan = Scan {
                 actor: &actor, volume: &volume, remaining: MAX_ENTRIES,
+                decodes: DECODES_PER_SCAN, deferred: false,
                 previous: existing.into_iter().map(|photo| (photo.path.clone(), photo)).collect(),
                 changed: Vec::new(),
             };
             scan.visit(&folder, &prefix, 0)?;
-            Ok((scan.changed, scan.previous.into_keys().collect::<Vec<_>>()))
+            Ok((scan.changed, scan.previous.into_keys().collect::<Vec<_>>(), scan.deferred))
         }).await
     }.await;
     let state = match &scan {
@@ -233,7 +246,7 @@ async fn scan_root(drives: &Drives, db: &SqlitePool, root: Root) -> Api<()> {
     let mut tx = db.begin().await.map_err(database_error)?;
     let updated = sqlx::query(
         "INSERT INTO photo_index_roots(operator_id,volume,root,revision,scanned_at,state)
-         SELECT f.operator_id,f.volume,f.path,c.revision,unixepoch(),?
+         SELECT f.operator_id,f.volume,f.path,c.revision,unixepoch()-?,?
          FROM photo_library_folders f
          JOIN photo_library_config c ON c.operator_id=f.operator_id
          JOIN operators o ON o.id=f.operator_id
@@ -242,6 +255,12 @@ async fn scan_root(drives: &Drives, db: &SqlitePool, root: Root) -> Api<()> {
          ON CONFLICT(operator_id,volume,root) DO UPDATE SET
          revision=excluded.revision,scanned_at=excluded.scanned_at,state=excluded.state",
     )
+    // A folder with photos still to decode is due again on the next pass, ten seconds later.
+    .bind(if matches!(scan, Ok((_, _, true))) {
+        60
+    } else {
+        0
+    })
     .bind(state)
     .bind(&root.operator_id)
     .bind(&root.volume)
@@ -253,7 +272,7 @@ async fn scan_root(drives: &Drives, db: &SqlitePool, root: Root) -> Api<()> {
     if updated.rows_affected() == 0 {
         return Ok(());
     }
-    if let Ok((changed, removed)) = scan {
+    if let Ok((changed, removed, _)) = scan {
         for path in removed {
             sqlx::query("DELETE FROM photo_index_items WHERE operator_id=? AND volume=? AND root=? AND path=?")
                 .bind(&root.operator_id).bind(&root.volume).bind(&root.root).bind(path)
