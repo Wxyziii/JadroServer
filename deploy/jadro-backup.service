@@ -7,3 +7,7 @@ EnvironmentFile=/etc/jadro/backup.env
 ExecStart=/opt/jadro/tools/backup
 UMask=0077
 Nice=10
+CPUWeight=25
+IOWeight=25
+MemoryHigh=50%
+NoNewPrivileges=yes
