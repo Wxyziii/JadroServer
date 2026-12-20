@@ -7,6 +7,7 @@ mod events;
 mod jobs;
 mod listing;
 mod managed;
+mod network_shares;
 pub use managed::routes as workspace_admin_routes;
 mod migration;
 mod operations;

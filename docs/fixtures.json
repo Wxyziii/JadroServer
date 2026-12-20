@@ -1419,5 +1419,37 @@
   "live_job": {
     "id": "00000000-0000-0000-0000-000000000000",
     "state": "running"
+  },
+  "networkShareInventory": {
+    "shares": [
+      {
+        "id": "00000000-0000-4000-8000-000000000091",
+        "workspace": "00000000-0000-4000-8000-000000000092",
+        "owner": "00000000-0000-4000-8000-000000000093",
+        "name": "Family_Photos",
+        "volume": "primary",
+        "quota_bytes": 10737418240,
+        "read_only": true,
+        "revision": 1,
+        "state": "disabled"
+      }
+    ],
+    "capabilities": {
+      "definitions": true,
+      "apply": false,
+      "credentials": false,
+      "sessions": false,
+      "write": false
+    }
+  },
+  "networkShareAccessPreview": {
+    "revision": 1,
+    "state": "disabled",
+    "principals": [
+      {
+        "operator": "00000000-0000-4000-8000-000000000093",
+        "requested_access": "read"
+      }
+    ]
   }
 }

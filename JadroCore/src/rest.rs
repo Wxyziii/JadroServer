@@ -239,6 +239,7 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
         ]);
         if core.drive.is_some() {
             capabilities.push("drive.manageWorkspaces");
+            capabilities.extend(["shares.definitions", "shares.accessPreview"]);
         }
         let offered = jadro_containers::capabilities(&core.db).await?;
         let games = core.games.is_some();
