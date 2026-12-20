@@ -39,6 +39,60 @@ struct Template {
     restart_unless_stopped: bool,
     #[serde(default)]
     persistent_data: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    minecraft: Option<Minecraft>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Edition {
+    Java,
+    Bedrock,
+}
+
+impl Edition {
+    fn service(self) -> (u16, &'static str) {
+        match self {
+            Self::Java => (25565, "tcp"),
+            Self::Bedrock => (19132, "udp"),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Minecraft {
+    edition: Edition,
+    eula_accepted: bool,
+    host_port: u16,
+}
+
+impl Minecraft {
+    fn binding(&self) -> String {
+        let (port, transport) = self.edition.service();
+        format!("127.0.0.1:{}:{port}/{transport}", self.host_port)
+    }
+}
+
+fn validate_minecraft(templates: &BTreeMap<String, Template>) -> Result<()> {
+    let mut ports = std::collections::BTreeSet::new();
+    for template in templates.values() {
+        if let Some(game) = &template.minecraft {
+            ensure!(
+                template.engine.is_container()
+                    && template.persistent_data
+                    && template.memory_mb >= 512
+                    && game.eula_accepted
+                    && game.host_port >= 1024,
+                "Minecraft templates require standalone Docker, persistent data, at least 512 MiB, an unprivileged host port and EULA acceptance"
+            );
+            ensure!(
+                ports.insert((game.host_port, game.edition.service().1)),
+                "duplicate Minecraft port and transport"
+            );
+        }
+    }
+    Ok(())
 }
 
 impl Template {
@@ -136,6 +190,7 @@ impl Docker {
                 <= TOTAL_MILLI_CPUS,
             "Docker template CPU limits exceed two CPUs"
         );
+        validate_minecraft(&templates)?;
         let socket = jadro_common::setting("JADRO_DOCKER_SOCKET")?;
         ensure!(
             valid_socket(&socket),
@@ -153,6 +208,27 @@ impl Docker {
             options.iter().any(|option| option == "name=rootless"),
             "Docker daemon must run rootless"
         );
+        if docker
+            .templates
+            .values()
+            .any(|template| template.minecraft.is_some())
+        {
+            let version = docker
+                .command(
+                    &["info", "--format", "{{.ServerVersion}}"],
+                    Duration::from_secs(5),
+                )
+                .await?;
+            let major = version
+                .trim()
+                .split('.')
+                .next()
+                .and_then(|value| value.parse::<u32>().ok());
+            ensure!(
+                major.is_some_and(|value| value >= 28),
+                "Minecraft templates require Docker Engine 28 or newer"
+            );
+        }
         for field in ["MemoryLimit", "SwapLimit", "CPUCfsQuota", "PidsLimit"] {
             let format = format!("{{{{json .{field}}}}}");
             let available = docker
@@ -198,6 +274,7 @@ impl Docker {
                     "container",
                     "ls",
                     "--all",
+                    "--no-trunc",
                     "--filter",
                     &filter,
                     "--format",
@@ -215,7 +292,7 @@ impl Docker {
                     && row[1] == name
                     && row[2] == template_id
                     && row[3] == fingerprint
-                    && row[0].len() == 12
+                    && row[0].len() == 64
                     && row[0].bytes().all(|byte| byte.is_ascii_hexdigit()),
                 "existing container is not owned by this template"
             );
@@ -251,6 +328,14 @@ impl Docker {
             } else {
                 "no"
             };
+            let binding = template.minecraft.as_ref().map(Minecraft::binding);
+            let network = if let Some(binding) = &binding {
+                let network = format!("{name}-network");
+                self.ensure_game_network(&network, template_id).await?;
+                Some((network, binding))
+            } else {
+                None
+            };
             let mut create = vec![
                 "container",
                 "create",
@@ -261,7 +346,6 @@ impl Docker {
                 &label,
                 "--label",
                 &fingerprint_label,
-                "--network=none",
                 "--cap-drop=ALL",
                 "--security-opt=no-new-privileges",
                 "--memory",
@@ -280,6 +364,20 @@ impl Docker {
                 "--restart",
                 restart,
             ];
+            if let Some((network, binding)) = &network {
+                create.extend([
+                    "--network",
+                    network,
+                    "--publish",
+                    binding,
+                    "--env",
+                    "EULA=TRUE",
+                    "--stop-timeout",
+                    "35",
+                ]);
+            } else {
+                create.push("--network=none");
+            }
             let mount = volume.map(|volume| format!("type=volume,src={volume},dst=/data"));
             if let Some(mount) = &mount {
                 create.extend(["--mount", mount]);
@@ -291,11 +389,19 @@ impl Docker {
             return Ok("Container already absent".into());
         }
         let id = id.context("template container is absent")?;
+        // Leave enough of the 60-second Agent lease for lookup and completion.
+        let game_shutdown = template.minecraft.is_some()
+            && matches!(operation, Operation::Stop | Operation::Restart);
+        let (stop_timeout, command_timeout) = if game_shutdown {
+            ("35", Duration::from_secs(43))
+        } else {
+            ("8", Duration::from_secs(18))
+        };
         let arguments: &[&str] = match operation {
             Operation::Create => unreachable!(),
             Operation::Start => &["container", "start", id],
-            Operation::Stop => &["container", "stop", "--time", "8", id],
-            Operation::Restart => &["container", "restart", "--time", "8", id],
+            Operation::Stop => &["container", "stop", "--time", stop_timeout, id],
+            Operation::Restart => &["container", "restart", "--time", stop_timeout, id],
             Operation::Remove => &["container", "rm", "-v", id],
             Operation::Inspect => &["container", "inspect", "--format", "{{json .State}}", id],
             Operation::Logs => &["container", "logs", "--tail", "50", id],
@@ -308,7 +414,7 @@ impl Docker {
                 id,
             ],
         };
-        self.command(arguments, Duration::from_secs(18)).await
+        self.command(arguments, command_timeout).await
     }
 
     async fn compose_create(
@@ -355,6 +461,54 @@ impl Docker {
             "Compose container is not owned by this template"
         );
         Ok(fields[0].to_owned())
+    }
+
+    async fn ensure_game_network(&self, network: &str, template: &str) -> Result<()> {
+        let filter = format!("name=^{network}$");
+        let networks = self
+            .command(
+                &[
+                    "network",
+                    "ls",
+                    "--filter",
+                    &filter,
+                    "--format",
+                    "{{.Name}}",
+                ],
+                Duration::from_secs(5),
+            )
+            .await?;
+        if networks.trim().is_empty() {
+            let owner = format!("org.jadro.template={template}");
+            self.command(
+                &[
+                    "network", "create", "--driver", "bridge", "--label", &owner, network,
+                ],
+                Duration::from_secs(5),
+            )
+            .await?;
+        }
+        let format =
+            r#"{{json .Driver}} {{json (index .Labels "org.jadro.template")}} {{json .Options}}"#;
+        let metadata = self
+            .command(
+                &["network", "inspect", "--format", format, network],
+                Duration::from_secs(5),
+            )
+            .await?;
+        let fields = serde_json::Deserializer::from_str(&metadata)
+            .into_iter::<Value>()
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        ensure!(
+            fields.len() == 3
+                && fields[0] == "bridge"
+                && fields[1] == template
+                && fields[2]
+                    .as_object()
+                    .is_some_and(|options| options.is_empty()),
+            "the network is not managed by this template"
+        );
+        Ok(())
     }
 
     async fn ensure_volume(&self, volume: &str, template: &str) -> Result<()> {
@@ -478,6 +632,33 @@ mod tests {
         assert_eq!(service["read_only"], true);
         assert!(service.get("build").is_none() && service.get("ports").is_none());
         assert_eq!(project["volumes"]["data"]["external"], true);
+    }
+
+    #[test]
+    fn minecraft_transport_eula_and_capacity_are_explicit() {
+        let value = json!({
+            "image":"test@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "memory_mb":1024,"milli_cpus":500,"persistent_data":true,
+            "minecraft":{"edition":"java","eula_accepted":true,"host_port":25575}
+        });
+        let java: Template = serde_json::from_value(value.clone()).unwrap();
+        let mut bedrock: Template = serde_json::from_value(value).unwrap();
+        let game = bedrock.minecraft.as_mut().unwrap();
+        game.edition = Edition::Bedrock;
+        assert_eq!(
+            java.minecraft.as_ref().unwrap().binding(),
+            "127.0.0.1:25575:25565/tcp"
+        );
+        assert_eq!(game.binding(), "127.0.0.1:25575:19132/udp");
+        let mut templates = BTreeMap::from([("a".to_owned(), java), ("b".to_owned(), bedrock)]);
+        assert!(validate_minecraft(&templates).is_ok());
+        let game = templates.get_mut("b").unwrap().minecraft.as_mut().unwrap();
+        game.edition = Edition::Java;
+        assert!(validate_minecraft(&templates).is_err());
+        let game = templates.get_mut("b").unwrap().minecraft.as_mut().unwrap();
+        game.edition = Edition::Bedrock;
+        game.eula_accepted = false;
+        assert!(validate_minecraft(&templates).is_err());
     }
 
     #[test]

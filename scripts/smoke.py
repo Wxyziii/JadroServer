@@ -131,7 +131,14 @@ def smoke(directory, binaries, stack):
     if docker_image:
         templates = directory / "docker-templates.json"
         approved = {"image": docker_image, "memory_mb": 64, "milli_cpus": 200, "persistent_data": True}
-        templates.write_text(json.dumps({"test-pause": approved, "test-compose": approved | {"engine": "compose"}}))
+        definitions = {"test-pause": approved, "test-compose": approved | {"engine": "compose"}}
+        if os.environ.get("JADRO_TEST_MINECRAFT_PROFILE") == "1":
+            for edition, port in (("java", 25576), ("bedrock", 19142)):
+                definitions[f"test-{edition}"] = approved | {
+                    "memory_mb": 512,
+                    "minecraft": {"edition": edition, "host_port": port, "eula_accepted": True},
+                }
+        templates.write_text(json.dumps(definitions))
         env["JADRO_DOCKER_TEMPLATES"] = str(templates)
     tls = ssl.create_default_context(cafile=str(ca))
     next_connection = 0.0
@@ -715,7 +722,7 @@ def smoke(directory, binaries, stack):
     if docker_image:
         workloads = path + "/workloads"
         def advertised():
-            return request(workloads, admin)["templates"] == ["test-compose", "test-pause"]
+            return request(workloads, admin)["templates"] == sorted(definitions)
 
         wait(advertised)
         request(workloads, operator["token"], status=403)
@@ -746,6 +753,30 @@ def smoke(directory, binaries, stack):
                                           "jadro-test-pause-data"])
         assert json.loads(volume)[0]["Labels"]["org.jadro.template"] == "test-pause"
         print("Rootless Docker create, start, inspect, stats, logs, restart, stop and remove passed")
+        if os.environ.get("JADRO_TEST_MINECRAFT_PROFILE") == "1":
+            for edition, inner, outside in (("java", "25565/tcp", "25576"), ("bedrock", "19132/udp", "19142")):
+                template = f"test-{edition}"
+                name = f"jadro-{template}"
+                docker_job("create", template)
+                docker_job("start", template)
+                assert json.loads(docker_job("inspect", template))["Running"]
+                config = subprocess.check_output(
+                    ["docker", "--host", "unix://" + os.environ["JADRO_DOCKER_SOCKET"],
+                     "inspect", name], text=True, timeout=10)
+                container = json.loads(config)[0]
+                assert container["HostConfig"]["PortBindings"] == {
+                    inner: [{"HostIp": "127.0.0.1", "HostPort": outside}]}
+                assert container["Config"]["User"] == "65532:65532"
+                assert container["HostConfig"]["ReadonlyRootfs"]
+                assert sorted(container["NetworkSettings"]["Networks"]) == [name + "-network"]
+                assert any(mount["Name"] == name + "-data" and mount["Destination"] == "/data"
+                           for mount in container["Mounts"])
+                docker_job("stop", template)
+                docker_job("remove", template)
+                subprocess.run(["docker", "--host", "unix://" + os.environ["JADRO_DOCKER_SOCKET"],
+                                "volume", "inspect", name + "-data"],
+                               check=True, stdout=subprocess.DEVNULL, timeout=10)
+            print("Minecraft template wiring passed using a synthetic container image")
         docker_job("create", "test-compose")
         definition = json.loads(subprocess.check_output(
             ["/usr/bin/docker", "--host", host, "container", "inspect", "jadro-test-compose"]))[0]
