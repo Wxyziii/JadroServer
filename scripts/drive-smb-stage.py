@@ -6,21 +6,25 @@ from pathlib import Path
 import secrets
 import subprocess
 import time
+import runpy
 
 if not Path("/.dockerenv").exists() or os.geteuid() or os.listdir("/sys/class/net") != ["lo"]:
     raise SystemExit("Requires a disposable root container with networking disabled")
 
+renderer = runpy.run_path("/stage/drive-samba-config.py")["render_readonly_share"]
 os.umask(0o077)
 os.environ["LC_ALL"] = "C.UTF-8"
 base = Path("/srv/drive-test")
 base.mkdir()
 base.chmod(0o711)
-files = base / "users/shared-fixture/files"
+workspace = "00000000-0000-4000-8000-000000000092"
+mapped_account = "jdsm_" + "1" * 24
+files = base / "users" / f"shared-{workspace}" / "files"
 files.mkdir(parents=True)
 for parent in (files.parent, files.parent.parent):
     parent.chmod(0o711)
 config = base / "smb.conf"
-config.write_text(f"""[global]
+global_config = """[global]
 server role = standalone server
 interfaces = 127.0.0.1/8
 bind interfaces only = yes
@@ -34,7 +38,16 @@ load printers = no
 disable spoolss = yes
 printing = bsd
 printcap name = /dev/null
-[Family]
+"""
+generated = renderer("Family", str(base), workspace, [mapped_account])
+for bad in ([], ["@everyone"], ["root"], ["bad\nread only = no"]):
+    try:
+        renderer("Family", str(base), workspace, bad)
+    except ValueError:
+        continue
+    raise AssertionError("unsafe account list accepted")
+config.write_text(global_config + generated)
+writable_fixture = f"""[Family]
 path = {files}
 browseable = no
 guest ok = no
@@ -43,7 +56,7 @@ read only = yes
 write list = jdwriter
 follow symlinks = no
 wide links = no
-""")
+"""
 os.chdir(base)
 Path("/run/samba").mkdir(exist_ok=True)
 Path("/run/samba").chmod(0o755)
@@ -60,10 +73,11 @@ def credential(user, name):
     Path(name).write_text(f"username = {user}\npassword = {password}\n")
 
 
-for account in ("jdreader", "jdwriter", "jdother"):
+for account in ("jdreader", "jdwriter", "jdother", mapped_account):
     run("useradd", "--no-create-home", "--shell", "/usr/sbin/nologin", account)
     credential(account, account)
 run("setfacl", "-m", "u:jdreader:rx,u:jdwriter:rwx,d:u:jdreader:rx,d:u:jdwriter:rwx", files)
+run("setfacl", "-m", f"u:{mapped_account}:rwx", files)
 run("testparm", "-s", config, stdout=subprocess.DEVNULL)
 outside = base / "outside"
 outside.write_text("must never be exposed")
@@ -109,6 +123,15 @@ def server():
             proc.wait(timeout=15)
 
 
+Path("probe").write_bytes(b"readonly")
+with server():
+    smb(mapped_account, "ls")
+    smb("jdwriter", "ls", denied=True)
+    smb(mapped_account, "put probe compile-denied", denied=True)
+    assert not (files / "compile-denied").exists()
+
+config.write_text(global_config + writable_fixture)
+run("testparm", "-s", config, stdout=subprocess.DEVNULL)
 with server():
     smb("jdreader", "ls")
     smb(None, "ls", denied=True)

@@ -1,9 +1,9 @@
 name: Drive SMB isolation
 on:
   push:
-    paths: ['scripts/drive-smb-stage.py', '.github/workflows/drive-smb.yml']
+    paths: ['scripts/drive-smb-stage.py', 'deploy/drive-samba-config.py', '.github/workflows/drive-smb.yml']
   pull_request:
-    paths: ['scripts/drive-smb-stage.py', '.github/workflows/drive-smb.yml']
+    paths: ['scripts/drive-smb-stage.py', 'deploy/drive-samba-config.py', '.github/workflows/drive-smb.yml']
 permissions:
   contents: read
 jobs:
@@ -18,9 +18,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install distribution Samba inside a disposable image
         run: |
-          docker build -t drive-smb-test - <<'DOCKER'
+          context=$(mktemp -d)
+          trap 'rm -rf -- "$context"' EXIT
+          cp deploy/drive-samba-config.py scripts/drive-smb-stage.py "$context/"
+          docker build -t drive-smb-test -f- "$context" <<'DOCKER'
           FROM ubuntu:${{ matrix.release }}
           RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends samba smbclient python3 acl
+          COPY drive-samba-config.py drive-smb-stage.py /stage/
           DOCKER
       - name: Exercise an isolated SMB3 service over loopback
-        run: docker run --rm --network none -i drive-smb-test python3 - < scripts/drive-smb-stage.py
+        run: docker run --rm --network none drive-smb-test python3 /stage/drive-smb-stage.py
