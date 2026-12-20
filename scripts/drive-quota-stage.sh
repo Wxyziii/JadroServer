@@ -11,7 +11,7 @@ device=
 cleanup() {
     if mountpoint -q "$mountpoint_path"; then umount -- "$mountpoint_path" || return 1; fi
     if [[ -n "$device" ]]; then losetup -d "$device" || return 1; fi
-    rm -f -- "$stage/disposable.img"
+    rm -f -- "$stage/disposable.img" "$stage/drive-test"
     rmdir -- "$mountpoint_path" "$stage"
 }
 trap cleanup EXIT
@@ -87,3 +87,16 @@ assert result.returncode == 42
 print("Concurrent writers shared one kernel quota; the second project stayed independent.")
 print("Cross-project rename/link failed and deletion released space. Sparse logical size exceeds allocation.")
 PY
+
+# A separate project exercises actual Drive accounting while ext4 enforces its
+# hard limit. The test binary runs without elevated privileges.
+if [[ $# == 1 ]]; then
+    install -m 0755 -- "$1" "$stage/drive-test"
+    fixture="$mountpoint_path/drive"
+    mkdir "$fixture"
+    chattr -p 42003 +P "$fixture"
+    setquota -P 42003 0 8192 0 64 "$mountpoint_path"
+    chown nobody "$fixture"
+    runuser -u nobody -- env JADRO_QUOTA_FIXTURE="$fixture" "$stage/drive-test" \
+        --ignored --exact quota::tests::project_quota_and_reservations | grep -F '1 passed'
+fi

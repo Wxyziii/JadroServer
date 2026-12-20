@@ -112,14 +112,20 @@ pub(crate) fn read_json<T: DeserializeOwned>(dir: &Dir, path: &str) -> Api<T> {
 }
 
 pub(crate) fn create_json<T: Serialize>(dir: &Dir, path: &str, data: &T) -> Api<()> {
+    let bytes =
+        serde_json::to_vec(data).map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
     let mut file = dir
         .open_with(path, OpenOptions::new().write(true).create_new(true))
         .map_err(fs_error)?;
-    let bytes =
-        serde_json::to_vec(data).map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-    file.write_all(&bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(fs_error)
+    if let Err(error) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+        drop(file);
+        // A partial JSON record would prevent later workspace accounting.
+        if dir.remove_file(path).is_err() {
+            tracing::warn!("Could not remove incomplete Drive metadata");
+        }
+        return Err(fs_error(error));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
