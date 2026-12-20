@@ -1309,6 +1309,7 @@ dependencies = [
  "tar",
  "time",
  "tokio",
+ "tokio-stream",
  "tokio-util",
  "tracing",
  "uuid",

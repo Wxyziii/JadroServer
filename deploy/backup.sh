@@ -130,6 +130,7 @@ restic check "${check_options[@]}"
 restic dump "$snapshot_id" "$snapshot" | cmp -s -- "$snapshot" -
 phase=retention
 publish_status running null null
-restic forget --tag jadro --keep-daily "$daily" --keep-weekly "$weekly" --keep-monthly "$monthly"
+# Pruning frees the space of forgotten snapshots; without it the repository only grows.
+restic forget --prune --tag jadro --keep-daily "$daily" --keep-weekly "$weekly" --keep-monthly "$monthly"
 python3 "$(dirname -- "$0")/backup-inventory.py" "$mount_handle" "$status_dir" "$daily" "$weekly" "$monthly"
 phase=complete

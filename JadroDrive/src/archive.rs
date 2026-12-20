@@ -9,7 +9,7 @@ use axum::{
 use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
 use tar::{Builder, EntryType, Header};
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{Semaphore, mpsc};
 
 use crate::{
     DriveAuth, DriveState,
@@ -17,35 +17,41 @@ use crate::{
     paths::{Location, checked_path, open_directory, open_file},
 };
 
-const MAX_OUTPUT: usize = 32 * 1024 * 1024;
-const MAX_ENTRIES: usize = 2048;
-const MAX_DEPTH: usize = 16;
+const MAX_ENTRIES: usize = 100_000;
+const MAX_DEPTH: usize = 64;
+const CHUNK: usize = 256 * 1024;
 static ARCHIVES: Semaphore = Semaphore::const_new(2);
 
-#[derive(Default)]
-struct ArchiveBuffer(Vec<u8>);
+/// Hands the archive to the response in chunks, so a folder of any size streams with bounded memory.
+struct Stream {
+    sender: mpsc::Sender<io::Result<Bytes>>,
+    buffer: Vec<u8>,
+}
 
-impl Write for ArchiveBuffer {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > MAX_OUTPUT - self.0.len() {
-            return Err(io::ErrorKind::FileTooLarge.into());
+impl Stream {
+    fn send(&mut self) -> io::Result<()> {
+        if self.buffer.is_empty() {
+            return Ok(());
         }
-        self.0.write(bytes)
+        let chunk = Bytes::from(std::mem::replace(&mut self.buffer, Vec::with_capacity(CHUNK)));
+        // The download was cancelled when the response dropped its receiver.
+        self.sender
+            .blocking_send(Ok(chunk))
+            .map_err(|_| io::ErrorKind::BrokenPipe.into())
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.buffer.extend_from_slice(bytes);
+        if self.buffer.len() >= CHUNK {
+            self.send()?;
+        }
+        Ok(bytes.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-struct Download {
-    bytes: Vec<u8>,
-    _permit: SemaphorePermit<'static>,
-}
-
-impl AsRef<[u8]> for Download {
-    fn as_ref(&self) -> &[u8] {
-        &self.bytes
+        self.send()
     }
 }
 
@@ -59,21 +65,43 @@ pub(crate) async fn download<A: DriveAuth>(
     let permit = ARCHIVES
         .try_acquire()
         .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?;
-    // Hold the output slot until the bytes have been sent or dropped.
-    let result = drive
-        .read_existing(actor, move |workspace| {
-            let folder = open_directory(&workspace.files()?, &path)?;
-            let mut archive = Builder::new(ArchiveBuffer::default());
-            let mut remaining = MAX_ENTRIES;
-            append(&mut archive, &folder, "", 0, &mut remaining)?;
-            Ok(Download {
-                bytes: archive.into_inner().map_err(archive_error)?.0,
-                _permit: permit,
-            })
+    // Answer a missing folder with a status code before the response starts.
+    let checked = path.clone();
+    drive
+        .clone()
+        .read_existing(actor.clone(), move |workspace| {
+            open_directory(&workspace.files()?, &checked).map(drop)
         })
         .await?;
-    state.access(&headers).await?;
-    let bytes = Bytes::from_owner(result);
+    let (sender, receiver) = mpsc::channel::<io::Result<Bytes>>(8);
+    let failure = sender.clone();
+    tokio::spawn(async move {
+        let result = drive
+            .read_existing(actor, move |workspace| {
+                // Holds one of two archive slots and a volume read slot until the last byte.
+                let _permit = permit;
+                let folder = open_directory(&workspace.files()?, &path)?;
+                let mut archive = Builder::new(Stream {
+                    sender,
+                    buffer: Vec::with_capacity(CHUNK),
+                });
+                let mut remaining = MAX_ENTRIES;
+                append(&mut archive, &folder, "", 0, &mut remaining)?;
+                archive
+                    .into_inner()
+                    .and_then(|mut stream| stream.flush())
+                    .map_err(archive_error)
+            })
+            .await;
+        if let Err(error) = result {
+            tracing::warn!(status = %error.0, "Drive folder archive ended early");
+            // An error chunk aborts the transfer, so the client never mistakes it for a whole archive.
+            let _ = failure
+                .send(Err(io::Error::other("archive incomplete")))
+                .await;
+        }
+    });
+    let body = tokio_stream::wrappers::ReceiverStream::new(receiver);
     Ok((
         [
             (header::CONTENT_TYPE, "application/x-tar"),
@@ -84,13 +112,13 @@ pub(crate) async fn download<A: DriveAuth>(
             (header::CACHE_CONTROL, "no-store"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
-        Body::from(bytes),
+        Body::from_stream(body),
     )
         .into_response())
 }
 
 fn append(
-    archive: &mut Builder<ArchiveBuffer>,
+    archive: &mut Builder<impl Write>,
     folder: &Dir,
     prefix: &str,
     depth: usize,
@@ -132,9 +160,6 @@ fn append(
             let file = open_file(folder, name)?;
             let before = file.metadata().map_err(fs_error)?;
             let len = before.len();
-            if len > MAX_OUTPUT as u64 {
-                return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
-            }
             header.set_entry_type(EntryType::Regular);
             header.set_mode(0o644);
             header.set_size(len);

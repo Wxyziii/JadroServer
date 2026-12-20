@@ -4239,7 +4239,7 @@
     "/v1/session/refresh": {
       "post": {
         "operationId": "refreshDeviceSession",
-        "description": "Native only. Rotate the refresh token and replace the previous access token. Reuse revokes the device. Send only one refresh at a time.",
+        "description": "Native only. Rotate the refresh token and replace the previous access token. Reuse revokes the device. Send only one refresh at a time. A repeat of a refresh token within 60 seconds of its rotation, typically after a lost reply, rotates the device once more. A spent token presented later still revokes the device.",
         "security": [],
         "requestBody": {
           "required": true,
@@ -4555,7 +4555,7 @@
     "/v1/session": {
       "post": {
         "operationId": "createSession",
-        "description": "Browser mode requires the configured HTTPS Origin. Native clients may request a trusted device by sending device.name. Its access token lasts eight hours and its rotating refresh credential has a sliding 180-day expiry.",
+        "description": "Browser mode requires the configured HTTPS Origin. Native clients may request a trusted device by sending device.name. Its access token lasts eight hours and its rotating refresh credential has a sliding 180-day expiry. After 10 wrong passwords for one username within 15 minutes, sign-in for that username answers 429 until the window ends. Other accounts are unaffected.",
         "responses": {
           "200": {
             "description": "Success",
@@ -13715,6 +13715,57 @@
             }
           }
         }
+      }
+    },
+    "/v1/operators/{id}/enable": {
+      "post": {
+        "operationId": "enableOperator",
+        "description": "Administrator only. Turns a disabled account on again with its files and settings. It signs in again with its password. 404 when the account doesn't exist or isn't disabled.",
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     }
   },

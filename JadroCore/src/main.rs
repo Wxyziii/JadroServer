@@ -12,6 +12,7 @@ use jadro_protocol::wire::agent_gateway_server;
 use serde_json::Value;
 use sqlx::SqlitePool;
 use std::net::SocketAddr;
+use std::time::Duration;
 use tokio::sync::broadcast;
 use tonic::transport::{Identity as TlsIdentity, Server, ServerTlsConfig};
 
@@ -143,10 +144,40 @@ async fn main() -> Result<()> {
                 Err(error) => Some(Err(error)),
             }
         });
+    // systemd stops Core with SIGTERM. Let running requests finish for up to ten seconds.
+    let handle = axum_server::Handle::new();
+    let stopping = handle.clone();
+    tokio::spawn(async move {
+        stopped().await;
+        tracing::info!("core stopping");
+        stopping.graceful_shutdown(Some(Duration::from_secs(10)));
+    });
     tokio::select! {
-        result = axum_server::from_tcp_rustls(http_listener,tls)?.map(|acceptor| acceptor.acceptor(connection::Limits::default())).serve(router.into_make_service()) => result?,
-        result = grpc_server.serve_with_incoming(incoming) => result?,
-        result = tokio::signal::ctrl_c() => result?,
+        result = axum_server::from_tcp_rustls(http_listener,tls)?.handle(handle).map(|acceptor| acceptor.acceptor(connection::Limits::default())).serve(router.into_make_service()) => result?,
+        result = grpc_server.serve_with_incoming_shutdown(incoming, async {
+            stopped().await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }) => result?,
     }
     Ok(())
+}
+
+async fn stopped() {
+    #[cfg(unix)]
+    {
+        let Ok(mut terminate) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        else {
+            let _ = tokio::signal::ctrl_c().await;
+            return;
+        };
+        tokio::select! {
+            _ = terminate.recv() => {},
+            _ = tokio::signal::ctrl_c() => {},
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }

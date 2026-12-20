@@ -6,6 +6,9 @@ use sqlx::{FromRow, SqliteConnection};
 pub(super) const ACCESS_SECONDS: i64 = 8 * 60 * 60;
 const REFRESH_SECONDS: i64 = 180 * 24 * 60 * 60;
 const DEVICE_LIMIT: i64 = 32;
+/// A phone can lose the reply to a refresh and send the same token again. Within this window the
+/// repeat rotates once more; after it, a spent token still means the device was copied.
+const RETRY_SECONDS: i64 = 60;
 
 #[derive(Deserialize)]
 pub(super) struct DeviceInput {
@@ -120,6 +123,51 @@ async fn refresh(
     .bind(&previous)
     .fetch_optional(&mut *tx)
     .await?;
+    let device = match device {
+        Some(device) => Some(device),
+        // Rotate a recently spent token's device to a fresh token. The token handed out by the
+        // first rotation becomes spent in turn, so a copied token still ends the device later.
+        None => {
+            let retried: Option<(String, String, i64)> = sqlx::query_as(
+                "SELECT d.id,d.refresh_hash,r.spent_at FROM identity_spent_refresh r
+                 JOIN identity_devices d ON d.id=r.device_id
+                 JOIN operators o ON o.id=d.operator_id
+                 WHERE r.token_hash=? AND r.spent_at>unixepoch()-? AND d.expires_at>unixepoch()
+                 AND o.disabled_at IS NULL",
+            )
+            .bind(&previous)
+            .bind(RETRY_SECONDS)
+            .fetch_optional(&mut *tx)
+            .await?;
+            match retried {
+                Some((id, current, spent_at)) => {
+                    // The token the lost reply carried is spent too, so a copy of it is caught
+                    // later. It keeps the first rotation's time, so the window closes on schedule
+                    // even if two holders keep retrying.
+                    sqlx::query(
+                        "INSERT INTO identity_spent_refresh(token_hash,device_id,spent_at)
+                         VALUES(?,?,?) ON CONFLICT(token_hash) DO NOTHING",
+                    )
+                    .bind(&current)
+                    .bind(&id)
+                    .bind(spent_at)
+                    .execute(&mut *tx)
+                    .await?;
+                    sqlx::query_as::<_, (String, String)>(
+                        "UPDATE identity_devices SET refresh_hash=?,last_used_at=unixepoch(),expires_at=unixepoch()+?
+                         WHERE id=? AND refresh_hash=? RETURNING id,operator_id",
+                    )
+                    .bind(digest(&next))
+                    .bind(REFRESH_SECONDS)
+                    .bind(&id)
+                    .bind(&current)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                }
+                None => None,
+            }
+        }
+    };
     let Some((id, operator_id)) = device else {
         if let Some((id, operator_id)) = sqlx::query_as::<_, (String, String)>(
             "DELETE FROM identity_devices WHERE expires_at>unixepoch()
@@ -135,11 +183,15 @@ async fn refresh(
         tx.commit().await?;
         return Err(ApiError(StatusCode::UNAUTHORIZED));
     };
-    sqlx::query("INSERT INTO identity_spent_refresh(token_hash,device_id) VALUES(?,?)")
-        .bind(previous)
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
+    // An ordinary rotation opens the retry window for the token it replaces.
+    sqlx::query(
+        "INSERT INTO identity_spent_refresh(token_hash,device_id,spent_at)
+         VALUES(?,?,unixepoch()) ON CONFLICT(token_hash) DO NOTHING",
+    )
+    .bind(&previous)
+    .bind(&id)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("DELETE FROM sessions WHERE device_id=?")
         .bind(&id)
         .execute(&mut *tx)

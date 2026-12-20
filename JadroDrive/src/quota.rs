@@ -8,7 +8,7 @@ use cap_std::fs::Dir;
 use serde_json::{Value, json};
 
 use crate::{
-    DriveAuth, DriveState, MAX_LIST_ENTRIES,
+    DriveAuth, DriveState,
     error::{Api, ApiError, fs_error},
     paths::read_json,
     storage::{Upload, Workspace, data_name},
@@ -47,8 +47,13 @@ impl Usage {
     }
 }
 
+/// Entries counted for one usage total. Counting reads only directory metadata, so two million
+/// entries take a few seconds on an SSD; a household library stays well below that.
+const MAX_COUNTED_ENTRIES: usize = 2_000_000;
+const MAX_COUNTED_DEPTH: u32 = 256;
+
 fn storage_usage(workspace: &Workspace) -> Api<Usage> {
-    let mut budget = MAX_LIST_ENTRIES;
+    let mut budget = MAX_COUNTED_ENTRIES;
     let uploads = workspace.uploads()?;
     let mut remaining = 0_u64;
     for entry in uploads.entries().map_err(fs_error)? {
@@ -92,7 +97,7 @@ pub(crate) fn ensure_quota(workspace: &Workspace, quota: u64, additional: u64) -
 }
 
 pub(crate) fn tree_bytes(root: &Dir, remaining: &mut usize, depth: u32) -> Api<u64> {
-    if depth > 64 {
+    if depth > MAX_COUNTED_DEPTH {
         return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
     }
     let mut bytes = 0_u64;

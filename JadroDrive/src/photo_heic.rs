@@ -9,7 +9,8 @@ use crate::{
 };
 use axum::http::StatusCode;
 
-pub(crate) const MAX_INPUT: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_INPUT: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_DECODE_BYTES: u64 = 320 * 1024 * 1024;
 
 fn still(info: ImageInfo) -> Option<ImageInfo> {
     let hevc = info.kind == FileKind::Heic
@@ -76,7 +77,7 @@ pub(crate) fn preview(data: &[u8], edge: u32, max_edge: u32, max_pixels: u64) ->
     let decode = heifer::Options::default()
         .with_max_threads(1)
         .with_max_pixels(max_pixels)
-        .with_max_memory_bytes(128 * 1024 * 1024);
+        .with_max_memory_bytes(MAX_DECODE_BYTES);
     let options = heifer::PreviewOptions::new(edge, edge)
         .with_max_canvas_pixels(max_pixels)
         .with_decode_options(decode);
