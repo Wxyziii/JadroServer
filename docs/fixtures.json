@@ -875,5 +875,549 @@
         "game": null
       }
     ]
+  },
+  "docker_engine": {
+    "engine_version": "28.1",
+    "storage_driver": "overlay2",
+    "cpu_count": 8,
+    "memory_bytes": 34359738368,
+    "disk": {
+      "images_bytes": 6120328396,
+      "containers_bytes": 214748364,
+      "volumes_bytes": 41875931136,
+      "build_cache_bytes": 1073741824
+    },
+    "checked_at": 1797700000,
+    "publishes_on": "127.0.0.1"
+  },
+  "docker_containers": {
+    "items": [
+      {
+        "id": "c1",
+        "name": "sample-nginx",
+        "image": "nginx:1.27-alpine",
+        "state": "running",
+        "health": "healthy",
+        "started_at": 1797287200,
+        "restart_count": 0,
+        "restart_policy": "unless-stopped",
+        "project": "sample-web",
+        "ports": [
+          {
+            "host_ip": "192.0.2.10",
+            "host": 8443,
+            "container": 443,
+            "protocol": "tcp"
+          }
+        ],
+        "mounts": [
+          {
+            "type": "volume",
+            "name": "sample-web-content",
+            "target": "/usr/share/nginx/html",
+            "read_only": true
+          }
+        ],
+        "networks": [
+          "sample-web_default"
+        ],
+        "cpu_percent": 1.2,
+        "memory_bytes": 39845888,
+        "memory_limit_bytes": 268435456
+      },
+      {
+        "id": "c2",
+        "name": "sample-postgres",
+        "image": "postgres:17",
+        "state": "running",
+        "health": "healthy",
+        "started_at": 1797287190,
+        "restart_count": 0,
+        "restart_policy": "unless-stopped",
+        "project": "sample-web",
+        "ports": [
+          {
+            "container": 5432,
+            "protocol": "tcp"
+          }
+        ],
+        "mounts": [
+          {
+            "type": "volume",
+            "name": "sample-pg-data",
+            "target": "/var/lib/postgresql/data",
+            "read_only": false
+          }
+        ],
+        "networks": [
+          "sample-web_default"
+        ],
+        "cpu_percent": 3.8,
+        "memory_bytes": 432013312,
+        "memory_limit_bytes": 2147483648
+      },
+      {
+        "id": "c3",
+        "name": "sample-survival",
+        "image": "sample/minecraft:paper",
+        "state": "running",
+        "started_at": 1797600000,
+        "restart_count": 1,
+        "restart_policy": "unless-stopped",
+        "managed_by": "games",
+        "ports": [
+          {
+            "host": 25565,
+            "container": 25565,
+            "protocol": "tcp"
+          }
+        ],
+        "mounts": [
+          {
+            "type": "volume",
+            "name": "sample-survival-data",
+            "target": "/data",
+            "read_only": false
+          }
+        ],
+        "networks": [
+          "sample-games"
+        ],
+        "cpu_percent": 14.0,
+        "memory_bytes": 3328599654,
+        "memory_limit_bytes": 6442450944
+      }
+    ],
+    "next_after": null
+  },
+  "docker_projects": {
+    "items": [
+      {
+        "name": "sample-web",
+        "state": "running",
+        "services": [
+          {
+            "name": "nginx",
+            "state": "running",
+            "container": "c1"
+          },
+          {
+            "name": "postgres",
+            "state": "running",
+            "container": "c2"
+          }
+        ],
+        "editable": true,
+        "revision": 3
+      }
+    ],
+    "next_after": null
+  },
+  "game_catalog": {
+    "types": [
+      {
+        "id": "vanilla",
+        "name": "Vanilla",
+        "edition": "java",
+        "versions": [
+          {
+            "id": "sample-2.0",
+            "stable": true
+          },
+          {
+            "id": "sample-1.9",
+            "stable": true
+          }
+        ],
+        "mods": false,
+        "plugins": false
+      },
+      {
+        "id": "paper",
+        "name": "Paper",
+        "edition": "java",
+        "versions": [
+          {
+            "id": "sample-2.0",
+            "stable": true
+          }
+        ],
+        "mods": false,
+        "plugins": true
+      },
+      {
+        "id": "purpur",
+        "name": "Purpur",
+        "edition": "java",
+        "versions": [
+          {
+            "id": "sample-2.0",
+            "stable": true
+          }
+        ],
+        "mods": false,
+        "plugins": true
+      },
+      {
+        "id": "fabric",
+        "name": "Fabric",
+        "edition": "java",
+        "versions": [
+          {
+            "id": "sample-2.0",
+            "stable": true
+          }
+        ],
+        "mods": true,
+        "plugins": false
+      },
+      {
+        "id": "forge",
+        "name": "Forge",
+        "edition": "java",
+        "versions": [
+          {
+            "id": "sample-1.9",
+            "stable": true
+          }
+        ],
+        "mods": true,
+        "plugins": false
+      },
+      {
+        "id": "neoforge",
+        "name": "NeoForge",
+        "edition": "java",
+        "versions": [
+          {
+            "id": "sample-2.0",
+            "stable": true
+          }
+        ],
+        "mods": true,
+        "plugins": false
+      }
+    ],
+    "eula_url": "https://www.minecraft.net/eula",
+    "machines": [
+      {
+        "id": "sample-machine",
+        "free_memory_bytes": 17179869184,
+        "networks": [
+          "lan",
+          "tailnet"
+        ]
+      }
+    ]
+  },
+  "game_servers": {
+    "items": [
+      {
+        "id": "m1",
+        "revision": 7,
+        "name": "Sample Survival",
+        "machine_id": "sample-machine",
+        "type": "paper",
+        "version": "sample-2.0",
+        "state": "running",
+        "container_id": "c3",
+        "addresses": [
+          {
+            "network": "lan",
+            "host": "sample-server.local",
+            "port": 25565
+          },
+          {
+            "network": "tailnet",
+            "host": "sample-server.example.ts.net",
+            "port": 25565
+          }
+        ],
+        "players_online": 3,
+        "max_players": 20,
+        "motd": "A sample world",
+        "cpu_percent": 14.0,
+        "memory_bytes": 3328599654,
+        "memory_limit_bytes": 6442450944,
+        "tps": null,
+        "started_at": 1797600000,
+        "world_bytes": 2147483648,
+        "last_backup_at": 1797680000,
+        "online_mode": true,
+        "whitelist": true,
+        "can_manage": true,
+        "game": "minecraft"
+      },
+      {
+        "id": "m2",
+        "revision": 2,
+        "name": "Sample Modded",
+        "machine_id": "sample-machine",
+        "type": "fabric",
+        "version": "sample-2.0",
+        "state": "stopped",
+        "addresses": [],
+        "max_players": 8,
+        "motd": "",
+        "memory_limit_bytes": 8589934592,
+        "online_mode": true,
+        "whitelist": false,
+        "can_manage": true,
+        "tps": null,
+        "game": "minecraft"
+      },
+      {
+        "id": "m9",
+        "revision": 7,
+        "name": "Sample Unreachable",
+        "machine_id": "sample-machine",
+        "type": "paper",
+        "version": "sample-2.0",
+        "state": "unreachable",
+        "container_id": null,
+        "addresses": [
+          {
+            "network": "lan",
+            "host": "sample-server.local",
+            "port": 25565
+          },
+          {
+            "network": "tailnet",
+            "host": "sample-server.example.ts.net",
+            "port": 25565
+          }
+        ],
+        "players_online": null,
+        "max_players": 20,
+        "motd": "A sample world",
+        "cpu_percent": null,
+        "memory_bytes": null,
+        "memory_limit_bytes": 6442450944,
+        "tps": null,
+        "started_at": null,
+        "world_bytes": 2147483648,
+        "last_backup_at": 1797680000,
+        "online_mode": true,
+        "whitelist": true,
+        "can_manage": true,
+        "game": "minecraft",
+        "detail": "The machine isn't connected."
+      }
+    ],
+    "next_after": null
+  },
+  "game_players": {
+    "items": [
+      {
+        "uuid": "p1",
+        "name": "SamplePlayerA",
+        "online": true,
+        "operator": true,
+        "whitelisted": true,
+        "banned": false,
+        "last_seen_at": 1797700000
+      },
+      {
+        "uuid": "p2",
+        "name": "SamplePlayerB",
+        "online": true,
+        "operator": false,
+        "whitelisted": true,
+        "banned": false,
+        "last_seen_at": 1797700000
+      },
+      {
+        "uuid": "p3",
+        "name": "SamplePlayerC",
+        "online": false,
+        "operator": false,
+        "whitelisted": false,
+        "banned": true,
+        "last_seen_at": 1797000000
+      }
+    ],
+    "next_after": null
+  },
+  "game_addons": {
+    "items": [
+      {
+        "id": "x1",
+        "name": "Sample Permissions",
+        "version": "5.4",
+        "enabled": true,
+        "source": "modrinth",
+        "project": "p1",
+        "kind": "mod",
+        "file_name": "sample-permissions-5.4.jar",
+        "update_available": "5.5",
+        "pinned": false,
+        "from_pack": false,
+        "client_side": "unsupported",
+        "page_url": "https://example.com/p1",
+        "problems": []
+      },
+      {
+        "id": "x2",
+        "name": "Sample Map",
+        "version": "1.2",
+        "enabled": false,
+        "source": "file",
+        "kind": "mod",
+        "file_name": "sample-map-1.2.jar",
+        "pinned": false,
+        "from_pack": false,
+        "client_side": "unknown",
+        "problems": [
+          "Needs a newer server version"
+        ]
+      },
+      {
+        "id": "x3",
+        "name": "Sample Biomes",
+        "version": "3.1",
+        "enabled": true,
+        "source": "modrinth",
+        "project": "p2",
+        "kind": "mod",
+        "file_name": "sample-biomes-3.1.jar",
+        "pinned": true,
+        "update_available": "3.2",
+        "from_pack": true,
+        "client_side": "required",
+        "page_url": "https://example.com/p2",
+        "problems": []
+      },
+      {
+        "id": "x4",
+        "name": "Sample Machines",
+        "version": "0.9.2",
+        "enabled": true,
+        "source": "curseforge",
+        "project": "p3",
+        "kind": "mod",
+        "file_name": "sample-machines-0.9.2.jar",
+        "pinned": false,
+        "from_pack": true,
+        "client_side": "required",
+        "page_url": "https://example.com/p3",
+        "problems": []
+      },
+      {
+        "id": "x5",
+        "name": "Sample Library",
+        "version": "11.0",
+        "enabled": true,
+        "source": "modrinth",
+        "project": "p4",
+        "kind": "mod",
+        "file_name": "sample-library-11.0.jar",
+        "pinned": false,
+        "from_pack": true,
+        "client_side": "optional",
+        "page_url": "https://example.com/p4",
+        "problems": []
+      }
+    ],
+    "next_after": null
+  },
+  "game_backups": {
+    "items": [
+      {
+        "id": "b1",
+        "created_at": 1797680000,
+        "size_bytes": 1932735283,
+        "reason": "schedule"
+      },
+      {
+        "id": "b2",
+        "created_at": 1797590000,
+        "size_bytes": 1825361100,
+        "reason": "manual"
+      }
+    ],
+    "next_after": null
+  },
+  "game_schedules": {
+    "items": [
+      {
+        "id": "h1",
+        "action": "backup",
+        "cron": "0 4 * * *",
+        "enabled": true
+      },
+      {
+        "id": "h2",
+        "action": "restart",
+        "cron": "30 4 * * 1",
+        "warn_minutes": 10,
+        "enabled": true
+      }
+    ],
+    "next_after": null
+  },
+  "game_properties": {
+    "items": [
+      {
+        "key": "difficulty",
+        "value": "normal",
+        "kind": "choice",
+        "choices": [
+          "peaceful",
+          "easy",
+          "normal",
+          "hard"
+        ],
+        "restart_required": false
+      },
+      {
+        "key": "view-distance",
+        "value": "10",
+        "kind": "number",
+        "restart_required": true
+      },
+      {
+        "key": "pvp",
+        "value": "true",
+        "kind": "boolean",
+        "restart_required": true
+      }
+    ],
+    "next_after": null
+  },
+  "game_modpack": {
+    "name": "Sample Adventure Pack",
+    "version": "2.0",
+    "source": "modrinth",
+    "project": "p9",
+    "game_version": "sample-2.0",
+    "loader": "Fabric",
+    "mods": 3,
+    "update_available": "2.1",
+    "update_version": "v9",
+    "page_url": "https://example.com/p9",
+    "changes": [
+      {
+        "id": "k1",
+        "kind": "added",
+        "name": "Sample Permissions"
+      },
+      {
+        "id": "k2",
+        "kind": "version",
+        "name": "Sample Biomes",
+        "from": "3.0",
+        "to": "3.1"
+      },
+      {
+        "id": "k3",
+        "kind": "config",
+        "name": "config/sample-machines.toml"
+      }
+    ],
+    "problems": []
+  },
+  "live_job": {
+    "id": "00000000-0000-0000-0000-000000000000",
+    "state": "running"
   }
 }

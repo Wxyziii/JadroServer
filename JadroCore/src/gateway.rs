@@ -93,8 +93,59 @@ impl Core {
     }
 }
 
+type Answers<T> = std::pin::Pin<Box<dyn tokio_stream::Stream<Item = Result<T, Status>> + Send>>;
+
 #[tonic::async_trait]
 impl agent_gateway_server::AgentGateway for Core {
+    type ListenStream = Answers<Call>;
+    type ServeStream = Answers<Frame>;
+
+    async fn listen(
+        &self,
+        request: Request<Hello>,
+    ) -> Result<RpcResponse<Self::ListenStream>, Status> {
+        let machine = self.authenticate_agent(&request).await?;
+        let metadata = request.metadata().clone();
+        let text = request.into_inner().capabilities;
+        let offered: Value = (text.len() <= 4096)
+            .then(|| serde_json::from_str(&text).ok())
+            .flatten()
+            .filter(Value::is_object)
+            .ok_or_else(|| Status::invalid_argument("invalid capabilities"))?;
+        jadro_link::record_live(&self.db, &machine, &offered.to_string())
+            .await
+            .map_err(rpc_error)?;
+        use tokio_stream::StreamExt;
+        let core = self.clone();
+        // A line can stay open for days, so each request is only handed over while the credential
+        // is still good.
+        let calls = self.hub.listen(&machine, offered).then(move |call| {
+            let (core, machine) = (core.clone(), machine.clone());
+            let mut check = Request::new(());
+            *check.metadata_mut() = metadata.clone();
+            async move {
+                match core.authenticate_agent(&check).await {
+                    Ok(_) => Ok(call),
+                    Err(status) => {
+                        core.hub.close(&machine);
+                        Err(status)
+                    }
+                }
+            }
+        });
+        Ok(RpcResponse::new(Box::pin(calls)))
+    }
+
+    async fn serve(
+        &self,
+        request: Request<tonic::Streaming<Frame>>,
+    ) -> Result<RpcResponse<Self::ServeStream>, Status> {
+        let machine = self.authenticate_agent(&request).await?;
+        use tokio_stream::StreamExt;
+        let frames = self.hub.accept(&machine, request.into_inner()).await?;
+        Ok(RpcResponse::new(Box::pin(frames.map(Ok))))
+    }
+
     async fn enroll(
         &self,
         request: Request<Enrollment>,

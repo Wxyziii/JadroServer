@@ -13,7 +13,9 @@ The root Cargo workspace builds two executables. Core owns the HTTPS, WebSocket 
 | JadroAgent | Enrollment and credentials, polling, and dispatch to typed executors |
 | JadroIdentity | Operator login and sessions, machine permissions and credentials |
 | JadroDrive | Operator workspaces, uploads, downloads, search, quota, recycle and file events |
-| JadroContainers | Typed workload contract and Docker execution |
+| JadroContainers | Typed workload contract, Docker execution, live container management and the host side of game servers |
+| JadroGames | Game servers: records, official downloads, mods and modpacks, settings, backups and schedules (Core only) |
+| JadroLink | Live calls between Core and its Agents, and the jobs that report on them |
 | JadroBackup | Backup status HTTP endpoint; host backup and restore scripts live in deploy/ |
 | JadroMonitor | Hardware, SMART and service telemetry |
 | JadroNetwork | Connection admission for Core's HTTPS and gRPC listeners |
@@ -36,3 +38,9 @@ Core runs embedded SQLx migrations, enables WAL and foreign keys and sets a five
 ## ADR 3 · Typed job boundary
 
 The only job implementation reads system data using sysinfo. Job input carries no program or argument list. Disruptive jobs need action-specific idempotency and narrowly scoped privileges. HomeOps informed the planned temporary-upload, recycle and bounded-listing design. Its path-based resolver needs review before use with concurrent Samba and Syncthing writers. The archived portal and HomeOps informed migration and service layout.
+
+## ADR 4 · Live calls beside the polling queue
+
+The polling queue runs one leased job at a time and returns at most 8 KB, which suits template jobs and survives restarts. Logs, consoles, file transfers and inventories need more. An Agent whose host allows live management opens a second outbound connection with two RPCs. `Listen` announces what the host allows and waits. For each request Core sends a call ID, and the Agent opens a `Serve` stream for it, so flow control and cancellation belong to one call. The machine never listens on a port for Core.
+
+Calls are typed (`jadro_containers::contract::Call`). The Agent checks every argument again and refuses what its host didn't enable, so a compromised Core can't reach beyond those operations. Only the machine that was asked can answer a call, and its error texts are shortened and stripped of control characters. Live work is recorded in `live_jobs` and audited when it starts. It ends with Core: a restart marks it failed, and every multi-step change leaves the old state usable until the new one is complete.

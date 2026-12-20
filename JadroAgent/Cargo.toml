@@ -7,6 +7,7 @@ edition = "2024"
 anyhow = "1"
 jadro-common = { path = "../JadroCommon" }
 jadro-containers = { path = "../JadroContainers" }
+jadro-link = { path = "../JadroLink" }
 jadro-monitor = { path = "../JadroMonitor" }
 jadro-protocol = { path = "../JadroProtocol" }
 tokio = { version = "1", features = ["fs", "macros", "rt", "time"] }

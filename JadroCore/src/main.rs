@@ -21,6 +21,9 @@ struct Core {
     identity: Identity,
     events: broadcast::Sender<Event>,
     drive: Option<Drives>,
+    games: Option<jadro_games::Games>,
+    /// Agents that are connected for live calls.
+    hub: jadro_link::Hub,
 }
 
 #[derive(Clone)]
@@ -43,6 +46,14 @@ impl DriveAuth for Core {
 }
 
 impl Core {
+    /// Audited live work on machines.
+    fn jobs(&self) -> jadro_link::Jobs {
+        let core = self.clone();
+        jadro_link::Jobs {
+            db: self.db.clone(),
+            emit: std::sync::Arc::new(move |machine, kind, data| core.emit(machine, kind, data)),
+        }
+    }
     fn emit(&self, machine: &str, kind: &'static str, data: Value) {
         let _ = self.events.send(Event {
             machine: machine.into(),
@@ -70,7 +81,7 @@ async fn main() -> Result<()> {
     ensure!((1..=3650).contains(&audit_days), "invalid audit retention");
     let http: SocketAddr = setting("JADRO_HTTP_BIND")?.parse()?;
     let grpc: SocketAddr = setting("JADRO_GRPC_BIND")?.parse()?;
-    let core = Core {
+    let mut core = Core {
         drive: Drives::configure(http, grpc)?.map(|drive| drive.with_managed_database(db.clone())),
         identity: Identity::new(
             db.clone(),
@@ -79,7 +90,13 @@ async fn main() -> Result<()> {
         )?,
         db,
         events: broadcast::channel(256).0,
+        games: None,
+        hub: jadro_link::Hub::default(),
     };
+    let jobs = core.jobs();
+    jobs.recover().await?;
+    core.games =
+        jadro_games::Games::configure(core.identity.clone(), jobs, core.hub.clone()).await?;
     let cert = setting("JADRO_TLS_CERT")?;
     let key = setting("JADRO_TLS_KEY")?;
     let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert, &key).await?;

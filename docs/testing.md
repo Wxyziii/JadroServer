@@ -17,3 +17,15 @@ Build release binaries, then run `python scripts/dev.py`. It starts both service
 The Ubuntu push workflow validates systemd staging, a selective Restic backup to a mounted disposable filesystem image, a restored live SQLite snapshot and release activation. The test collects combined RSS and CPU time from the staged systemd processes.
 
 The SMART collector has an independent parser check with python -m unittest discover -s scripts -p test_smart.py. Hardware metrics require a compatible local drive and controller. CI fixtures exercise parsing without reporting hardware measurements.
+
+## Containers and games on a Linux test machine
+
+Everything here runs locally; no workflow is needed. Prepare a disposable Ubuntu machine with rootless Docker 25 or newer and cgroup delegation, then start `scripts/dev.py` as that user with:
+
+```sh
+export JADRO_DOCKER_SOCKET=/run/user/$(id -u)/docker.sock JADRO_DOCKER_MANAGE=1 JADRO_DOCKER_CONSOLE=1
+export JADRO_GAMES_MEMORY_MB=6144 JADRO_GAMES_NETWORKS=lan=127.0.0.2 JADRO_GAMES_ROOT=$HOME/games
+python3 scripts/dev.py target/debug
+```
+
+In a second terminal run `scripts/live_containers.py` and the parts of `scripts/live_games.py` with the printed client file. JadroApp's `LiveWorkloadsTests` runs the app's own client against the same stack.

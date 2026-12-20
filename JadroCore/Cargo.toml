@@ -22,6 +22,8 @@ jadro-containers = { path = "../JadroContainers" }
 jadro-database = { path = "../JadroDatabase" }
 jadro-drive = { path = "../JadroDrive" }
 jadro-identity = { path = "../JadroIdentity" }
+jadro-games = { path = "../JadroGames" }
+jadro-link = { path = "../JadroLink" }
 jadro-media = { path = "../JadroMedia" }
 jadro-monitor = { path = "../JadroMonitor" }
 jadro-network = { path = "../JadroNetwork" }

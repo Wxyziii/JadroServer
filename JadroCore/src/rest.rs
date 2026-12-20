@@ -66,6 +66,17 @@ pub(super) fn router(core: Core) -> Router {
             core.identity.clone(),
             core.db.clone(),
         ))
+        .merge(jadro_containers::routes(
+            core.identity.clone(),
+            core.jobs(),
+            core.hub.clone(),
+        ))
+        .merge(
+            core.games
+                .clone()
+                .map(jadro_games::routes)
+                .unwrap_or_default(),
+        )
         .merge(jadro_backup::destination_routes(core.identity.clone()))
         .merge(jadro_backup::routes(
             core.identity.clone(),
@@ -229,6 +240,9 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
         if core.drive.is_some() {
             capabilities.push("drive.manageWorkspaces");
         }
+        let offered = jadro_containers::capabilities(&core.db).await?;
+        let games = core.games.is_some();
+        capabilities.extend(offered.iter().filter(|c| games || !c.starts_with("games.")));
     }
     if account_admin && jadro_backup::schedule_configured() {
         capabilities.push("backups.schedule");
@@ -628,9 +642,13 @@ async fn workload_job(
     headers: HeaderMap,
 ) -> Api<Json<Value>> {
     core.identity.admin(&headers).await?;
-    let (action,state,attempts,output,updated_at): (String,String,i64,Option<String>,i64) = sqlx::query_as(
+    let row: Option<(String,String,i64,Option<String>,i64)> = sqlx::query_as(
         "SELECT workload_action,state,attempts,output,updated_at FROM jobs WHERE id=? AND machine_id=? AND workload_action IS NOT NULL"
-    ).bind(&id).bind(&machine).fetch_optional(&core.db).await?.ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    ).bind(&id).bind(&machine).fetch_optional(&core.db).await?;
+    let Some((action, state, attempts, output, updated_at)) = row else {
+        let job = core.jobs().find(&machine, &id).await;
+        return job.map(Json).map_err(|fault| ApiError(fault.status));
+    };
     Ok(Json(
         json!({"id":id,"action":action,"state":state,"attempts":attempts,"output":output,"updated_at":updated_at}),
     ))
@@ -776,6 +794,8 @@ mod tests {
             db,
             events: broadcast::channel(8).0,
             drive: None,
+            games: None,
+            hub: jadro_link::Hub::default(),
         };
         let first = token();
         let second = token();

@@ -1,0 +1,19 @@
+[package]
+name = "jadro-link"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+axum.workspace = true
+jadro-common = { path = "../JadroCommon", features = ["http"] }
+jadro-database = { path = "../JadroDatabase" }
+jadro-identity = { path = "../JadroIdentity" }
+jadro-protocol = { path = "../JadroProtocol" }
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tonic.workspace = true
+tracing.workspace = true
+uuid.workspace = true

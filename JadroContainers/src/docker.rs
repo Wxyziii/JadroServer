@@ -743,7 +743,7 @@ fn valid_image(image: &str) -> bool {
         })
 }
 
-fn valid_socket(socket: &str) -> bool {
+pub(crate) fn valid_socket(socket: &str) -> bool {
     socket
         .strip_prefix("/run/user/")
         .and_then(|value| value.strip_suffix("/docker.sock"))

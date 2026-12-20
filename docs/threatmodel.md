@@ -12,3 +12,13 @@ Core exposes HTTPS and WSS to operators and gRPC to Agents. SQLite holds credent
 | Core to backup | The scheduled backup verifies the selected mount and filesystem UUID and makes a consistent SQLite snapshot. Root controls the backup include list and password file. Preserve separate protected credential recovery material. |
 
 A client that obtains a live bearer can exercise its granted operations until revocation or expiry. Audit records commit with security-sensitive operations and expire according to policy. They are mutable by Core or Linux root. Current operator management supports creation, scoped access and disabling. MFA, self-service recovery, off-host tamper-evident audit storage and hardware verification on the target server remain open.
+
+## Live containers and games
+
+| Boundary | Enforcement and residual risk |
+| --- | --- |
+| Core to Agent | The host opts in to each kind of work. Calls are typed and checked on both sides. Core can start containers on that daemon, so a compromised Core controls everything in it, but not the host: the daemon is rootless and the Agent refuses privileged options. |
+| Administrator to containers | Every change and console is audited. Sessions are checked again every five seconds while a stream is open. |
+| Compose files and modpacks | Read as hostile input. Compose files are normalized and checked, and only the result runs. Archives are checked for paths, links and size before anything is written. |
+| Download sites | A fixed list of hosts over HTTPS, also after redirects. Files are compared with published hashes, which protects against damage and mirrors but not against a compromised site. |
+| Game to network | Game containers have outbound access, including the local network. The CurseForge key is a file only Core can read, and is never returned. |

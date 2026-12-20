@@ -6,6 +6,24 @@ service AgentGateway {
   rpc Enroll(Enrollment) returns (Identity);
   rpc Poll(Report) returns (Assignment);
   rpc Complete(Completion) returns (Acknowledgement);
+  // Live calls. The Agent dials out, waits on Listen, and answers each Call on its own Serve
+  // stream, so one slow transfer never holds up another. Older Agents never open Listen.
+  rpc Listen(Hello) returns (stream Call);
+  rpc Serve(stream Frame) returns (stream Frame);
+}
+// Capabilities enabled by the host administrator, as a small JSON object.
+message Hello { string capabilities = 1; }
+message Call {
+  string id = 1;
+  string request = 2;
+}
+// The first frame on Serve names the call. A failed call ends with a status and a message.
+message Frame {
+  string call_id = 1;
+  bytes data = 2;
+  bool end = 3;
+  uint32 status = 4;
+  string error = 5;
 }
 message Enrollment {
   string name = 1;

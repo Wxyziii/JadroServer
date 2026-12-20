@@ -5,8 +5,18 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1"
-jadro-common = { path = "../JadroCommon" }
+axum.workspace = true
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+jadro-common = { path = "../JadroCommon", features = ["http"] }
+jadro-database = { path = "../JadroDatabase" }
+jadro-identity = { path = "../JadroIdentity" }
+jadro-link = { path = "../JadroLink" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["fs", "io-util", "process", "time"] }
+serde_yaml_ng = "0.10"
+sqlx.workspace = true
+tokio.workspace = true
 tracing.workspace = true
+uuid.workspace = true

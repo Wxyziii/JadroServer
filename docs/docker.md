@@ -49,3 +49,25 @@ snapshot is over six minutes old. Keep stale rows visibly marked and never
 infer absence from unavailable data. Existing job.updated events can trigger a
 refresh, but a snapshot may arrive on the following Agent poll. See the
 container_inventory fixture for the app response shape.
+
+## Live container management
+
+Templates stay as they are. A host administrator can additionally let Jadro manage every container of the same rootless daemon:
+
+| Agent setting | Meaning |
+| --- | --- |
+| `JADRO_DOCKER_SOCKET` | The rootless socket, as for templates |
+| `JADRO_DOCKER_MANAGE=1` | Containers, images, volumes, networks and Compose projects |
+| `JADRO_DOCKER_CONSOLE=1` | A shell inside containers, only together with the line above |
+| `JADRO_DOCKER_PUBLISH` | The one address ports are published on. Default `127.0.0.1` |
+| `JADRO_DOCKER_FOLDERS` | Colon-separated host folders that containers may mount. Default none |
+
+It needs Docker 25 or newer in rootless mode with working memory, swap, CPU and PID limits, and the Compose plugin for projects. Without these the Agent logs why and leaves the feature off. The account reports `containers.view`, `containers.manage` and `containers.console` to administrators once a machine has offered them. The routes are below `/v1/machines/{machine}/docker` in the OpenAPI document.
+
+**Refused, for new containers and Compose files alike:** privileged mode, added capabilities, devices, the host's network, PID, IPC or UTS namespace, the Docker socket and any folder that isn't listed (links are resolved first), volumes, names and labels that belong to Jadro. New containers get `no-new-privileges`, a PID limit and bounded logs. Compose files may not use `include`, `extends`, `env_file`, `build` or files for configs and secrets, because those read the Agent's own files. The Agent runs only the normalized result it checked, with an empty environment.
+
+Core stores Compose files with a revision. Projects that were started elsewhere are listed and can be started and stopped, not edited. Values of variables whose names look like secrets are never returned. Removing a container keeps its named volumes; removing a volume deletes its data.
+
+A whole-daemon view means: use a daemon of its own for Jadro if other people's containers must stay out of reach.
+
+`python3 scripts/live_containers.py CLIENT_JSON` checks all of this against a stack from `scripts/dev.py` on a Linux machine with a disposable rootless daemon.
