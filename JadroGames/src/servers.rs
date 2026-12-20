@@ -48,6 +48,29 @@ pub struct Edit {
     memory_bytes: Option<u64>,
     port: Option<u16>,
     networks: Option<Vec<String>>,
+    /// An empty text removes it.
+    public_address: Option<String>,
+}
+
+/// A host name or IP address with an optional port, as players type it into Minecraft.
+pub fn valid_public_address(text: &str) -> bool {
+    let (host, port) = match text.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (text, None),
+    };
+    let host_ok = !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+    let port_ok = port.is_none_or(|p| p.parse::<u16>().is_ok_and(|p| p > 0));
+    host_ok && port_ok
 }
 
 pub fn port_taken(error: sqlx::Error) -> Fault {
@@ -63,6 +86,15 @@ pub fn port_taken(error: sqlx::Error) -> Fault {
 
 fn plain(text: &str, longest: usize) -> bool {
     text.chars().count() <= longest && !text.chars().any(char::is_control)
+}
+
+/// The address entry for a public tunnel, split as players see it.
+fn public_address(text: &str) -> Value {
+    let (host, port) = match text.rsplit_once(':') {
+        Some((host, port)) => (host, port.parse::<u16>().unwrap_or(25565)),
+        None => (text, 25565),
+    };
+    json!({"network":"public","host":host,"port":port})
 }
 
 /// What a machine offers for games.
@@ -518,6 +550,16 @@ impl Games {
                 "Give the server a name of at most 64 characters",
             ));
         }
+        let public = match edit.public_address.as_deref().map(str::trim) {
+            None => None,
+            Some("") => Some(None),
+            Some(text) if valid_public_address(text) => Some(Some(text.to_ascii_lowercase())),
+            Some(_) => {
+                return Err(Fault::invalid(
+                    "Enter the address as players type it, such as example.joinmc.link or host:port",
+                ));
+            }
+        };
         let container =
             edit.memory_bytes.is_some() || edit.port.is_some() || edit.networks.is_some();
         let _busy = self.claim(&game.id, "updating")?;
@@ -542,6 +584,9 @@ impl Games {
                 g.doc.memory_mb = memory_mb;
                 g.port = port;
                 g.doc.networks = networks;
+                if let Some(public) = public {
+                    g.doc.public_address = public;
+                }
             })
             .await?;
         if container && next.doc.installed {
@@ -641,6 +686,7 @@ impl Games {
                     Some(json!({"network":network,"host":host,"port":game.port}))
                 })
             })
+            .chain(game.doc.public_address.as_deref().map(public_address))
             .collect();
         let last: Option<i64> =
             sqlx::query_scalar("SELECT max(created_at) FROM game_backups WHERE game_id=?")
@@ -705,5 +751,35 @@ impl Games {
 fn lock_crashes(games: &Games, id: &str) {
     if let Some(live) = crate::lock(&games.live).get_mut(id) {
         live.crashes.clear();
+    }
+}
+
+#[cfg(test)]
+mod public_tests {
+    use super::*;
+
+    #[test]
+    fn public_addresses_are_plain_host_names() {
+        for good in [
+            "abc.joinmc.link",
+            "sub-1.gl.at.ply.gg:26101",
+            "203.0.113.4:25565",
+        ] {
+            assert!(valid_public_address(good), "{good}");
+        }
+        for bad in [
+            "",
+            "a..b",
+            "-a.b",
+            "a b.c",
+            "host:0",
+            "host:70000",
+            "https://x.y",
+            "a/b",
+        ] {
+            assert!(!valid_public_address(bad), "{bad}");
+        }
+        assert_eq!(public_address("x.ply.gg:26101")["port"], 26101);
+        assert_eq!(public_address("x.joinmc.link")["port"], 25565);
     }
 }

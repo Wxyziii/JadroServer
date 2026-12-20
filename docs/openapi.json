@@ -10904,6 +10904,10 @@
                     "items": {
                       "type": "string"
                     }
+                  },
+                  "public_address": {
+                    "type": "string",
+                    "description": "Where people on the internet join, such as a playit.gg tunnel to this server's home-network address and port. Shown as the address of the public network. An empty text removes it. Needs no restart."
                   }
                 }
               }
@@ -17914,7 +17918,8 @@
               ],
               "properties": {
                 "network": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "lan, tailnet, or public for the address set with public_address"
                 },
                 "host": {
                   "type": "string"

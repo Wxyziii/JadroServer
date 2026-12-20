@@ -91,6 +91,9 @@ pub struct Doc {
     pub pending: BTreeMap<String, String>,
     pub schedules: Vec<backups::Schedule>,
     pub pack: Option<packs::Pack>,
+    /// Where people on the internet join, such as a playit.gg tunnel to this server's port.
+    /// Jadro only shows it; the tunnel is set up outside Jadro.
+    pub public_address: Option<String>,
 }
 
 impl Game {
