@@ -218,34 +218,42 @@ impl Games {
     }
 
     async fn list(&self, host: &Inner) -> Reply<Value> {
-        let mut items = Vec::new();
-        for row in rows(&host.engine).await? {
+        // Every server is measured at once (stats and a status ping of up to 2 s each), so the
+        // list takes as long as the slowest server rather than the sum of all of them.
+        let rows = rows(&host.engine).await?;
+        let items = futures_util::future::join_all(rows.iter().map(|row| async move {
             let state = &row["State"];
             let running = state["Status"] == "running";
             let id = row["Id"].as_str().unwrap_or_default();
-            let (cpu, memory, _) = if running {
-                host.usage(id).await
-            } else {
-                (None, None, [None; 2])
-            };
             let binding = &row["HostConfig"]["PortBindings"]["25565/tcp"][0];
             let port = binding["HostPort"].as_str().and_then(|p| p.parse().ok());
             let address = binding["HostIp"]
                 .as_str()
                 .and_then(|ip| ip.parse::<IpAddr>().ok());
-            let status = match (address, port) {
-                (Some(address), Some(port)) if running => ping(address, port).await,
-                _ => None,
+            let usage = async {
+                if running {
+                    host.usage(id).await
+                } else {
+                    (None, None, [None; 2])
+                }
             };
-            items.push(json!({
+            let status = async {
+                match (address, port) {
+                    (Some(address), Some(port)) if running => ping(address, port).await,
+                    _ => None,
+                }
+            };
+            let ((cpu, memory, _), status) = tokio::join!(usage, status);
+            json!({
                 "id": row["Config"]["Labels"]["org.jadro.game"], "container_id": id,
                 "state": state["Status"], "exit_code": state["ExitCode"],
                 "out_of_memory": state["OOMKilled"], "restart_count": row["RestartCount"],
                 "started_at": seconds(&state["StartedAt"]), "cpu_percent": cpu,
                 "memory_bytes": memory, "memory_limit_bytes": row["HostConfig"]["Memory"],
                 "status": status,
-            }));
-        }
+            })
+        }))
+        .await;
         Ok(json!(items))
     }
 }
@@ -277,15 +285,18 @@ async fn rows(engine: &Engine) -> Reply<Vec<Value>> {
     let list = engine
         .get(&format!("/containers/json?all=1&filters={filters}"))
         .await?;
-    let mut out = Vec::new();
-    for row in list.as_array().into_iter().flatten() {
-        if let Some(id) = row["Id"].as_str()
-            && let Ok(details) = engine.get(&format!("/containers/{id}/json")).await
-        {
-            out.push(details);
-        }
-    }
-    Ok(out)
+    // Side by side: one inspection per container, not one after another.
+    let details = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["Id"].as_str())
+        .map(|id| async move { engine.get(&format!("/containers/{id}/json")).await.ok() });
+    Ok(futures_util::future::join_all(details)
+        .await
+        .into_iter()
+        .flatten()
+        .collect())
 }
 
 pub const ONE_NETWORK: &str =

@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 axum.workspace = true
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
