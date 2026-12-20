@@ -256,7 +256,11 @@ async fn scan_root(drives: &Drives, db: &SqlitePool, root: Root) -> Api<()> {
          revision=excluded.revision,scanned_at=excluded.scanned_at,state=excluded.state",
     )
     // A folder with photos still to decode is due again on the next pass, ten seconds later.
-    .bind(if matches!(scan, Ok((_, _, true))) { 60 } else { 0 })
+    .bind(if matches!(scan, Ok((_, _, true))) {
+        60
+    } else {
+        0
+    })
     .bind(state)
     .bind(&root.operator_id)
     .bind(&root.volume)

@@ -33,7 +33,10 @@ impl Stream {
         if self.buffer.is_empty() {
             return Ok(());
         }
-        let chunk = Bytes::from(std::mem::replace(&mut self.buffer, Vec::with_capacity(CHUNK)));
+        let chunk = Bytes::from(std::mem::replace(
+            &mut self.buffer,
+            Vec::with_capacity(CHUNK),
+        ));
         // The download was cancelled when the response dropped its receiver.
         self.sender
             .blocking_send(Ok(chunk))

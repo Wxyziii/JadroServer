@@ -229,8 +229,7 @@ impl LoginState {
                 .failures
                 .retain(|_, (since, _)| since.elapsed() < FAILURE_WINDOW);
         }
-        if attempts.failures.len() >= TRACKED_ACCOUNTS
-            && !attempts.failures.contains_key(username)
+        if attempts.failures.len() >= TRACKED_ACCOUNTS && !attempts.failures.contains_key(username)
         {
             return;
         }
