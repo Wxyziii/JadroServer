@@ -204,6 +204,7 @@ pub(crate) async fn stream<A: DriveAuth>(
     State(state): State<DriveState<A>>,
     Path(workspace): Path<String>,
     headers: HeaderMap,
+    Query(options): Query<crate::directory_watch::Options>,
     ws: axum::extract::WebSocketUpgrade,
 ) -> Api<Response> {
     use axum::extract::ws::Message;
@@ -213,10 +214,12 @@ pub(crate) async fn stream<A: DriveAuth>(
     let (drive, share, key, actor) = authorize(&state, &headers, &workspace, Access::Read).await?;
     let id = identifier(&workspace)?;
     let mut receiver = drive.transfers.subscribe();
+    let mut watch = options.start(&drive, &key).await?;
     let message = crate::events::shared_message(&id).to_string();
     let volume = share.volume;
     Ok(ws.max_message_size(1024).max_frame_size(1024).on_upgrade(move |mut socket| async move {
         let mut timer = tokio::time::interval(Duration::from_secs(5));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             let changed = tokio::select! {
                 incoming = socket.recv() => {
@@ -225,7 +228,15 @@ pub(crate) async fn stream<A: DriveAuth>(
                         _ => continue,
                     }
                 }
-                _ = timer.tick() => false,
+                _ = timer.tick() => {
+                    if !matches!(authorize(&state, &headers, &id, Access::Read).await,
+                        Ok((_, current, _, current_actor)) if current.volume == volume && current_actor == actor) {
+                        break;
+                    }
+                    match crate::directory_watch::changed(&mut watch,&drive,&key).await {
+                        Ok(true)=>true,Ok(false)=>continue,Err(_)=>break,
+                    }
+                },
                 incoming = receiver.recv() => match incoming {
                     Ok((owner, event)) if owner == key && matches!(
                         event["type"].as_str(), Some("drive.shared_changed" | "drive.upload_completed")

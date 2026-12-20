@@ -286,6 +286,7 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
                 "photos.changes",
                 "drive.archive",
                 "drive.sharedEvents",
+                "drive.directoryWatch",
             ]);
             if cfg!(target_os = "linux") {
                 capabilities.push("drive.sharedPurge");

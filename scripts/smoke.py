@@ -42,7 +42,7 @@ def wait(check, timeout=30):
     raise AssertionError(f"timed out waiting for {check.__name__}: {last_error}")
 
 
-def connect_events(stack, port, path, token, tls, cookie=None, expected=101):
+def connect_events(stack, port, path, token, tls, cookie=None, expected=101, query=""):
     raw = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=10))
     sock = stack.enter_context(tls.wrap_socket(raw, server_hostname="localhost"))
     key = base64.b64encode(secrets.token_bytes(16)).decode()
@@ -50,7 +50,7 @@ def connect_events(stack, port, path, token, tls, cookie=None, expected=101):
         f"Cookie: {cookie}\r\nOrigin: https://localhost:{port}"
     )
     sock.sendall((
-        f"GET {path}/events HTTP/1.1\r\nHost: localhost:{port}\r\n"
+        f"GET {path}/events{query} HTTP/1.1\r\nHost: localhost:{port}\r\n"
         "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
         f"Sec-WebSocket-Key: {key}\r\n{auth}\r\n\r\n"
     ).encode())
@@ -392,6 +392,12 @@ def smoke(directory, binaries, stack):
     request(upload_path + "/bytes", drive_token, b"world!", method="PATCH", status=204,
             extra={"Upload-Offset": "6", "Content-Type": "application/octet-stream"})
     workspace = drive_root / "users" / drive_user["id"] / "files"
+    connect_events(stack, http, drive, drive_token, tls, expected=400, query="?watch=../outside")
+    external = connect_events(stack, http, drive, drive_token, tls, query="?watch=docs")
+    external_file = workspace / "docs" / "outside-client.txt"
+    external_file.write_bytes(b"external")
+    assert read_event(external) == {"type":"drive.directory_changed","data":{}}
+    external_file.unlink()
     collision = workspace / "docs" / "report.txt"
     collision.write_text("external writer")
     request(upload_path + "/complete", drive_token, {}, status=409)
@@ -537,7 +543,7 @@ def smoke(directory, binaries, stack):
     group_url = groups + "/" + group["id"]
     account = request("/v1/account", drive_token)
     assert account == {"id":drive_user["id"],"username":"drive-user","display_name":"drive-user",
-                       "account_type":"family","capabilities":["devices.self","media.request","drive.personal","drive.shared","photos.favorites","photos.albums","photos.heic","photos.changes","drive.archive","drive.sharedEvents"] + (["drive.sharedPurge"] if sys.platform.startswith("linux") else []),
+                       "account_type":"family","capabilities":["devices.self","media.request","drive.personal","drive.shared","photos.favorites","photos.albums","photos.heic","photos.changes","drive.archive","drive.sharedEvents","drive.directoryWatch"] + (["drive.sharedPurge"] if sys.platform.startswith("linux") else []),
                        "groups":[group["id"]]}
     request("/v1/account", operator["token"], status=403)
     assert request("/v1/account", admin)["account_type"] == "owner"
@@ -588,6 +594,11 @@ def smoke(directory, binaries, stack):
     request(managed_url+"/directories", drive_token, {"path":"event-fixture"}, status=201)
     assert read_event(shared_events) == {"type":"drive.shared_changed","data":{"workspace":managed_id}}
 
+    watched = connect_events(stack, http, managed_url, muted, tls, query="?watch=event-fixture")
+    external_file = drive_root/"users"/("shared-"+managed_id)/"files"/"event-fixture"/"external.txt"
+    external_file.write_bytes(b"external")
+    assert read_event(watched) == {"type":"drive.shared_changed","data":{"workspace":managed_id}}
+    external_file.unlink()
     renamed = request(managed_url, admin, {"revision":1,"name":" Renamed workspace ","membership":[]}, method="PATCH")
     assert renamed["workspace"]["name"] == "Renamed workspace" and renamed["workspace"]["revision"] == 2
     request(managed_url+"/entries", muted, status=404)

@@ -143,3 +143,5 @@ message SmartDisk {
   optional uint64 power_on_hours = 5;
   optional uint64 media_errors = 6;
 }
+
+// Directory invalidations stay on private and shared Core WebSockets.
