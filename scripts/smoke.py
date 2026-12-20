@@ -277,9 +277,19 @@ def smoke(directory, binaries, stack):
     assert renewed["refresh_token"] != trusted["refresh_token"]
     request(path + "/telemetry", trusted["token"], status=403)
     request(path + "/telemetry", renewed["token"])
-    request("/v1/session/refresh", body=refresh_payload, status=401)
+    # A repeat right after a rotation is a lost reply: the device rotates once more.
+    retried = request("/v1/session/refresh", body=refresh_payload)
+    assert retried["device_id"] == trusted["device_id"]
+    assert retried["refresh_token"] not in (trusted["refresh_token"], renewed["refresh_token"])
     request(path + "/telemetry", renewed["token"], status=403)
-    request("/v1/session/refresh", body={"refresh_token": renewed["refresh_token"]}, status=401)
+    request(path + "/telemetry", retried["token"])
+    # Once the retry window has passed, any spent token means the device was copied.
+    with contextlib.closing(sqlite3.connect(database)) as connection:
+        connection.execute("UPDATE identity_spent_refresh SET spent_at=spent_at-61")
+        connection.commit()
+    request("/v1/session/refresh", body=refresh_payload, status=401)
+    request(path + "/telemetry", retried["token"], status=403)
+    request("/v1/session/refresh", body={"refresh_token": retried["refresh_token"]}, status=401)
     assert request("/v1/devices", native)["items"] == []
     assert any(item["action"] == "device.refresh_reused" and item["target"] == trusted["device_id"]
                for item in request("/v1/audit?order=desc&limit=10", admin)["items"])
@@ -428,7 +438,10 @@ def smoke(directory, binaries, stack):
     with large_fixture.open("wb") as large:
         large.truncate(32 * 1024 * 1024 + 1)
     try:
-        request(archive_url, drive_token, status=413)
+        # Archives stream, so a folder past the former 32 MiB limit downloads whole.
+        streamed = request(archive_url, drive_token, raw=True)
+        with tarfile.open(fileobj=io.BytesIO(streamed), mode="r:") as decoded:
+            assert decoded.getmember("oversized.fixture").size == 32 * 1024 * 1024 + 1
     finally:
         large_fixture.unlink()
 
