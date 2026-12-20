@@ -187,7 +187,9 @@ impl Docker {
         );
         for (id, template) in &templates {
             ensure!(
-                valid_template(id) && valid_image(&template.image),
+                valid_template(id)
+                    && (valid_image(&template.image)
+                        || (template.minecraft.is_some() && valid_local_image_id(&template.image))),
                 "invalid Docker template identity or image"
             );
             ensure!(
@@ -723,6 +725,10 @@ impl Docker {
     }
 }
 
+fn valid_local_image_id(image: &str) -> bool {
+    image.strip_prefix("sha256:").is_some_and(valid_token)
+}
+
 fn valid_image(image: &str) -> bool {
     image.len() <= 256
         && image.split_once("@sha256:").is_some_and(|(name, digest)| {
@@ -797,6 +803,9 @@ mod tests {
         assert!(!valid_socket("/var/run/docker.sock"));
         assert!(!valid_socket("/run/user/1000/../docker.sock"));
         assert!(!valid_image("alpine:latest"));
+        assert!(valid_local_image_id(&format!("sha256:{}", "a".repeat(64))));
+        assert!(!valid_local_image_id("sha256:latest"));
+        assert!(!valid_local_image_id("local:tag"));
         let digest = "a".repeat(64);
         assert!(valid_image(&format!("alpine@sha256:{digest}")));
         assert!(!valid_image(&format!("--privileged@sha256:{digest}")));

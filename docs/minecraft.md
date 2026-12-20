@@ -25,8 +25,9 @@ The Bedrock build requires a compatible Linux base with the libraries required
 by the chosen version and an unpacked official release in bedrock/. See the
 [official Bedrock server download](https://www.minecraft.net/en-us/download/server/bedrock).
 Use deploy/minecraft/java.Dockerfile or deploy/minecraft/bedrock.Dockerfile and
-include the corresponding run script in the build context. Publish each result
-to an approved private registry, then pre-pull its digest reference on the Agent.
+include the corresponding run script and run-with-console.sh in the build context. For a single daemon, configure the immutable local image ID reported by
+`docker image inspect --format '{{.Id}}'`. For multiple Agents, publish the
+image privately and pre-pull its digest reference on each approved host.
 Preserve the upstream license terms. The repository ships no game binaries.
 
 Use create, start, inspect, logs, stats, stop and remove through the existing
@@ -41,3 +42,22 @@ container lifecycle and volume survival with a synthetic image. Running actual
 Java and Bedrock servers and connecting real clients remain acceptance tasks.
 Available templates are still discovered by ID. The frontend must wait for
 the game inventory contract before exposing game-specific controls.
+
+### Local acceptance without CI
+
+The owner must accept the Minecraft EULA for the disposable server. Build the
+official runtime images locally and install the Java and Bedrock protocol
+clients in a test-only Node package directory. Run
+`python3 scripts/minecraft/live-stage.py` with the edition, a local test image,
+the package directory, a new evidence directory and an explicit staging socket.
+The probe uses offline authentication only on randomized loopback ports. The
+harness starts the official server, joins it with a protocol client, stops it
+through the runtime console and hashes its world. It archives the stopped data
+volume, restores to a new volume, compares every generated world file hash and
+joins the restored server. Those archives are disposable evidence. Application
+backup and restore still require an authorized JadroBackup integration.
+
+The Bedrock fixture tests release 1.21.132.3 with the RakNet client protocol.
+Current online Bedrock releases may require NetherNet and both TCP and UDP.
+Keep the legacy UDP staging profile separate from modern online acceptance.
+See the [Minecraft Bedrock setup guide](https://help.minecraft.net/hc/en-us/articles/49914677714957).
