@@ -17,3 +17,17 @@ A template with persistent_data enabled gets an Engine-managed named volume at /
 Set engine to compose in a host-approved template to create a single-service Compose project through the same typed create operation. Omitting engine preserves the standalone Engine path. Compose templates are advertised only when the Compose CLI plugin is available on the selected Agent. Jadro builds and validates the project from the pinned image and the existing resource and ownership rules. The API accepts template IDs and typed operations. It has no interface for uploading Compose files or supplying build contexts, environment values, secrets, commands, ports or host mounts.
 
 Compose project and container names are derived from the template ID. Start, inspect, stop and remove use the same identity and job results as standalone templates. An optional external named data volume is verified through the Engine and survives removal. Multi-service projects and registry credential management remain pending.
+
+### Pause and resume
+
+Enable these controls only when the selected machine advertises pause and resume
+in the operations array. Both actions use the existing administrator job API.
+A direct request to a machine with an older Agent returns 409. A queued request
+waits for an Agent that advertises support again after a downgrade.
+
+These operations use Docker's pause and unpause controls for the verified
+managed container ID. A repeated request succeeds when the running container is
+already in the requested state. Containers that are absent or stopped fail the
+job. The result contains JSON with a paused boolean. Job updates use the existing
+WebSocket frame. Refresh inspect after the job succeeds. Pause freezes the game
+process and does not replace a graceful stop or world backup.

@@ -742,6 +742,13 @@ def smoke(directory, binaries, stack):
         docker_job("create")
         docker_job("start")
         assert json.loads(docker_job("inspect"))["Running"]
+        assert {"pause", "resume"} <= set(request(workloads, admin)["operations"])
+        for _ in range(2):
+            assert json.loads(docker_job("pause")) == {"paused": True}
+        assert json.loads(docker_job("inspect"))["Paused"]
+        for _ in range(2):
+            assert json.loads(docker_job("resume")) == {"paused": False}
+        assert not json.loads(docker_job("inspect"))["Paused"]
         docker_job("stats")
         docker_job("logs")
         docker_job("restart")
@@ -789,6 +796,8 @@ def smoke(directory, binaries, stack):
             ("jadro-test-compose-data", "/data")]
         docker_job("start", "test-compose")
         assert json.loads(docker_job("inspect", "test-compose"))["Running"]
+        assert json.loads(docker_job("pause", "test-compose"))["paused"]
+        assert not json.loads(docker_job("resume", "test-compose"))["paused"]
         docker_job("stop", "test-compose")
         docker_job("remove", "test-compose")
         docker_job("create", "test-compose")

@@ -5929,6 +5929,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "The Agent has not advertised pause and resume support."
           }
         },
         "requestBody": {
@@ -11272,7 +11275,9 @@
           "remove",
           "inspect",
           "logs",
-          "stats"
+          "stats",
+          "pause",
+          "resume"
         ]
       },
       "DockerTemplates": {
@@ -11323,7 +11328,7 @@
           },
           "action": {
             "type": "string",
-            "pattern": "^docker:(create|start|stop|restart|remove|inspect|logs|stats):[a-z][a-z0-9-]{0,47}$"
+            "pattern": "^docker:(create|start|stop|restart|remove|inspect|logs|stats|pause|resume):[a-z][a-z0-9-]{0,47}$"
           },
           "state": {
             "type": "string",

@@ -38,6 +38,8 @@ message Report {
   repeated CpuCore cpu_cores = 9;
   optional uint64 uptime_seconds = 10;
   optional uint64 sampled_at = 11;
+  // Installed Agent supports pause and resume for owned workload containers.
+  bool docker_pause_resume = 12;
 }
 message CpuCore {
   uint32 index = 1;
