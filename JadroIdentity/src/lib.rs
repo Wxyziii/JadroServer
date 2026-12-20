@@ -249,6 +249,14 @@ fn check_origin(state: &LoginState, headers: &HeaderMap) -> Api<()> {
     }
 }
 
+/// A same-site page can open a WebSocket with the session cookie, and WebSockets skip CORS, so
+/// every upgrade needs the same origin check as a change.
+fn needs_origin(method: &axum::http::Method, path: &str, headers: &HeaderMap) -> bool {
+    !matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD)
+        || headers.contains_key(header::UPGRADE)
+        || path.ends_with("/events")
+}
+
 pub async fn protect_browser(
     State(identity): State<Identity>,
     request: axum::extract::Request,
@@ -257,10 +265,7 @@ pub async fn protect_browser(
     let headers = request.headers();
     if cookie_token(headers).is_some()
         && !headers.contains_key(header::AUTHORIZATION)
-        && (!matches!(
-            *request.method(),
-            axum::http::Method::GET | axum::http::Method::HEAD
-        ) || request.uri().path().ends_with("/events"))
+        && needs_origin(request.method(), request.uri().path(), headers)
         && let Err(error) = check_origin(&identity.login, headers)
     {
         return error.into_response();
@@ -634,4 +639,22 @@ async fn revoke_agent(
     audit(&mut tx, &actor, "agent.credential_revoked", &machine).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::Method;
+
+    #[test]
+    fn upgrades_and_changes_need_the_browser_origin() {
+        let plain = HeaderMap::new();
+        let mut upgrade = HeaderMap::new();
+        upgrade.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+        let console = "/v1/machines/m/docker/containers/c/console";
+        assert!(needs_origin(&Method::GET, console, &upgrade));
+        assert!(needs_origin(&Method::GET, "/v1/drive/events", &plain));
+        assert!(needs_origin(&Method::POST, "/v1/session", &plain));
+        assert!(!needs_origin(&Method::GET, "/v1/account", &plain));
+    }
 }
