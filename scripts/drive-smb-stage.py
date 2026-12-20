@@ -2,6 +2,8 @@
 from contextlib import contextmanager
 from hashlib import sha256
 import os
+import pty
+import select
 from pathlib import Path
 import secrets
 import subprocess
@@ -103,6 +105,43 @@ def smb(account, command, *, denied=False, legacy=False):
                            f"{p.stdout[-300:]!r} {p.stderr[-300:]!r}")
 
 
+def expect(master, marker):
+    deadline = time.monotonic() + 8
+    received = bytearray()
+    while marker not in received:
+        wait = deadline - time.monotonic()
+        if wait <= 0 or not select.select([master], [], [], wait)[0]:
+            raise AssertionError(f"Missing SMB response {marker!r}: {received[-500:]!r}")
+        received.extend(os.read(master, 4096))
+    return received
+
+
+def revoke_connected_reader(account):
+    probe = files / "revocation-probe"
+    probe.write_bytes(b"session fixture")
+    probe.chmod(0o644)
+    master, slave = pty.openpty()
+    with subprocess.Popen(
+        ["smbclient", "//127.0.0.1/Family", "-A", account, "--client-protection=encrypt"],
+        stdin=slave, stdout=slave, stderr=slave,
+    ) as connection:
+        try:
+            expect(master, b"smb:")
+            os.write(master, b"get revocation-probe before-revocation" + bytes([10]))
+            expect(master, b"smb:")
+            assert Path("before-revocation").read_bytes() == probe.read_bytes()
+            run("smbpasswd", "-d", account, stdout=subprocess.DEVNULL)
+            run("smbcontrol", "-s", config, "smbd", "close-share", "Family")
+            os.write(master, b"get revocation-probe after-revocation" + bytes([10]))
+            assert b"NT_STATUS_NETWORK_NAME_DELETED" in expect(master, b"smb:")
+            assert not Path("after-revocation").exists()
+        finally:
+            connection.terminate()
+            connection.wait(timeout=10)
+            os.close(slave)
+            os.close(master)
+
+
 @contextmanager
 def server():
     proc = subprocess.Popen(["smbd", "--foreground", "--debug-stdout", "--no-process-group", "-s", config],
@@ -129,6 +168,8 @@ with server():
     smb("jdwriter", "ls", denied=True)
     smb(mapped_account, "put probe compile-denied", denied=True)
     assert not (files / "compile-denied").exists()
+    revoke_connected_reader(mapped_account)
+    smb(mapped_account, "ls", denied=True)
 
 config.write_text(global_config + writable_fixture)
 run("testparm", "-s", config, stdout=subprocess.DEVNULL)
