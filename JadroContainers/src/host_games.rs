@@ -164,7 +164,12 @@ impl Games {
             ));
         }
         let labels = json!({"org.jadro.game": game.id});
-        let mut addresses: Vec<String> = game
+        // Rootless Docker forwards every published address to the same address inside its own
+        // namespace, so one port can be published on one address only.
+        if game.networks.len() != 1 {
+            return Err(Fault::invalid(ONE_NETWORK));
+        }
+        let addresses: Vec<String> = game
             .networks
             .iter()
             .map(|network| {
@@ -176,8 +181,6 @@ impl Games {
                     })
             })
             .collect::<Reply<_>>()?;
-        // Always reachable from the machine itself, which is how the Agent asks for players.
-        addresses.push("127.0.0.1".into());
         let bindings: Vec<_> = addresses
             .iter()
             .map(|ip| json!({"HostIp":ip,"HostPort":game.port.to_string()}))
@@ -225,11 +228,13 @@ impl Games {
             } else {
                 (None, None, [None; 2])
             };
-            let port = row["HostConfig"]["PortBindings"]["25565/tcp"][0]["HostPort"]
+            let binding = &row["HostConfig"]["PortBindings"]["25565/tcp"][0];
+            let port = binding["HostPort"].as_str().and_then(|p| p.parse().ok());
+            let address = binding["HostIp"]
                 .as_str()
-                .and_then(|p| p.parse().ok());
-            let status = match port {
-                Some(port) if running => ping(port).await,
+                .and_then(|ip| ip.parse::<IpAddr>().ok());
+            let status = match (address, port) {
+                (Some(address), Some(port)) if running => ping(address, port).await,
                 _ => None,
             };
             items.push(json!({
@@ -282,6 +287,9 @@ async fn rows(engine: &Engine) -> Reply<Vec<Value>> {
     }
     Ok(out)
 }
+
+pub const ONE_NETWORK: &str =
+    "A game server listens on one network. Choose your home network or Tailscale";
 
 /// The game's container, only if it really is that.
 async fn find(engine: &Engine, id: &str) -> Reply<Option<Value>> {
@@ -676,9 +684,9 @@ async fn files(
 }
 
 /// Minecraft's own status request, as its server list sends it.
-async fn ping(port: u16) -> Option<Value> {
+async fn ping(address: IpAddr, port: u16) -> Option<Value> {
     let work = async {
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.ok()?;
+        let mut stream = TcpStream::connect((address, port)).await.ok()?;
         let mut hello = vec![0x00, 0xff, 0xff, 0xff, 0xff, 0x0f, 9];
         hello.extend(b"localhost");
         hello.extend(port.to_be_bytes());

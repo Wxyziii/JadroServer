@@ -135,6 +135,12 @@ impl Games {
         if port < 1024 {
             return Err(Fault::invalid("The port must be between 1024 and 65535"));
         }
+        // Rootless Docker can publish a port on one address only.
+        if networks.len() > 1 {
+            return Err(Fault::invalid(
+                "A game server listens on one network. Choose your home network or Tailscale",
+            ));
+        }
         if let Some(missing) = networks.iter().find(|n| !offer.networks.contains_key(*n)) {
             return Err(Fault::invalid(format!(
                 "This machine isn't set up for the “{missing}” network. Its administrator adds it with JADRO_GAMES_NETWORKS"

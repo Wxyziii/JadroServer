@@ -27,6 +27,7 @@ class Server:
         api("POST", "/v1/games/servers", draft | {"accept_eula": False}, expect=422)
         api("POST", "/v1/games/servers", draft | {"memory_bytes": 1 << 50}, expect=422)
         api("POST", "/v1/games/servers", draft | {"networks": ["tailnet"]}, expect=422)
+        api("POST", "/v1/games/servers", draft | {"networks": ["lan", "tailnet"]}, expect=422)
         job = api("POST", "/v1/games/servers", draft, expect=202)
         self.id = next(s["id"] for s in api.items("/v1/games/servers") if s["name"] == self.name)
         self.root = f"/v1/games/servers/{self.id}"

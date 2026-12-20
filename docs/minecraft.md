@@ -69,7 +69,7 @@ This replaces the host-approved templates above for Java servers: no image has t
 | Setting | Where | Meaning |
 | --- | --- | --- |
 | `JADRO_GAMES_MEMORY_MB` | Agent | Turns it on, and is the most memory all game servers get together |
-| `JADRO_GAMES_NETWORKS` | Agent | `lan=ADDRESS,tailnet=ADDRESS`: the machine's private addresses to listen on. Public addresses are refused. Without it nobody can join |
+| `JADRO_GAMES_NETWORKS` | Agent | `lan=ADDRESS,tailnet=ADDRESS`: the machine's private addresses to listen on. Public addresses are refused. Without it nobody can join. Each server listens on one of them: rootless Docker forwards every published address to the same address inside its namespace, so a port can be published on one address only |
 | `JADRO_DOCKER_SOCKET` | Agent | The rootless daemon, as in [docker.md](docker.md) |
 | `JADRO_GAMES_ROOT` | Core | A private folder for uploads, modpack archives and the CurseForge key, such as `/var/lib/jadro-core/games` |
 
