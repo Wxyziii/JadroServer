@@ -20,6 +20,7 @@ pub(crate) fn routes() -> Router<Admin> {
     Router::new()
         .route("/v1/shares", get(list).post(create))
         .route("/v1/shares/{id}", get(read).patch(change).delete(remove))
+        .route("/v1/shares/{id}/access-preview", get(preview))
         .layer(DefaultBodyLimit::max(4096))
 }
 
@@ -130,6 +131,85 @@ async fn read(
     authorize(&s, &headers).await?;
     let mut conn = s.db.acquire().await.map_err(db_error)?;
     Ok(Json(fetch(&mut conn, &identifier(&id)?).await?))
+}
+
+#[derive(Serialize)]
+struct Principal {
+    operator: String,
+    requested_access: crate::shared::Access,
+}
+
+#[derive(Serialize)]
+struct AccessPreview {
+    revision: i64,
+    state: String,
+    principals: Vec<Principal>,
+}
+
+async fn preview(
+    State(state): State<Admin>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Api<Json<AccessPreview>> {
+    authorize(&state, &headers).await?;
+    let drives = state
+        .drive
+        .as_ref()
+        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let mut tx = state.db.begin().await.map_err(db_error)?;
+    let share = fetch(&mut tx, &identifier(&id)?).await?;
+    let policy = drives.shared_policy()?;
+    if policy.workspaces.contains_key(&share.workspace) {
+        // A host-managed workspace shadows the same ID in the Drive API.
+        return Err(ApiError(StatusCode::CONFLICT));
+    }
+    let mut principals = Vec::new();
+    if share.state == "disabled" {
+        // The candidate list is limited before any host-policy filtering. A
+        // truncated list must never be mistaken for the complete policy.
+        let candidates: Vec<(String, i64)> = sqlx::query_as(
+            "WITH grants(operator, access) AS (
+                SELECT owner, 2 FROM drive_managed_workspaces WHERE id=?1
+                UNION ALL
+                SELECT principal, access FROM drive_managed_workspace_acl
+                    WHERE workspace=?1 AND kind='user'
+                UNION ALL
+                SELECT g.operator_id, a.access
+                    FROM drive_managed_workspace_acl a
+                    JOIN identity_group_members g ON g.group_id=a.principal
+                    WHERE a.workspace=?1 AND a.kind='group'
+            )
+            SELECT o.id, max(grants.access) FROM grants JOIN operators o ON o.id=grants.operator
+            WHERE o.disabled_at IS NULL AND o.drive_enabled=1 GROUP BY o.id ORDER BY o.id LIMIT 1025",
+        )
+        .bind(&share.workspace)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        if candidates.len() > 1024 {
+            return Err(ApiError(StatusCode::CONFLICT));
+        }
+        for (operator, access) in candidates {
+            match drives.select(&operator, Some(&share.volume)) {
+                Ok(_) => principals.push(Principal {
+                    requested_access: if access == 2 && !share.read_only {
+                        crate::shared::Access::Write
+                    } else {
+                        crate::shared::Access::Read
+                    },
+                    operator,
+                }),
+                Err(ApiError(StatusCode::FORBIDDEN)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    tx.commit().await.map_err(db_error)?;
+    Ok(Json(AccessPreview {
+        revision: share.revision,
+        state: share.state,
+        principals,
+    }))
 }
 
 async fn create(

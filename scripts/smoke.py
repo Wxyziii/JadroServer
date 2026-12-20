@@ -554,11 +554,19 @@ def smoke(directory, binaries, stack):
     share_url = shares + "/" + definition["id"]
     assert definition["state"] == "disabled" and definition["quota_bytes"] == 32
     assert request(share_url, admin) == definition
+    preview_url = share_url + "/access-preview"
+    request(preview_url, status=401)
+    request(preview_url, muted, status=403)
+    def access_preview():
+        result = request(preview_url, admin)
+        return {entry["operator"]: entry["requested_access"] for entry in result["principals"]}
+    assert access_preview() == {drive_user["id"]: "read", muted_member["id"]: "read"}
     inventory = request(shares, admin)
     assert inventory["shares"] == [definition] and not inventory["capabilities"]["apply"]
     request(shares, admin, spec, status=409)
     request(share_url, drive_token, {"revision":1,"name":"bad"}, method="PATCH", status=403)
     changed = request(share_url, admin, {"revision":1,"read_only":False}, method="PATCH")
+    assert access_preview() == {drive_user["id"]: "write", muted_member["id"]: "read"}
     assert changed["revision"] == 2 and not changed["read_only"] and changed["state"] == "disabled"
     request(share_url, admin, {"revision":1,"name":"stale"}, method="PATCH", status=409)
     request(share_url+"?revision=1", admin, method="DELETE", status=409)
@@ -580,12 +588,15 @@ def smoke(directory, binaries, stack):
     request(managed_url, admin, {"revision":2,"membership":[
         {"kind":"group","principal":group["id"],"access":"write"}]}, method="PATCH")
     request(group_url, admin, {"members":[drive_user["id"],muted_member["id"]]}, method="PATCH")
+    assert access_preview() == {drive_user["id"]: "write", muted_member["id"]: "write"}
     request(managed_url+"/directories", muted, {"path":"preserved"}, status=201)
     request(group_url, admin, {"members":[drive_user["id"]]}, method="PATCH")
     request(managed_url+"/entries", muted, status=404)
+    assert access_preview() == {drive_user["id"]: "write"}
     request(managed_url+"?revision=2", admin, status=409, method="DELETE")
     request(managed_url+"?revision=3", admin, status=204, method="DELETE")
     assert request(share_url, admin)["state"] == "archived"
+    assert request(preview_url, admin) == {"revision":2,"state":"archived","principals":[]}
     request(share_url, admin, {"revision":2,"name":"revive"}, method="PATCH", status=409)
     request(share_url+"?revision=2", admin, method="DELETE", status=204)
     request(share_url, admin, status=404)

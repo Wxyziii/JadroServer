@@ -9408,6 +9408,95 @@
           }
         ]
       }
+    },
+    "/v1/shares/{id}/access-preview": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "previewNetworkShareAccess",
+        "description": "Administrator only. Expands live Drive group membership, filters disabled operators and volume restrictions, and applies the definition read-only setting. No credentials or session state are returned.",
+        "responses": {
+          "200": {
+            "description": "Current effective Drive principals and requested SMB access",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareAccessPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid name, identifier or parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Drive unavailable or definition missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Host-managed workspace shadows this ID or candidate limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -12598,6 +12687,53 @@
           "shares",
           "capabilities"
         ]
+      },
+      "ShareAccessPreview": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "revision",
+          "state",
+          "principals"
+        ],
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "disabled",
+              "archived"
+            ]
+          },
+          "principals": {
+            "type": "array",
+            "maxItems": 1024,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "operator",
+                "requested_access"
+              ],
+              "properties": {
+                "operator": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "requested_access": {
+                  "type": "string",
+                  "enum": [
+                    "read",
+                    "write"
+                  ]
+                }
+              }
+            }
+          }
+        }
       }
     },
     "parameters": {

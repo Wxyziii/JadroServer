@@ -66,3 +66,24 @@ Proposed activation boundary, pending independent review and staging
 * Block writes until the common quota policy in drive-project-quotas.md, lock
   coordination, external change delivery and recovery drills pass. The definition
   alone confers no access. Activation and credential lifecycle are separate gates.
+
+### Credentials and protected workspaces
+
+Use a separately generated SMB password for each enrolled operator. Samba
+owns the network credential verifier. Core must never accept an existing Jadro
+password as an SMB password. A credential displayed once at issuance must be
+redacted from HTTP logging and omitted from persistence and audit events.
+
+For a share-specific password, use a dedicated Samba account bound to one
+workspace and its own Unix identity. That account has no Jadro session or SSH
+login. Give it only the selected share's access and revoke the credential and
+disconnect matching sessions when the definition changes. The controller still
+needs a way to serialize credential changes, monitor failed reconciliation and
+fail closed on identity or workspace revocation.
+
+Use an isolated workspace as the protection boundary. Existing workspace
+membership continues to control Drive API access. A protected folder feature
+that also requires a password for existing Drive members needs an additional
+authorization check on every workspace access path, including background jobs,
+photo and archive endpoints. Until that exists, keep the protected-folder
+capability disabled. See JadroApp PR 9 for the frontend proposal.

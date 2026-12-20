@@ -871,5 +871,15 @@
       "sessions": false,
       "write": false
     }
+  },
+  "networkShareAccessPreview": {
+    "revision": 1,
+    "state": "disabled",
+    "principals": [
+      {
+        "operator": "00000000-0000-4000-8000-000000000093",
+        "requested_access": "read"
+      }
+    ]
   }
 }

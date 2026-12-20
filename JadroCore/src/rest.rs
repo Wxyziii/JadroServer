@@ -224,7 +224,7 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
         ]);
         if core.drive.is_some() {
             capabilities.push("drive.manageWorkspaces");
-            capabilities.push("shares.definitions");
+            capabilities.extend(["shares.definitions", "shares.accessPreview"]);
         }
     }
     if account_admin && jadro_backup::schedule_configured() {

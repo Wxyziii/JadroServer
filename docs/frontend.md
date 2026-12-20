@@ -130,3 +130,21 @@ definition and the workspace before retrying. Check 401/403 before displaying
 administrative data. Schema errors may return plain text. Never submit passwords.
 Use GET /v1/audit to inspect drive.share.created, drive.share.updated and
 drive.share.deleted by definition ID. See docs/openapi.json for request limits.
+
+### Share access preview
+
+Gate the preview on shares.accessPreview. GET /v1/shares/{id}/access-preview
+returns the definition revision and the current operator IDs with requested read
+or write access. It includes the owner and expands the workspace's live group
+membership. Disabled operators, operators without Drive permission, and operators
+excluded by the volume policy are omitted. A read-only definition caps each entry
+at read. Archived definitions return an empty list. Refresh after ACL, group,
+volume or definition changes. A 409 means the complete policy cannot be resolved
+because the host registry shadows the workspace or the candidate limit is exceeded.
+The preview describes requested policy. Samba logins and sessions are separate.
+
+The administrative definition and access preview contracts are published by
+JadroServer. The full management contract proposed in JadroApp PR 9 uses
+different response shapes for the same routes. Gate the definition editor on
+shares.definitions and decode the inventory defined here. Keep the full
+management UI gated on its own capability until the full contract is agreed.
