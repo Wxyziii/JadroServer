@@ -4,14 +4,14 @@
 # also run alone: sudo bash setup-wsl.sh. Run it again any time; it keeps what is already there.
 #
 # Settings, from the environment or the defaults:
-#   JADRO_SERVER       Core over Tailscale, default 100.105.89.125
+#   JADRO_SERVER       Core over Tailscale, always needed
 #   JADRO_MACHINE_NAME how the PC shows in Jadro, default the Windows computer name
 #   JADRO_GAMES_MB     memory for game servers, default three quarters of what WSL has
 #   JADRO_NETWORKS     where maps listen, default the home network address
 #   JADRO_DNS          the name server containers use, default 192.168.1.1
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-server=${JADRO_SERVER:-100.105.89.125}
+server=${JADRO_SERVER:?Give the Tailscale address of the Jadro server}
 dns=${JADRO_DNS:-192.168.1.1}
 [[ $EUID == 0 ]] || { echo "Run this as root."; exit 1; }
 [[ $(uname -m) == x86_64 || -n ${JADRO_TEST_ANY_CPU:-} ]] || { echo "Jadro's ARK maps need an x86-64 PC."; exit 1; }

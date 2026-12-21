@@ -1983,11 +1983,11 @@ mod tests {
     #[test]
     fn reads_chat_and_leaves_out_the_server() {
         let text =
-            "SERVER: Jadro: Starting\nMarcel (Rex Rider): !map center\nBob: hello\n\nJadro: x\n";
+            "SERVER: Jadro: Starting\nRex (Rex Rider): !map center\nBob: hello\n\nJadro: x\n";
         assert_eq!(
             chat_lines(text),
             vec![
-                ("Marcel (Rex Rider)".into(), "!map center".into()),
+                ("Rex (Rex Rider)".into(), "!map center".into()),
                 ("Bob".into(), "hello".into())
             ]
         );
@@ -2012,11 +2012,11 @@ mod tests {
 
     #[test]
     fn matches_speakers_to_steam_ids() {
-        let list = players("0. Marcel, 76561198294125707\n1. Bob, 76561198000000001 \n");
+        let list = players("0. Rex, 76561198000000007\n1. Bob, 76561198000000001 \n");
         assert_eq!(list.len(), 2);
         assert_eq!(
-            speaker_id("Marcel (Rex Rider)", &list).as_deref(),
-            Some("76561198294125707")
+            speaker_id("Rex (Rex Rider)", &list).as_deref(),
+            Some("76561198000000007")
         );
         assert_eq!(
             speaker_id("Someone (Bob)", &list).as_deref(),

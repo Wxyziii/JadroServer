@@ -911,7 +911,7 @@ mod tests {
     #[test]
     fn rcon_only_on_loopback() {
         let details = json!({"HostConfig":{"PortBindings":{
-            "7777/udp":[{"HostIp":"192.168.1.8","HostPort":"7777"}],
+            "7777/udp":[{"HostIp":"192.168.1.10","HostPort":"7777"}],
             "7780/tcp":[{"HostIp":"127.0.0.1","HostPort":"7780"}]}}});
         assert_eq!(rcon_port(&details), Some(7780));
         let open = json!({"HostConfig":{"PortBindings":{"7780/tcp":[{"HostIp":"0.0.0.0","HostPort":"7780"}]}}});

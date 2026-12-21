@@ -3,7 +3,7 @@
 # opening anything on the router. Tailscale carries that one address to this machine; here each
 # block of map ports goes to the machine that runs those maps. Only traffic that arrives through
 # Tailscale is touched. Settings in /etc/jadro/ark-network.env:
-#   FORWARDS="7777-7840=192.168.1.8 7841-7904=192.168.1.20"   port block = machine's home address
+#   FORWARDS="7777-7840=192.168.1.10 7841-7904=192.168.1.20"   port block = machine's home address
 #   WAN=wlp3s0                                                  the interface toward the home network
 # Run by jadro-ark-network.service at boot; "stop" removes the rules.
 set -euo pipefail

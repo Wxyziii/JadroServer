@@ -1,12 +1,12 @@
 # Lets this Windows PC run ARK maps for Jadro: Ubuntu on WSL2 with mirrored networking, a firewall
 # opening for the map ports that only your Jadro server may use, WSL kept running, and then
 # setup-wsl.sh inside Ubuntu. Run it in PowerShell as administrator, from the folder it came in:
-#   powershell -ExecutionPolicy Bypass -File .\setup-pc.ps1
+#   powershell -ExecutionPolicy Bypass -File .\setup-pc.ps1 -Server TAILSCALE_ADDRESS -ServerLan HOME_ADDRESS
 # Run it again after a restart Windows asks for; it carries on where it stopped.
 #Requires -RunAsAdministrator
 param(
-    [string]$Server = "100.105.89.125",
-    [string]$ServerLan = "192.168.1.8",
+    [Parameter(Mandatory)][string]$Server,
+    [Parameter(Mandatory)][string]$ServerLan,
     [string]$Ports = "7841-7904"
 )
 $ErrorActionPreference = "Stop"
@@ -48,8 +48,7 @@ Write-Host "== Firewall: map ports $Ports for your Jadro server only"
 $wslVm = "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}"
 # Rules from an earlier run stay: Windows can refuse to delete a Hyper-V rule. The ports and the
 # server are part of the name, so other settings make new rules.
-$rule = "JadroArkMaps"
-if ($Ports -ne "7841-7904" -or $ServerLan -ne "192.168.1.8") { $rule = "JadroArkMaps-$Ports-$ServerLan" }
+$rule = "JadroArkMaps-$Ports-$ServerLan"
 if (Get-NetFirewallHyperVRule -Name $rule -ErrorAction SilentlyContinue) {
     Write-Host "The WSL rule is already there."
 } else {
@@ -67,11 +66,11 @@ Write-Host "== Starting WSL with the new settings"
 wsl.exe --shutdown
 Start-Sleep -Seconds 3
 $wslHere = (wsl.exe --distribution $distro --user root -- wslpath -a ($here -replace '\\', '/')).Trim()
-wsl.exe --distribution $distro --user root -- bash "$wslHere/setup-wsl.sh"
+wsl.exe --distribution $distro --user root -- env "JADRO_SERVER=$Server" bash "$wslHere/setup-wsl.sh"
 if ($LASTEXITCODE -eq 3) {
     wsl.exe --shutdown
     Start-Sleep -Seconds 3
-    wsl.exe --distribution $distro --user root -- bash "$wslHere/setup-wsl.sh"
+    wsl.exe --distribution $distro --user root -- env "JADRO_SERVER=$Server" bash "$wslHere/setup-wsl.sh"
 }
 if ($LASTEXITCODE -ne 0) { throw "The setup inside Ubuntu stopped (code $LASTEXITCODE); its last lines say why." }
 
