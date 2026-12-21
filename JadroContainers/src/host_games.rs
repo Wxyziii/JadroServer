@@ -43,6 +43,8 @@ done
 pub struct Games {
     memory_mb: u64,
     networks: BTreeMap<String, IpAddr>,
+    /// Ports held for ARK maps that are off.
+    pub(crate) doors: crate::host_doors::Doors,
 }
 
 impl Games {
@@ -71,6 +73,7 @@ impl Games {
         Ok(Some(Self {
             memory_mb,
             networks,
+            doors: Default::default(),
         }))
     }
 
@@ -134,6 +137,7 @@ impl Games {
                 | Call::ArkDelete { .. }
                 | Call::Arks
                 | Call::ArkLogs { .. }
+                | Call::ArkDoors { .. }
                 | Call::ArkRcon { .. }
                 | Call::ArkClusterFiles { .. }
         ) {

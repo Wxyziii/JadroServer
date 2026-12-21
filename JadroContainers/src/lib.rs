@@ -6,6 +6,9 @@ mod engine;
 mod host;
 #[cfg(unix)]
 mod host_ark;
+#[cfg(unix)]
+mod host_doors;
+#[cfg(unix)]
 mod host_games;
 mod server;
 

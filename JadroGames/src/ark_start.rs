@@ -76,6 +76,7 @@ pub struct Starting {
     pub usual: Starts,
     /// The times are other maps'.
     pub borrowed: bool,
+    pub version: Option<String>,
 }
 
 impl Starting {
@@ -87,10 +88,15 @@ impl Starting {
             since: now,
             usual,
             borrowed,
+            version: None,
         }
     }
     /// Takes a log line; true when it ended a stage.
     pub fn read(&mut self, line: &str, now: i64) -> bool {
+        if let Some((_, version)) = line.split_once("ARK Version: ") {
+            let plain = |c: char| c.is_ascii_digit() || c == '.';
+            self.version = Some(version.chars().take_while(|c| plain(*c)).take(12).collect());
+        }
         match stage_after(line) {
             Some(ended) if ended > self.ended => {
                 let passed = u32::try_from(now - self.began).unwrap_or(0);
@@ -223,7 +229,12 @@ impl Games {
         };
         if this.ready() {
             let _ = self
-                .change_map(&map.id, |m| m.doc.starts.add(this.at))
+                .change_map(&map.id, |m| {
+                    m.doc.starts.add(this.at);
+                    if this.version.is_some() {
+                        m.doc.version.clone_from(&this.version);
+                    }
+                })
                 .await;
         }
         let mut live = lock(&self.ark);
@@ -276,6 +287,7 @@ mod tests {
         }
         assert!(first.ready());
         assert_eq!(first.at, [2, 58, 69, 91, 101]);
+        assert_eq!(first.version.as_deref(), Some("361.7"));
 
         let mut starts = Starts::default();
         starts.add(first.at);

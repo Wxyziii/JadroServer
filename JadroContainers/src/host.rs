@@ -170,6 +170,7 @@ impl Inner {
                 | ArkDelete { .. }
                 | Arks
                 | ArkLogs { .. }
+                | ArkDoors { .. }
                 | ArkRcon { .. }
                 | ArkClusterFiles { .. }
         );

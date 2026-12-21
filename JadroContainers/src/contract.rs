@@ -218,6 +218,11 @@ pub enum Call {
         id: String,
         tail: u32,
     },
+    /// Listens on the ports of maps that are off, until the session closes. Sends a JSON line for
+    /// what happens: `{"open":[ids]}`, `{"knock":id}` when someone joins, `{"closed":id}`.
+    ArkDoors {
+        doors: Vec<ArkDoor>,
+    },
     /// One RCON command to a running map, over its port on the machine's loopback address.
     ArkRcon {
         id: String,
@@ -244,6 +249,17 @@ pub enum ArkFile {
     Remove {
         path: String,
     },
+}
+
+/// A map that is off, and its answers to Steam's server queries.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ArkDoor {
+    pub id: String,
+    /// The map's first port, for the game; two further is the one for queries.
+    pub port: u16,
+    pub network: String,
+    pub info: Vec<u8>,
+    pub rules: Vec<u8>,
 }
 
 pub const MOST_MODS: usize = 100;

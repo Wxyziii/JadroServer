@@ -85,6 +85,8 @@ pub struct ClusterDoc {
     pub per_machine: u32,
     /// Workshop mods of every map, in load order.
     pub mods: Vec<u64>,
+    /// Joining a map that is off doesn't start it.
+    pub no_wake: bool,
 }
 
 #[derive(Clone)]
@@ -111,8 +113,12 @@ pub struct MapDoc {
     pub keep: Option<Keep>,
     /// Closes once nobody has been on it for a few minutes: another map took its place.
     pub leaving: bool,
+    /// Started by someone joining, so it waits longer for them before it closes again.
+    pub woken: bool,
     /// How long its last starts took.
     pub starts: Starts,
+    /// The game's version when it last started.
+    pub version: Option<String>,
 }
 
 #[derive(Clone)]
@@ -142,6 +148,8 @@ pub struct MachineDoc {
 #[derive(Default)]
 pub struct Live {
     rows: HashMap<String, Value>,
+    /// Machines that have told which maps run.
+    seen: std::collections::HashSet<String>,
     players: HashMap<String, Vec<(String, String)>>,
     busy: HashMap<String, &'static str>,
     /// What SteamCMD does on a machine: "game" or "mods".
@@ -149,6 +157,8 @@ pub struct Live {
     /// Maps on their way up, and how the last start of each ended.
     pub(crate) starting: HashMap<String, Starting>,
     pub(crate) outcome: HashMap<String, (i64, Outcome)>,
+    /// When someone last tried to join a map that was off.
+    pub(crate) woken: HashMap<String, Instant>,
     /// Since when nobody has been on a map.
     empty: HashMap<String, Instant>,
     /// How often a Home map was started again by itself, and when last.
@@ -158,6 +168,9 @@ pub struct Live {
 }
 
 impl Live {
+    pub(crate) fn is_busy(&self, map: &str) -> bool {
+        self.busy.contains_key(map)
+    }
     pub(crate) fn is_installing(&self, machine: &str, what: &str) -> bool {
         self.installing.get(machine).is_some_and(|now| *now == what)
     }
@@ -414,6 +427,16 @@ impl Games {
         )
     }
 
+    /// Its machine has answered and the map isn't running there.
+    pub(crate) fn map_known_off(&self, map: &Map) -> bool {
+        let live = lock(&self.ark);
+        live.seen.contains(&map.machine)
+            && live
+                .rows
+                .get(&map.id)
+                .is_none_or(|row| row["state"] != "running")
+    }
+
     pub(crate) fn map_running(&self, map: &Map) -> bool {
         lock(&self.ark)
             .rows
@@ -528,6 +551,9 @@ impl Games {
     pub(crate) async fn start_map(&self, id: &str) -> Reply<()> {
         let _busy = self.claim_map(id, "starting")?;
         let map = self.ark_map(id).await?;
+        if lock(&self.ark).is_installing(&map.machine, "game") {
+            return Err(Fault::conflict("ARK is being updated on this machine"));
+        }
         let cluster = self.cluster(&map.cluster).await?;
         let work = async {
             let machine = self.machine_doc(&map.machine).await?;
@@ -574,6 +600,7 @@ impl Games {
             m.doc.wanted = started || m.doc.role == Role::Home;
             m.doc.crashed = false;
             m.doc.leaving = false;
+            m.doc.woken = false;
             m.doc.detail = detail;
         })
         .await?;
@@ -645,6 +672,7 @@ impl Games {
             return;
         };
         let mut live = lock(&self.ark);
+        live.seen.insert(machine.to_owned());
         for row in rows {
             if let Some(id) = row["id"].as_str() {
                 live.rows.insert(id.to_owned(), row);
@@ -705,12 +733,18 @@ impl Games {
         Ok(json!({
             "id": cluster.id, "name": cluster.name, "revision": cluster.revision,
             "allowed": cluster.doc.allowed, "admins": cluster.doc.admins,
-            "commands": cluster.doc.commands, "per_machine": cluster.doc.per_machine, "maps": maps,
+            "commands": cluster.doc.commands, "join_starts": !cluster.doc.no_wake, "per_machine": cluster.doc.per_machine, "maps": maps,
             "mods": cluster.doc.mods.iter().map(u64::to_string).collect::<Vec<_>>(),
         }))
     }
 
-    async fn record_command(&self, cluster: &str, player: &str, text: &str, outcome: &str) {
+    pub(crate) async fn record_command(
+        &self,
+        cluster: &str,
+        player: &str,
+        text: &str,
+        outcome: &str,
+    ) {
         let _ =
             sqlx::query("INSERT INTO ark_commands(cluster_id,player,text,outcome) VALUES(?,?,?,?)")
                 .bind(cluster)
@@ -777,7 +811,9 @@ impl Games {
                     };
                     live.players.insert(map.id.clone(), on);
                     drop(live);
-                    if map.doc.leaving && map.stays(now()).is_none() && empty_for >= self.patience()
+                    if map.doc.leaving
+                        && map.stays(now()).is_none()
+                        && empty_for >= self.patience(map)
                     {
                         let (me, id) = (self.clone(), map.id.clone());
                         tokio::spawn(async move {
@@ -877,11 +913,13 @@ impl Games {
     }
 
     /// How long a map must be empty before it closes by itself, in seconds.
-    fn patience(&self) -> u64 {
-        std::env::var("JADRO_ARK_EMPTY_SECONDS")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(EMPTY_FOR)
+    fn patience(&self, map: &Map) -> u64 {
+        let times = if map.doc.woken { 5 } else { 1 };
+        times
+            * std::env::var("JADRO_ARK_EMPTY_SECONDS")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(EMPTY_FOR)
     }
 
     /// Starts a Home map again that stopped without being asked; false once that didn't help.
@@ -1025,7 +1063,7 @@ impl Games {
     }
 
     /// Tells the player how long the map still takes; true once it is ready.
-    async fn tell_until_ready(&self, from: &Map, target: &Map) -> bool {
+    async fn tell_until_ready(&self, from: Option<&Map>, target: &Map) -> bool {
         // Seconds left at which it is said again.
         let mut say_at = vec![30, 60, 180];
         let mut first = true;
@@ -1048,7 +1086,7 @@ impl Games {
             say_at.retain(|s| *s < seconds - 10);
             let about = if first { "ready in about" } else { "about" };
             let after = if first { "" } else { " left" };
-            self.say(from, &format!("{}: {about} {left}{after}", target.name))
+            self.tell(from, &format!("{}: {about} {left}{after}", target.name))
                 .await;
             first = false;
         }
@@ -1097,11 +1135,27 @@ impl Games {
                 format!("{} already runs. Travel through an obelisk", target.name)
             });
         }
-        let near = self
-            .neighbours(&cluster.id, &target.machine, &from.id)
-            .await;
+        self.bring_up(cluster, &target, Some(from)).await
+    }
+
+    async fn tell(&self, from: Option<&Map>, text: &str) {
+        if let Some(from) = from {
+            self.say(from, text).await;
+        }
+    }
+
+    /// Starts a map in place of its machine's empty ones, and tells the map it is asked from.
+    pub(crate) async fn bring_up(
+        &self,
+        cluster: &Cluster,
+        target: &Map,
+        from: Option<&Map>,
+    ) -> Result<String, String> {
+        let plainly = |fault: Fault| fault.message;
+        let here = from.map_or("", |m| m.id.as_str());
+        let near = self.neighbours(&cluster.id, &target.machine, here).await;
         let (others, seen): (Vec<Map>, Vec<Neighbour>) = near.into_iter().unzip();
-        let free = self.room(&target).await.map_err(plainly)?;
+        let free = self.room(target).await.map_err(plainly)?;
         let limit = cluster.doc.per_machine.max(1) as usize;
         let first = make_room(&target.name, target.doc.memory_mb, free, limit, &seen)?;
         let empty: Vec<&Map> = others
@@ -1117,7 +1171,7 @@ impl Games {
         };
         if first {
             let names: Vec<&str> = empty.iter().map(|m| m.name.as_str()).collect();
-            self.say(
+            self.tell(
                 from,
                 &format!(
                     "Closing {} first, then starting {}",
@@ -1130,12 +1184,12 @@ impl Games {
                 .await
                 .map_err(|f| format!("Couldn't close a map: {}", f.message))?;
         } else {
-            self.say(from, &format!("Starting {}", target.name)).await;
+            self.tell(from, &format!("Starting {}", target.name)).await;
         }
         self.start_map(&target.id)
             .await
             .map_err(|f| format!("Couldn't start {}: {}", target.name, f.message))?;
-        if !self.tell_until_ready(from, &target).await {
+        if !self.tell_until_ready(from, target).await {
             return Err(format!(
                 "{} was started but isn't ready; the other maps stay open",
                 target.name
@@ -1149,7 +1203,7 @@ impl Games {
             .into_iter()
             .filter(|m| m.cluster == cluster.id)
             .collect();
-        if !leaving.iter().any(|m| m.id == from.id) {
+        if let Some(from) = from.filter(|from| !leaving.iter().any(|m| m.id == from.id)) {
             leaving.push(from.clone());
         }
         for map in leaving {
@@ -1161,7 +1215,7 @@ impl Games {
                 let _ = self.change_map(&map.id, |m| m.doc.leaving = true).await;
             }
         }
-        let after = match self.ark_map(&from.id).await {
+        let after = match self.ark_map(here).await {
             Ok(map) if map.doc.leaving => {
                 " This map closes once everyone has left; !keep stops that"
             }
@@ -1303,6 +1357,7 @@ async fn create_cluster(
         commands: draft.commands,
         per_machine: draft.per_machine,
         mods: Vec::new(),
+        no_wake: false,
     };
     let id = random(6);
     sqlx::query("INSERT INTO ark_clusters(id,name,document) VALUES(?,?,?)")
@@ -1345,6 +1400,7 @@ struct ClusterEdit {
     allowed: Option<Vec<String>>,
     admins: Option<Vec<String>>,
     commands: Option<bool>,
+    join_starts: Option<bool>,
     per_machine: Option<u32>,
 }
 
@@ -1385,6 +1441,9 @@ async fn edit_cluster(
             c.doc.admins = admins;
             if let Some(on) = edit.commands {
                 c.doc.commands = on;
+            }
+            if let Some(on) = edit.join_starts {
+                c.doc.no_wake = !on;
             }
             if let Some(n) = edit.per_machine {
                 c.doc.per_machine = n;

@@ -137,12 +137,14 @@ pub(crate) async fn perform(
         Call::ArkCreate { map } => create(games, engine, &map).await?,
         Call::ArkAction { id, action } => {
             if action == "start" {
+                games.close_door(&id).await;
                 games.room_to_start(engine, &container(&id)).await?;
             }
             act(engine, &id, &action).await?
         }
         Call::ArkDelete { id, data } => delete(engine, &id, data).await?,
         Call::Arks => list(host).await?,
+        Call::ArkDoors { doors } => return games.keep_doors(doors, session).await,
         Call::ArkLogs { id, tail } => {
             let label = ("org.jadro.ark", id.as_str());
             return crate::host_games::console(engine, &container(&id), label, tail, session).await;
