@@ -561,7 +561,7 @@ fn cluster_script(file: &ArkFile) -> Option<(&'static str, Vec<String>, bool)> {
         |path: &str| (!path.is_empty() && valid_path(path)).then(|| format!("/cluster/{path}"));
     Some(match file {
         ArkFile::List => (
-            r#"find /cluster -type f ! -name '*.jadro-part' -printf '%s\t%T@\t%P\n' | head -c 4000000"#,
+            r#"find /cluster -path /cluster/.jadro-kept -prune -o -type f ! -name '*.jadro-part' -printf '%s\t%T@\t%P\n' | head -c 4000000"#,
             vec![],
             false,
         ),
@@ -578,11 +578,21 @@ fn cluster_script(file: &ArkFile) -> Option<(&'static str, Vec<String>, bool)> {
             r#"mkdir -p -- "$(dirname -- "$1")"; part="$1.jadro-part"; cat > "$part" || { rm -f -- "$part"; exit 47; }
 if [ "$(sha512sum < "$part" | cut -d' ' -f1)" != "$2" ]; then rm -f -- "$part"; exit 45; fi
 [ ! -d "$1" ] || { rm -f -- "$part"; exit 46; }
-touch -d "@$3" -- "$part"; mv -f -- "$part" "$1""#,
+touch -d "@$3" -- "$part"
+kept=/cluster/.jadro-kept; mkdir -p "$kept"
+[ ! -f "$1" ] || cp -p -- "$1" "$kept/$(date +%Y%m%d-%H%M%S)-$(basename -- "$1")"
+mv -f -- "$part" "$1"
+find "$kept" -type f -mtime +14 -delete"#,
             vec![at(path)?, sha512.clone(), mtime.to_string()],
             true,
         ),
-        ArkFile::Remove { path } => (r#"rm -f -- "$1""#, vec![at(path)?], false),
+        // What is replaced or deleted holds characters, so a copy stays for two weeks.
+        ArkFile::Remove { path } => (
+            r#"kept=/cluster/.jadro-kept; mkdir -p "$kept"
+[ ! -f "$1" ] || mv -f -- "$1" "$kept/$(date +%Y%m%d-%H%M%S)-$(basename -- "$1")""#,
+            vec![at(path)?],
+            false,
+        ),
     })
 }
 

@@ -65,7 +65,16 @@ pub fn plan(
         changed
             .iter()
             .filter_map(|(m, s)| s.map(|s| (*m, s)))
-            .max_by_key(|(m, s)| (s.1, s.0, std::cmp::Reverse((*m).clone())))
+            .max_by_key(|(m, s)| {
+                // Files that were never the same: the one that holds more, not an empty one a map
+                // made a moment ago for a player who has just arrived.
+                let (first, second) = if base.is_none() {
+                    (s.0 as i64, s.1)
+                } else {
+                    (s.1, s.0 as i64)
+                };
+                (first, second, std::cmp::Reverse((*m).clone()))
+            })
     };
     match newest {
         Some((from, stamp)) => {
@@ -306,6 +315,22 @@ mod tests {
 
     fn now(base: Option<Stamp>, seen: &BTreeMap<String, Option<Stamp>>) -> Option<Step> {
         plan(base, seen, &BTreeSet::new())
+    }
+
+    #[test]
+    fn a_new_empty_file_never_replaces_a_character() {
+        let step = now(
+            None,
+            &seen(&[("pc", Some((90, 9))), ("server", Some((40_000, 5)))]),
+        );
+        assert_eq!(
+            step,
+            Some(Step::Copy {
+                from: "server".into(),
+                to: vec!["pc".into()],
+                stamp: (40_000, 5)
+            })
+        );
     }
 
     #[test]
