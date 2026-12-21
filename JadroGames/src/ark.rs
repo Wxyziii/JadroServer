@@ -356,6 +356,30 @@ impl Games {
             .sum())
     }
 
+    /// Memory still free for games on the map's machine, in MB, besides the map itself.
+    async fn room(&self, map: &Map) -> Reply<u64> {
+        let offers = self.offers().await?;
+        let offer = offers
+            .get(&map.machine)
+            .ok_or_else(|| Fault::conflict("The map's machine doesn't host games now"))?;
+        let used = self.free_memory_used(&map.machine).await?;
+        let mine = if self.map_running(map) {
+            map.doc.memory_mb
+        } else {
+            0
+        };
+        Ok(offer.memory_mb.saturating_sub(used.saturating_sub(mine)))
+    }
+
+    fn no_room(map: &Map, free: u64) -> String {
+        format!(
+            "Not enough memory to start {}: it needs {} GB and {} GB are free. Stop another map or a Minecraft server first",
+            map.name,
+            map.doc.memory_mb.div_ceil(1024),
+            free / 1024
+        )
+    }
+
     fn map_running(&self, map: &Map) -> bool {
         lock(&self.ark)
             .rows
@@ -760,7 +784,11 @@ impl Games {
             .filter(|m| m.machine == target.machine && self.map_running(m))
             .collect();
         let limit = cluster.doc.per_machine.max(1) as usize;
-        if on_machine.len() >= limit {
+        let short = self
+            .room(&target)
+            .await
+            .map_or(true, |free| free < target.doc.memory_mb);
+        if on_machine.len() >= limit || short {
             let mut victim = None;
             for map in on_machine
                 .iter()
@@ -776,11 +804,19 @@ impl Games {
                 }
             }
             let Some(victim) = victim else {
-                let text = format!(
-                    "No room for {}: its machine already runs {} maps and none of them can close now",
-                    target.name,
-                    on_machine.len()
-                );
+                let text = if short {
+                    let free = self.room(&target).await.unwrap_or(0);
+                    format!(
+                        "{}. No empty map of this cluster can close to make room",
+                        Games::no_room(&target, free)
+                    )
+                } else {
+                    format!(
+                        "No room for {}: its machine already runs {} maps and none of them can close now",
+                        target.name,
+                        on_machine.len()
+                    )
+                };
                 self.say(from, &text).await;
                 return Err(text);
             };
@@ -1364,7 +1400,13 @@ async fn act(
     let running = games.map_running(&map);
     match input.action.as_str() {
         "start" if running => return Err(Fault::conflict("The map already runs")),
-        "start" | "stop" | "kill" | "restart" => {}
+        "start" => {
+            let free = games.room(&map).await?;
+            if free < map.doc.memory_mb {
+                return Err(Fault::conflict(Games::no_room(&map, free)));
+            }
+        }
+        "stop" | "kill" | "restart" => {}
         "save" => {
             games.record(&actor, "ark.save", &id).await?;
             let text = games.rcon(&map, "SaveWorld").await?;

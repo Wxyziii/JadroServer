@@ -166,6 +166,9 @@ async fn install(engine: &Engine, image: &str) -> Reply<Value> {
                 "--memory=2g",
                 "--memory-swap=2g",
                 "--pids-limit=256",
+                // Rootless Docker hands out a huge open-file limit, and SteamCMD then spins at
+                // full CPU closing every possible descriptor instead of downloading.
+                "--ulimit=nofile=4096:4096",
                 "--label=org.jadro.ark=installer",
                 "--mount",
                 &mount,
