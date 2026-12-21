@@ -16,12 +16,14 @@ mod destination;
 mod health;
 mod history;
 mod inventory;
+mod restore;
 mod retention;
 mod schedule;
 use tokio::io::AsyncReadExt;
 
 pub use control::request_routes;
 pub use destination::destination_routes;
+pub use restore::restore_routes;
 pub use retention::retention_routes;
 pub use schedule::{configured as schedule_configured, routes as schedule_routes};
 

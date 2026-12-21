@@ -40,6 +40,11 @@ pub fn surplus(backups: &[(String, i64)], now: i64) -> Vec<String> {
         .collect()
 }
 
+fn archive_name(map: &Map, id: &str) -> String {
+    let time = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    format!("{}_{time}_{id}.tar.gz", map.doc.map)
+}
+
 fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
@@ -54,8 +59,23 @@ impl Drop for Saving {
 }
 
 impl Games {
-    fn ark_backup_file(&self, id: &str) -> PathBuf {
-        self.root.join("ark-backups").join(format!("{id}.tar.gz"))
+    fn ark_backup_folder(&self) -> PathBuf {
+        self.root.join("ark-backups")
+    }
+
+    /// Where a backup is. Its name starts with the map and the time, for whoever finds it in a
+    /// backup of the server; the first ones had only their number.
+    async fn ark_backup_file(&self, id: &str) -> Option<PathBuf> {
+        let mut files = tokio::fs::read_dir(self.ark_backup_folder()).await.ok()?;
+        while let Ok(Some(file)) = files.next_entry().await {
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            let stem = name.strip_suffix(".tar.gz").unwrap_or_default();
+            if stem == id || stem.strip_suffix(id).is_some_and(|s| s.ends_with('_')) {
+                return Some(file.path());
+            }
+        }
+        None
     }
 
     fn claim_world(&self, map: &str) -> Reply<Saving> {
@@ -108,9 +128,9 @@ impl Games {
             .image
             .ok_or_else(|| Fault::conflict("Install ARK on this map's machine first"))?;
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let file = self.ark_backup_file(&id);
-        let part = file.with_extension("part");
-        tokio::fs::create_dir_all(self.root.join("ark-backups"))
+        let file = self.ark_backup_folder().join(archive_name(map, &id));
+        let part = self.ark_backup_folder().join(format!("{id}.part"));
+        tokio::fs::create_dir_all(self.ark_backup_folder())
             .await
             .map_err(disk)?;
         let work = async {
@@ -146,8 +166,20 @@ impl Games {
             }
         };
         tokio::fs::rename(&part, &file).await.map_err(disk)?;
+        self.note_backup(map, &id, size, &sha512, reason).await?;
+        Ok(id)
+    }
+
+    async fn note_backup(
+        &self,
+        map: &Map,
+        id: &str,
+        size: u64,
+        sha512: &str,
+        reason: &str,
+    ) -> Reply<()> {
         sqlx::query("INSERT INTO ark_backups(id,map_id,cluster_id,map,name,size_bytes,sha512,reason) VALUES(?,?,?,?,?,?,?,?)")
-            .bind(&id)
+            .bind(id)
             .bind(&map.id)
             .bind(&map.cluster)
             .bind(&map.doc.map)
@@ -157,7 +189,55 @@ impl Games {
             .bind(reason)
             .execute(&self.jobs.db)
             .await?;
-        self.tidy_backups(&map.id).await?;
+        self.tidy_backups(&map.id).await
+    }
+
+    /// Takes a world that was copied out of the server's own backup, as one more backup of a map.
+    async fn take_restored(&self, map: &Map, restored: &str) -> Reply<String> {
+        let folder = std::env::var_os("JADRO_RESTORED_DIR")
+            .map(PathBuf::from)
+            .ok_or_else(|| Fault::conflict("Restoring isn't set up on this server"))?;
+        let from = folder.join(format!("{restored}.data"));
+        let mut source = tokio::fs::File::open(&from)
+            .await
+            .map_err(|_| Fault::missing())?;
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let part = self.ark_backup_folder().join(format!("{id}.part"));
+        tokio::fs::create_dir_all(self.ark_backup_folder())
+            .await
+            .map_err(disk)?;
+        let work = async {
+            let mut out = tokio::fs::File::create(&part).await.map_err(disk)?;
+            let (mut hash, mut size) = (Sha512::new(), 0_u64);
+            let mut buffer = vec![0; 256 * 1024];
+            loop {
+                let count = source.read(&mut buffer).await.map_err(disk)?;
+                if count == 0 {
+                    break;
+                }
+                if size == 0 && !buffer.starts_with(&[0x1f, 0x8b]) {
+                    return Err(Fault::invalid("That isn't an ARK world backup"));
+                }
+                hash.update(&buffer[..count]);
+                out.write_all(&buffer[..count]).await.map_err(disk)?;
+                size += count as u64;
+            }
+            out.sync_all().await.map_err(disk)?;
+            Ok((hex::encode(hash.finalize()), size))
+        };
+        let done = work.await;
+        let (sha512, size) = match done {
+            Ok(done) if done.1 > 0 => done,
+            other => {
+                let _ = tokio::fs::remove_file(&part).await;
+                other?;
+                return Err(Fault::invalid("That isn't an ARK world backup"));
+            }
+        };
+        let file = self.ark_backup_folder().join(archive_name(map, &id));
+        tokio::fs::rename(&part, &file).await.map_err(disk)?;
+        self.note_backup(map, &id, size, &sha512, "manual").await?;
+        self.ark_changed(&map.id);
         Ok(id)
     }
 
@@ -179,7 +259,10 @@ impl Games {
             .bind(id)
             .execute(&self.jobs.db)
             .await?;
-        match tokio::fs::remove_file(self.ark_backup_file(id)).await {
+        let Some(file) = self.ark_backup_file(id).await else {
+            return Ok(());
+        };
+        match tokio::fs::remove_file(file).await {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(disk(error)),
             _ => Ok(()),
         }
@@ -259,9 +342,9 @@ impl Games {
             .await?
             .image
             .ok_or_else(|| Fault::conflict("Install ARK on this map's machine first"))?;
-        let mut file = tokio::fs::File::open(self.ark_backup_file(id))
-            .await
-            .map_err(|_| Fault::new(410, "The backup's file is gone"))?;
+        let gone = || Fault::new(410, "The backup's file is gone");
+        let file = self.ark_backup_file(id).await.ok_or_else(gone)?;
+        let mut file = tokio::fs::File::open(file).await.map_err(|_| gone())?;
         let call = Call::ArkWorld {
             id: map.id.clone(),
             image,
@@ -314,6 +397,7 @@ type Answer = Reply<Json<Value>>;
 pub fn routes(router: Router<Games>) -> Router<Games> {
     router
         .route("/v1/games/ark/maps/{id}/backups", get(list).post(make))
+        .route("/v1/games/ark/maps/{id}/backups/take", post(take))
         .route(
             "/v1/games/ark/maps/{id}/backups/{backup}",
             axum::routing::delete(remove),
@@ -349,6 +433,31 @@ async fn make(
         let _ = me.back_up_world(&map, "manual").await;
     });
     Ok((StatusCode::ACCEPTED, Json(json!({"working": true}))))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Take {
+    /// A copy made with `/v1/backups/restores`.
+    restore: String,
+}
+
+async fn take(
+    State(games): State<Games>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<Take>,
+) -> Reply<(StatusCode, Json<Value>)> {
+    let actor = games.identity.admin(&headers).await?;
+    let map = games.ark_map(&id).await?;
+    if input.restore.len() != 32 || !input.restore.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Fault::missing());
+    }
+    let backup = games.take_restored(&map, &input.restore).await?;
+    games
+        .record(&actor, "ark.backup.take", &format!("{id}: {backup}"))
+        .await?;
+    Ok((StatusCode::CREATED, Json(json!({"id": backup}))))
 }
 
 /// A backup this map may use: its own, or one of the same map in the cluster.

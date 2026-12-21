@@ -1,0 +1,24 @@
+[Unit]
+Description=Look into a Jadro backup, or copy something out of it
+# Someone clicking through folders starts this often.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/jadro/backup.env
+Environment=JADRO_RESTORE_ROOTS=/etc/jadro/restore-roots.txt
+Environment=RESTIC_CACHE_DIR=/var/cache/jadro-restic
+CacheDirectory=jadro-restic
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/jadro-backup-restore.py
+UMask=0077
+Nice=10
+IOWeight=25
+MemoryHigh=2G
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER
+ReadWritePaths=/var/lib/jadro-backup-requests/restore /var/lib/jadro-backup-status
