@@ -4,6 +4,7 @@
 //! machine's Agent runs the container and reaches the server's folder, and nothing else.
 
 mod addons;
+mod ark;
 mod backups;
 mod configs;
 mod content;
@@ -28,7 +29,12 @@ use std::{
 };
 use tokio::sync::broadcast;
 
-pub use routes::routes;
+pub use routes::routes as minecraft_routes;
+
+/// Every game route.
+pub fn routes<S: Clone + Send + Sync + 'static>(games: Games) -> axum::Router<S> {
+    minecraft_routes(games.clone()).merge(ark::routes(games))
+}
 
 #[derive(Clone)]
 pub struct Games(Arc<Inner>);
@@ -40,6 +46,7 @@ pub struct Inner {
     web: web::Web,
     root: PathBuf,
     live: Mutex<HashMap<String, watch::Live>>,
+    ark: Mutex<ark::Live>,
     busy: Mutex<HashMap<String, &'static str>>,
     /// The newest release of each kind of server.
     newest: Mutex<HashMap<String, String>>,
@@ -154,6 +161,7 @@ impl Games {
             web: web::Web::new(&root)?,
             root,
             live: Mutex::default(),
+            ark: Mutex::default(),
             busy: Mutex::default(),
             newest: Mutex::default(),
             uploads: tokio::sync::Mutex::default(),
@@ -161,6 +169,7 @@ impl Games {
             events: broadcast::channel(256).0,
         }));
         tokio::spawn(games.clone().watch());
+        tokio::spawn(games.clone().watch_ark());
         tokio::spawn(games.clone().keep_versions());
         tokio::spawn(games.clone().keep_schedules());
         Ok(Some(games))

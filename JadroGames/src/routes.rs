@@ -91,7 +91,7 @@ impl Games {
         let actor = self.admin(headers).await?;
         Ok((actor, self.find(id).await?))
     }
-    async fn record(&self, actor: &str, action: &str, target: &str) -> Reply<()> {
+    pub(crate) async fn record(&self, actor: &str, action: &str, target: &str) -> Reply<()> {
         let mut db = self.jobs.db.acquire().await?;
         jadro_database::audit(&mut db, actor, action, target).await?;
         Ok(())

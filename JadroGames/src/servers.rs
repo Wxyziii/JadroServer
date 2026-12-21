@@ -141,7 +141,20 @@ impl Games {
             .filter(|g| g.machine == machine && g.id != besides)
             .map(|g| g.doc.memory_mb)
             .sum();
-        Ok(offer.memory_mb.saturating_sub(used))
+        let ark = self.ark_memory(machine, "").await?;
+        Ok(offer.memory_mb.saturating_sub(used + ark))
+    }
+
+    /// Memory promised to Minecraft servers and ARK maps on a machine, in MB.
+    pub(crate) async fn free_memory_used(&self, machine: &str) -> Reply<u64> {
+        let minecraft: u64 = self
+            .load(None, false)
+            .await?
+            .iter()
+            .filter(|g| g.machine == machine)
+            .map(|g| g.doc.memory_mb)
+            .sum();
+        Ok(minecraft + self.ark_memory(machine, "").await?)
     }
 
     async fn check_place(
