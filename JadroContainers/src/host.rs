@@ -168,6 +168,7 @@ impl Inner {
                 | ArkDelete { .. }
                 | Arks
                 | ArkRcon { .. }
+                | ArkClusterFiles { .. }
         );
         if game {
             let games = self

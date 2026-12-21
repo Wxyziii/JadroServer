@@ -132,6 +132,7 @@ impl Games {
                 | Call::ArkDelete { .. }
                 | Call::Arks
                 | Call::ArkRcon { .. }
+                | Call::ArkClusterFiles { .. }
         ) {
             return crate::host_ark::perform(self, host, call, session).await;
         }
@@ -682,6 +683,29 @@ async fn files(
     let name = container(id);
     let data = format!("type=volume,src={name}-data,dst=/data");
     let kept = format!("type=volume,src={name}-backups,dst=/backups");
+    let backups = matches!(
+        file,
+        FileCall::Backup { .. } | FileCall::Restore { .. } | FileCall::BackupRemove { .. }
+    );
+    let input = matches!(file, FileCall::Write { .. } | FileCall::Unpack { .. });
+    let mut mounts = vec![data];
+    if backups {
+        mounts.push(kept);
+    }
+    run_script(engine, image, &mounts, body, &values, input, session).await
+}
+
+/// Runs `body` in a helper container without network, as the game's user, with `mounts`;
+/// with `input` the session's bytes are its standard input, and its output goes back.
+pub(crate) async fn run_script(
+    engine: &Engine,
+    image: &str,
+    mounts: &[String],
+    body: &str,
+    values: &[String],
+    input: bool,
+    session: &mut Session,
+) -> Reply<()> {
     let mut arguments = vec![
         "run",
         "--rm",
@@ -697,14 +721,9 @@ async fn files(
         "--user",
         USER,
         "--log-driver=none",
-        "--mount",
-        &data,
     ];
-    if matches!(
-        file,
-        FileCall::Backup { .. } | FileCall::Restore { .. } | FileCall::BackupRemove { .. }
-    ) {
-        arguments.extend(["--mount", kept.as_str()]);
+    for mount in mounts {
+        arguments.extend(["--mount", mount.as_str()]);
     }
     let body = format!("set -eu\nset -o pipefail 2>/dev/null || true\n{body}");
     arguments.extend(["--entrypoint=/bin/sh", image, "-c", &body, "jadro"]);
@@ -722,7 +741,7 @@ async fn files(
         let _ = (&mut stderr).take(16 * 1024).read_to_end(&mut text).await;
         text
     });
-    if matches!(file, FileCall::Write { .. } | FileCall::Unpack { .. }) {
+    if input {
         // After an interrupted transfer the script sees an early end, and the checksum fails.
         while let Some(data) = session.next().await? {
             if let Some(stdin) = &mut stdin

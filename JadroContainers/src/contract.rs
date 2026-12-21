@@ -196,11 +196,37 @@ pub enum Call {
         data: bool,
     },
     Arks,
+    /// Work in a cluster's shared folder on this machine, so Core can copy transfers between machines.
+    ArkClusterFiles {
+        cluster: String,
+        image: String,
+        file: ArkFile,
+    },
     /// One RCON command to a running map, over its port on the machine's loopback address.
     ArkRcon {
         id: String,
         password: String,
         command: String,
+    },
+}
+
+/// A cluster folder's files. Paths are relative to it and checked on both sides.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "do", rename_all = "kebab-case")]
+pub enum ArkFile {
+    /// Size, whole-second modification time and path of every file, tab-separated, one per line.
+    List,
+    Read {
+        path: String,
+    },
+    /// Receives the bytes, checks them, replaces the file in one step and keeps `mtime`.
+    Write {
+        path: String,
+        sha512: String,
+        mtime: i64,
+    },
+    Remove {
+        path: String,
     },
 }
 

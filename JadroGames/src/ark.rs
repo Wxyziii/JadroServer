@@ -38,6 +38,22 @@ const MAPS: [(&str, &str, u64); 12] = [
 const FIRST_PORT: u16 = 7777;
 /// Ports per map: game, raw socket, query, RCON.
 const PORTS: u16 = 4;
+/// Ports per machine: 16 maps each.
+const BLOCK: u16 = 64;
+
+/// The block of ports a machine's maps use: the one its maps already use, or the first free one.
+pub fn machine_block(maps: &[(String, u16)], machine: &str) -> u16 {
+    let of = |port: u16| port.saturating_sub(FIRST_PORT) / BLOCK;
+    if let Some((_, port)) = maps.iter().find(|(m, p)| m == machine && *p >= FIRST_PORT) {
+        return of(*port);
+    }
+    let taken: Vec<u16> = maps
+        .iter()
+        .filter(|(m, _)| m != machine)
+        .map(|(_, p)| of(*p))
+        .collect();
+    (0..).find(|b| !taken.contains(b)).unwrap_or(0)
+}
 const SPEAKER: &str = "Jadro";
 
 fn title(map: &str) -> &str {
@@ -107,6 +123,8 @@ pub struct Live {
     players: HashMap<String, Vec<(String, String)>>,
     busy: HashMap<String, &'static str>,
     installing: HashMap<String, ()>,
+    /// Each cluster's files as they were when last the same on every machine.
+    pub(crate) synced: HashMap<String, std::collections::BTreeMap<String, crate::ark_sync::Stamp>>,
 }
 
 fn random(bytes: usize) -> String {
@@ -322,7 +340,7 @@ impl Games {
         self.cluster(id).await
     }
 
-    async fn machine_doc(&self, machine: &str) -> Reply<MachineDoc> {
+    pub(crate) async fn machine_doc(&self, machine: &str) -> Reply<MachineDoc> {
         let doc: Option<String> =
             sqlx::query_scalar("SELECT document FROM ark_machines WHERE machine_id=?")
                 .bind(machine)
@@ -913,7 +931,13 @@ async fn overview(State(games): State<Games>, headers: HeaderMap) -> Answer {
         let free = offer
             .memory_mb
             .saturating_sub(games.free_memory_used(id).await?);
+        let all: Vec<(String, u16)> = sqlx::query_as("SELECT machine_id,port FROM ark_maps")
+            .fetch_all(&games.jobs.db)
+            .await?;
+        let block = machine_block(&all, id);
+        let first = FIRST_PORT + block * BLOCK;
         machines.push(json!({
+            "ports": [first, first + BLOCK - 1],
             "id": id, "installed": doc.installed, "installing": installing, "installed_at": doc.installed_at,
             "detail": doc.detail, "free_memory_bytes": free << 20, "networks": offer.networks.keys().collect::<Vec<_>>(),
         }));
@@ -1211,10 +1235,13 @@ async fn create_map(
             "The machine doesn't have that much memory for games",
         ));
     }
-    let used: Vec<u16> = sqlx::query_scalar("SELECT port FROM ark_maps WHERE machine_id=?")
-        .bind(&draft.machine_id)
+    // Every map is listed at the home's one public address, so ports are unique across
+    // machines; each machine has a block of its own, which one forward can send to it.
+    let all: Vec<(String, u16)> = sqlx::query_as("SELECT machine_id,port FROM ark_maps")
         .fetch_all(&games.jobs.db)
         .await?;
+    let used: Vec<u16> = all.iter().map(|(_, p)| *p).collect();
+    let block = machine_block(&all, &draft.machine_id);
     let overlaps = |port: u16| used.iter().any(|u| port < u + PORTS && *u < port + PORTS);
     let port = match draft.port {
         Some(port) if !(1024..=65530).contains(&port) => {
@@ -1224,10 +1251,10 @@ async fn create_map(
             return Err(Fault::conflict("Another map uses ports next to that one"));
         }
         Some(port) => port,
-        None => (0..64)
-            .map(|n| FIRST_PORT + n * PORTS)
+        None => (0..BLOCK / PORTS)
+            .map(|n| FIRST_PORT + block * BLOCK + n * PORTS)
             .find(|p| !overlaps(*p))
-            .ok_or_else(|| Fault::conflict("No free ports for another map"))?,
+            .ok_or_else(|| Fault::conflict("No free ports for another map on this machine"))?,
     };
     let doc = MapDoc {
         map: draft.map,
@@ -1549,6 +1576,16 @@ mod tests {
         );
         assert_eq!(speaker_id("Eve", &list), None);
         assert!(players("No Players Connected").is_empty());
+    }
+
+    #[test]
+    fn each_machine_has_its_own_ports() {
+        let maps = vec![("server".to_owned(), 7777), ("server".to_owned(), 7781)];
+        assert_eq!(machine_block(&maps, "server"), 0);
+        assert_eq!(machine_block(&maps, "pc"), 1);
+        let maps = vec![("server".to_owned(), 7777), ("pc".to_owned(), 7841)];
+        assert_eq!(machine_block(&maps, "pc"), 1);
+        assert_eq!(machine_block(&maps, "third"), 2);
     }
 
     #[test]

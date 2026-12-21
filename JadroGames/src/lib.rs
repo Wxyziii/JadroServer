@@ -5,6 +5,7 @@
 
 mod addons;
 mod ark;
+mod ark_sync;
 mod backups;
 mod configs;
 mod content;
@@ -170,6 +171,7 @@ impl Games {
         }));
         tokio::spawn(games.clone().watch());
         tokio::spawn(games.clone().watch_ark());
+        tokio::spawn(games.clone().sync_clusters());
         tokio::spawn(games.clone().keep_versions());
         tokio::spawn(games.clone().keep_schedules());
         Ok(Some(games))

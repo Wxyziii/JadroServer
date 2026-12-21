@@ -7,7 +7,7 @@
 //! Agent talks to it.
 
 use crate::{
-    contract::{ArkSpec, Call, valid_game},
+    contract::{ArkFile, ArkSpec, Call, valid_game, valid_path},
     engine::Engine,
     host::Inner,
     host_games::Games,
@@ -96,6 +96,11 @@ pub(crate) async fn perform(
             password,
             command,
         } => rcon(engine, &id, &password, &command).await?,
+        Call::ArkClusterFiles {
+            cluster,
+            image,
+            file,
+        } => return cluster_files(engine, &cluster, &image, file, session).await,
         _ => return Err(Fault::internal()),
     };
     session.send(value.to_string().as_bytes()).await
@@ -402,6 +407,70 @@ async fn list(host: &Inner) -> Reply<Value> {
     Ok(json!(items))
 }
 
+/// Scripts for a cluster's folder. Names arrive as arguments, never as part of the script.
+fn cluster_script(file: &ArkFile) -> Option<(&'static str, Vec<String>, bool)> {
+    let at =
+        |path: &str| (!path.is_empty() && valid_path(path)).then(|| format!("/cluster/{path}"));
+    Some(match file {
+        ArkFile::List => (
+            r#"find /cluster -type f ! -name '*.jadro-part' -printf '%s\t%T@\t%P\n' | head -c 4000000"#,
+            vec![],
+            false,
+        ),
+        ArkFile::Read { path } => (
+            r#"[ -f "$1" ] || exit 44; cat -- "$1""#,
+            vec![at(path)?],
+            false,
+        ),
+        ArkFile::Write {
+            path,
+            sha512,
+            mtime,
+        } => (
+            r#"mkdir -p -- "$(dirname -- "$1")"; part="$1.jadro-part"; cat > "$part" || { rm -f -- "$part"; exit 47; }
+if [ "$(sha512sum < "$part" | cut -d' ' -f1)" != "$2" ]; then rm -f -- "$part"; exit 45; fi
+[ ! -d "$1" ] || { rm -f -- "$part"; exit 46; }
+touch -d "@$3" -- "$part"; mv -f -- "$part" "$1""#,
+            vec![at(path)?, sha512.clone(), mtime.to_string()],
+            true,
+        ),
+        ArkFile::Remove { path } => (r#"rm -f -- "$1""#, vec![at(path)?], false),
+    })
+}
+
+async fn cluster_files(
+    engine: &Engine,
+    cluster: &str,
+    image: &str,
+    file: ArkFile,
+    session: &mut Session,
+) -> Reply<()> {
+    if !official(image) {
+        return Err(Fault::invalid("The image is invalid"));
+    }
+    if !(8..=64).contains(&cluster.len()) || !cluster.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(Fault::missing());
+    }
+    if let ArkFile::Write { sha512, .. } = &file
+        && (sha512.len() != 128 || !sha512.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(Fault::invalid("The checksum is invalid"));
+    }
+    let volume = format!("jadro-ark-cluster-{cluster}");
+    if engine.get(&format!("/volumes/{volume}")).await.is_err() {
+        // No map of this cluster has run here yet: nothing to list, nowhere to write.
+        return match file {
+            ArkFile::List | ArkFile::Remove { .. } => session.send(b"").await,
+            _ => Err(Fault::conflict(
+                "No map of this cluster has run on this machine yet",
+            )),
+        };
+    }
+    let (body, values, input) = cluster_script(&file).ok_or_else(Fault::missing)?;
+    let mounts = [format!("type=volume,src={volume},dst=/cluster")];
+    crate::host_games::run_script(engine, image, &mounts, body, &values, input, session).await
+}
+
 /// RCON's port on loopback, as Docker published it: never a port the caller names.
 fn rcon_port(details: &Value) -> Option<u16> {
     let bindings = details["HostConfig"]["PortBindings"].as_object()?;
@@ -544,6 +613,32 @@ mod tests {
         assert!(!official("ubuntu@sha256:0123abcd"));
         assert!(!official("ubuntu:24.04"));
         assert!(!official("evil/ubuntu@sha256:0123"));
+    }
+
+    #[test]
+    fn cluster_paths_stay_inside() {
+        assert!(
+            cluster_script(&ArkFile::Read {
+                path: "../etc/passwd".into()
+            })
+            .is_none()
+        );
+        assert!(cluster_script(&ArkFile::Remove { path: "".into() }).is_none());
+        let (_, values, input) = cluster_script(&ArkFile::Write {
+            path: "clusters/abc/76561198000000001".into(),
+            sha512: "a".repeat(128),
+            mtime: 1700000000,
+        })
+        .unwrap();
+        assert!(input);
+        assert_eq!(
+            values,
+            [
+                "/cluster/clusters/abc/76561198000000001".to_owned(),
+                "a".repeat(128),
+                "1700000000".to_owned()
+            ]
+        );
     }
 
     #[test]
