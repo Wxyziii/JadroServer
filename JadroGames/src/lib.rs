@@ -8,6 +8,7 @@ mod ark;
 mod ark_ini;
 mod ark_roles;
 mod ark_setup;
+mod ark_start;
 mod ark_sync;
 mod backups;
 mod configs;

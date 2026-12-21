@@ -50,6 +50,11 @@ for file in GameUserSettings.ini Game.ini; do
         if [ -e "$file.jadro-locked" ]; then chmod 444 "$file"; else chmod 644 "$file"; fi
     fi
 done
+# The game logs to a file, which it moves aside at every start. What is new in it goes to the
+# container's log, without the admin password that the game writes into it.
+log=/ark/ShooterGame/Saved/Logs/ShooterGame.log
+mkdir -p "${log%/*}"
+tail --pid=$$ -n 0 -F "$log" 2>/dev/null | sed -u -E 's/((Admin|Server|Spectator)Password=)[^? ]*/\1***/Ig' &
 cd /ark/ShooterGame/Binaries/Linux
 exec ./ShooterGameServer "$@"
 "#;
@@ -114,6 +119,7 @@ pub(crate) async fn perform(
         Call::ArkCreate { map } => Some(&map.id),
         Call::ArkAction { id, .. }
         | Call::ArkDelete { id, .. }
+        | Call::ArkLogs { id, .. }
         | Call::ArkRcon { id, .. }
         | Call::ArkConfig { id, .. } => Some(id),
         _ => None,
@@ -137,6 +143,10 @@ pub(crate) async fn perform(
         }
         Call::ArkDelete { id, data } => delete(engine, &id, data).await?,
         Call::Arks => list(host).await?,
+        Call::ArkLogs { id, tail } => {
+            let label = ("org.jadro.ark", id.as_str());
+            return crate::host_games::console(engine, &container(&id), label, tail, session).await;
+        }
         Call::ArkRcon {
             id,
             password,
@@ -425,7 +435,7 @@ async fn create(games: &Games, engine: &Engine, map: &ArkSpec) -> Reply<Value> {
     let body = json!({
         "Image": map.image, "User": USER, "Labels": labels,
         "Entrypoint": ["/bin/sh", "-c", ENTRY, "jadro"],
-        "Cmd": [options, "-server", "-log", "-exclusivejoin", "-NoTransferFromFiltering",
+        "Cmd": [options, "-server", "-log", "-forcelogflush", "-exclusivejoin", "-NoTransferFromFiltering",
                 cluster_flag, "-ClusterDirOverride=/cluster"],
         "Env": ["HOME=/home/ark", format!("JADRO_ALLOWED={}", map.allowed.join(" ")), format!("JADRO_ADMINS={}", map.admins.join(" "))],
         // The game's own Ctrl-C saves and quits; it can take a few minutes.

@@ -213,6 +213,11 @@ pub enum Call {
         image: String,
         file: ArkFile,
     },
+    /// A map's log from its start on, followed until the session closes, also over a restart.
+    ArkLogs {
+        id: String,
+        tail: u32,
+    },
     /// One RCON command to a running map, over its port on the machine's loopback address.
     ArkRcon {
         id: String,

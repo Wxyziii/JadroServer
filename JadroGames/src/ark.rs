@@ -11,16 +11,18 @@ use crate::{
     ark_roles::{
         Choice, EMPTY_FOR, Keep, Neighbour, Role, choose, keep_for, make_room, spell, try_again,
     },
+    ark_start::{Outcome, Starting, Starts},
     lock,
 };
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, Query, State, WebSocketUpgrade},
     http::{HeaderMap, StatusCode},
+    response::Response,
     routing::{get, post, put},
 };
 use jadro_containers::contract::{ARK_MAPS, ArkSpec, Call, valid_steam_id};
-use jadro_link::{Fault, Reply};
+use jadro_link::{Fault, Reply, pump};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
@@ -109,6 +111,8 @@ pub struct MapDoc {
     pub keep: Option<Keep>,
     /// Closes once nobody has been on it for a few minutes: another map took its place.
     pub leaving: bool,
+    /// How long its last starts took.
+    pub starts: Starts,
 }
 
 #[derive(Clone)]
@@ -142,6 +146,9 @@ pub struct Live {
     busy: HashMap<String, &'static str>,
     /// What SteamCMD does on a machine: "game" or "mods".
     installing: HashMap<String, &'static str>,
+    /// Maps on their way up, and how the last start of each ended.
+    pub(crate) starting: HashMap<String, Starting>,
+    pub(crate) outcome: HashMap<String, (i64, Outcome)>,
     /// Since when nobody has been on a map.
     empty: HashMap<String, Instant>,
     /// How often a Home map was started again by itself, and when last.
@@ -571,6 +578,10 @@ impl Games {
         })
         .await?;
         self.look_ark(&map.machine).await;
+        if started {
+            lock(&self.ark).outcome.remove(id);
+            tokio::spawn(self.clone().follow_start(map));
+        }
         result
     }
 
@@ -651,8 +662,10 @@ impl Games {
             )
         };
         let running = row["state"] == "running";
+        let starting = self.starting(&map.id).filter(|_| running);
         let state = match doing {
             Some(doing) => doing,
+            None if starting.is_some() => "starting",
             None if running => "running",
             None if map.doc.crashed => "crashed",
             None if row.is_null()
@@ -679,6 +692,7 @@ impl Games {
             "players_online": if running { players.map(|n| n as u64) } else { None },
             "network": map.doc.network, "port": map.port,
             "role": map.doc.role, "keep": map.kept(now()), "leaving": map.doc.leaving && running,
+            "start": starting.map(|s| s.describe()),
             "addresses": host.map(|host| vec![json!({"network": map.doc.network, "host": host, "port": map.port})]).unwrap_or_default(),
         })
     }
@@ -1010,6 +1024,36 @@ impl Games {
         Ok(map)
     }
 
+    /// Tells the player how long the map still takes; true once it is ready.
+    async fn tell_until_ready(&self, from: &Map, target: &Map) -> bool {
+        // Seconds left at which it is said again.
+        let mut say_at = vec![30, 60, 180];
+        let mut first = true;
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if let Some((_, outcome)) = lock(&self.ark).outcome.get(&target.id) {
+                return *outcome == Outcome::Ready;
+            }
+            let Some(now_starting) = self.starting(&target.id) else {
+                continue;
+            };
+            let (Some(at), Some(left)) = (now_starting.ready_at(), now_starting.left(now())) else {
+                continue;
+            };
+            let seconds = at - now();
+            let due = first || say_at.last().is_some_and(|s| seconds <= *s);
+            if !due {
+                continue;
+            }
+            say_at.retain(|s| *s < seconds - 10);
+            let about = if first { "ready in about" } else { "about" };
+            let after = if first { "" } else { " left" };
+            self.say(from, &format!("{}: {about} {left}{after}", target.name))
+                .await;
+            first = false;
+        }
+    }
+
     /// Starts the map a player asked for, adding it when the cluster doesn't have it. The
     /// machine's other maps close: empty ones now, those with players once they have left.
     async fn switch(
@@ -1076,7 +1120,7 @@ impl Games {
             self.say(
                 from,
                 &format!(
-                    "Closing {} first, then starting {}. It takes a few minutes",
+                    "Closing {} first, then starting {}",
                     names.join(" and "),
                     target.name
                 ),
@@ -1086,33 +1130,14 @@ impl Games {
                 .await
                 .map_err(|f| format!("Couldn't close a map: {}", f.message))?;
         } else {
-            self.say(
-                from,
-                &format!("Starting {}. It takes a minute or two", target.name),
-            )
-            .await;
+            self.say(from, &format!("Starting {}", target.name)).await;
         }
         self.start_map(&target.id)
             .await
             .map_err(|f| format!("Couldn't start {}: {}", target.name, f.message))?;
-        // Ready once it answers RCON, which it does after the world has loaded.
-        let mut ready = false;
-        for _ in 0..120 {
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            let Ok(target) = self.ark_map(&target.id).await else {
-                break;
-            };
-            if !target.doc.wanted || target.doc.crashed {
-                break;
-            }
-            if self.rcon(&target, "ListPlayers").await.is_ok() {
-                ready = true;
-                break;
-            }
-        }
-        if !ready {
+        if !self.tell_until_ready(from, &target).await {
             return Err(format!(
-                "{} was started but doesn't answer; the other maps stay open",
+                "{} was started but isn't ready; the other maps stay open",
                 target.name
             ));
         }
@@ -1180,6 +1205,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>(games: Games) -> Router<S> {
         )
         .route("/v1/games/ark/maps/{id}/keep", put(keep).delete(release))
         .route("/v1/games/ark/maps/{id}/actions", post(act))
+        .route("/v1/games/ark/maps/{id}/log", get(map_log))
         .route("/v1/games/ark/maps/{id}/rcon", post(send_rcon))
         .route("/v1/games/ark/maps/{id}/players", get(map_players))
         .with_state(games)
@@ -1814,6 +1840,31 @@ async fn send_rcon(
         .await?;
     let text = games.rcon(&map, command).await?;
     Ok(Json(json!({"text": text})))
+}
+
+/// The map's log, line by line, over a WebSocket. Commands go over `rcon`.
+async fn map_log(
+    State(games): State<Games>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Reply<Response> {
+    games.identity.admin(&headers).await?;
+    let map = games.ark_map(&id).await?;
+    let call = Call::ArkLogs { id, tail: 500 };
+    let session = games.hub.open(&map.machine, &call).await?;
+    Ok(ws.max_message_size(1024).on_upgrade(async move |socket| {
+        let input = |_| async { Err(Fault::invalid("Send commands over RCON")) };
+        pump(
+            socket,
+            session,
+            games.identity.clone(),
+            headers,
+            false,
+            input,
+        )
+        .await
+    }))
 }
 
 async fn map_players(

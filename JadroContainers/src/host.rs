@@ -169,6 +169,7 @@ impl Inner {
                 | ArkAction { .. }
                 | ArkDelete { .. }
                 | Arks
+                | ArkLogs { .. }
                 | ArkRcon { .. }
                 | ArkClusterFiles { .. }
         );

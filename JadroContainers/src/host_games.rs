@@ -133,6 +133,7 @@ impl Games {
                 | Call::ArkAction { .. }
                 | Call::ArkDelete { .. }
                 | Call::Arks
+                | Call::ArkLogs { .. }
                 | Call::ArkRcon { .. }
                 | Call::ArkClusterFiles { .. }
         ) {
@@ -170,7 +171,14 @@ impl Games {
                 follow: live,
             } => {
                 if live {
-                    return console(engine, &id, tail, session).await;
+                    return console(
+                        engine,
+                        &container(&id),
+                        ("org.jadro.game", &id),
+                        tail,
+                        session,
+                    )
+                    .await;
                 }
                 let options = Follow {
                     tail,
@@ -495,8 +503,14 @@ async fn prepare(engine: &Engine, id: &str, image: &str) -> Reply<Value> {
 }
 
 /// The log of every run, for as long as someone reads it.
-async fn console(engine: &Engine, id: &str, tail: u32, session: &mut Session) -> Reply<()> {
-    let name = container(id);
+/// A container's log, followed over its restarts; only of a container with `label`.
+pub(crate) async fn console(
+    engine: &Engine,
+    name: &str,
+    label: (&str, &str),
+    tail: u32,
+    session: &mut Session,
+) -> Reply<()> {
     let mut options = Follow {
         tail,
         live: true,
@@ -505,7 +519,9 @@ async fn console(engine: &Engine, id: &str, tail: u32, session: &mut Session) ->
     };
     let mut seen = Value::Null;
     loop {
-        if let Ok(Some(details)) = find(engine, id).await {
+        if let Ok(details) = engine.get(&format!("/containers/{name}/json")).await
+            && details["Config"]["Labels"][label.0] == json!(label.1)
+        {
             let started = &details["State"]["StartedAt"];
             // Also shows how a stopped server ended, once.
             if seen.is_null() || (*started != seen && details["State"]["Running"] == true) {
@@ -519,14 +535,7 @@ async fn console(engine: &Engine, id: &str, tail: u32, session: &mut Session) ->
                     since: None,
                     levels: true,
                 };
-                if follow(
-                    engine,
-                    &name,
-                    std::mem::replace(&mut options, next),
-                    session,
-                )
-                .await?
-                {
+                if follow(engine, name, std::mem::replace(&mut options, next), session).await? {
                     return Ok(());
                 }
             }
