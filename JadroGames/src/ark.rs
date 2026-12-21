@@ -6,18 +6,27 @@
 //! the chat over RCON, starts the map and, when a machine runs as many maps as the cluster allows,
 //! first closes an empty map of the same cluster.
 
-use crate::{Games, lock};
+use crate::{
+    Games,
+    ark_roles::{
+        Choice, EMPTY_FOR, Keep, Neighbour, Role, choose, keep_for, make_room, spell, try_again,
+    },
+    lock,
+};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use jadro_containers::contract::{ARK_MAPS, ArkSpec, Call, valid_steam_id};
 use jadro_link::{Fault, Reply};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 /// Titles and the memory a map gets by default, in MB. Measured: The Island and The Center use
 /// 5 to 6 GB right after starting; the bigger maps get more.
@@ -56,7 +65,7 @@ pub fn machine_block(maps: &[(String, u16)], machine: &str) -> u16 {
 }
 const SPEAKER: &str = "Jadro";
 
-fn title(map: &str) -> &str {
+pub fn title(map: &str) -> &str {
     MAPS.iter().find(|m| m.0 == map).map_or(map, |m| m.1)
 }
 
@@ -96,6 +105,10 @@ pub struct MapDoc {
     pub wanted: bool,
     pub crashed: bool,
     pub detail: Option<String>,
+    pub role: Role,
+    pub keep: Option<Keep>,
+    /// Closes once nobody has been on it for a few minutes: another map took its place.
+    pub leaving: bool,
 }
 
 #[derive(Clone)]
@@ -129,6 +142,10 @@ pub struct Live {
     busy: HashMap<String, &'static str>,
     /// What SteamCMD does on a machine: "game" or "mods".
     installing: HashMap<String, &'static str>,
+    /// Since when nobody has been on a map.
+    empty: HashMap<String, Instant>,
+    /// How often a Home map was started again by itself, and when last.
+    tries: HashMap<String, (u32, Instant)>,
     /// Each cluster's files as they were when last the same on every machine.
     pub(crate) synced: HashMap<String, crate::ark_sync::Agreed>,
 }
@@ -189,8 +206,10 @@ pub fn command(message: &str) -> Option<(&'static str, String)> {
         .or_else(|| message.strip_prefix('/'))?;
     let (verb, argument) = rest.split_once(' ').unwrap_or((rest, ""));
     let verb = match verb.to_ascii_lowercase().as_str() {
-        "maps" | "cluster" if argument.trim().is_empty() => "maps",
+        "maps" | "map" | "cluster" if argument.trim().is_empty() => "maps",
         "map" | "cluster" | "travel" => "map",
+        "keep" => "keep",
+        "release" | "unkeep" => "release",
         _ => return None,
     };
     Some((verb, argument.trim().to_owned()))
@@ -220,41 +239,6 @@ pub fn speaker_id(speaker: &str, players: &[(String, String)]) -> Option<String>
             name == speaker || name == first || (!second.is_empty() && name == second)
         })
         .map(|(_, id)| id.clone())
-}
-
-/// The cluster's map a player means: by game map, by name, or by part of either.
-pub fn choose<'a>(maps: &'a [Map], wanted: &str) -> Result<&'a Map, String> {
-    let wanted = wanted.trim().to_lowercase().replace(['_', ' '], "");
-    if wanted.is_empty() {
-        return Err("Say which map, for example !map TheCenter".into());
-    }
-    let squash = |text: &str| text.to_lowercase().replace(['_', ' ', ':'], "");
-    let exact: Vec<&Map> = maps
-        .iter()
-        .filter(|m| {
-            squash(&m.doc.map) == wanted
-                || squash(&m.name) == wanted
-                || squash(title(&m.doc.map)) == wanted
-        })
-        .collect();
-    let found: Vec<&Map> = if exact.is_empty() {
-        maps.iter()
-            .filter(|m| {
-                squash(&m.doc.map).contains(&wanted)
-                    || squash(&m.name).contains(&wanted)
-                    || squash(title(&m.doc.map)).contains(&wanted)
-            })
-            .collect()
-    } else {
-        exact
-    };
-    match found.as_slice() {
-        [one] => Ok(one),
-        [] => Err(format!(
-            "No map called “{wanted}” in this cluster. Say !maps for the list"
-        )),
-        _ => Err("That fits more than one map; say its full name".into()),
-    }
 }
 
 impl Games {
@@ -579,8 +563,10 @@ impl Games {
         let started = result.is_ok();
         let detail = result.as_ref().err().map(|f: &Fault| f.message.clone());
         self.change_map(id, |m| {
-            m.doc.wanted = started;
+            // A Home map stays wanted, so it is tried again.
+            m.doc.wanted = started || m.doc.role == Role::Home;
             m.doc.crashed = false;
+            m.doc.leaving = false;
             m.doc.detail = detail;
         })
         .await?;
@@ -595,6 +581,7 @@ impl Games {
             .change_map(id, |m| {
                 m.doc.wanted = false;
                 m.doc.crashed = false;
+                m.doc.leaving = false;
                 m.doc.detail = None;
             })
             .await?;
@@ -691,6 +678,7 @@ impl Games {
             "cpu_percent": row["cpu_percent"], "max_players": map.doc.max_players,
             "players_online": if running { players.map(|n| n as u64) } else { None },
             "network": map.doc.network, "port": map.port,
+            "role": map.doc.role, "keep": map.kept(now()), "leaving": map.doc.leaving && running,
             "addresses": host.map(|host| vec![json!({"network": map.doc.network, "host": host, "port": map.port})]).unwrap_or_default(),
         })
     }
@@ -742,6 +730,9 @@ impl Games {
                 let running = self.map_running(map);
                 if map.doc.wanted && !running && !busy && !map.doc.crashed {
                     let seen = lock(&self.ark).rows.contains_key(&map.id);
+                    if seen && map.doc.role == Role::Home && self.start_again(map) {
+                        continue;
+                    }
                     if seen {
                         let _ = self
                             .change_map(&map.id, |m| {
@@ -752,14 +743,34 @@ impl Games {
                     }
                 }
                 if !running || busy {
+                    lock(&self.ark).empty.remove(&map.id);
                     continue;
                 }
                 if tick % 6 == 1
                     && let Ok(text) = self.rcon(map, "ListPlayers").await
                 {
-                    lock(&self.ark)
-                        .players
-                        .insert(map.id.clone(), players(&text));
+                    let on = players(&text);
+                    let mut live = lock(&self.ark);
+                    let empty_for = if on.is_empty() {
+                        let since = live
+                            .empty
+                            .entry(map.id.clone())
+                            .or_insert_with(Instant::now);
+                        since.elapsed().as_secs()
+                    } else {
+                        live.empty.remove(&map.id);
+                        0
+                    };
+                    live.players.insert(map.id.clone(), on);
+                    drop(live);
+                    if map.doc.leaving && map.stays(now()).is_none() && empty_for >= self.patience()
+                    {
+                        let (me, id) = (self.clone(), map.id.clone());
+                        tokio::spawn(async move {
+                            let _ = me.stop_map(&id, false).await;
+                        });
+                        continue;
+                    }
                 }
                 let Some(cluster) = clusters.iter().find(|c| c.id == map.cluster) else {
                     continue;
@@ -816,23 +827,31 @@ impl Games {
             let list: Vec<String> = maps
                 .iter()
                 .map(|m| {
-                    format!(
-                        "{} ({})",
-                        m.name,
-                        if self.map_running(m) {
-                            "running"
-                        } else {
-                            "off"
-                        }
-                    )
+                    let state = if self.map_running(m) { "on" } else { "off" };
+                    let extra = match m.stays(now()) {
+                        Some(_) if m.doc.role == Role::Home => ", home",
+                        Some(_) => ", kept",
+                        None => "",
+                    };
+                    format!("{} ({state}{extra})", title(&m.doc.map))
                 })
                 .collect();
             self.say(
                 from,
-                &format!("Maps: {}. Say !map <name> to start one", list.join(", ")),
+                &format!(
+                    "{}. Say !map and any ARK map to start it, or !keep 3h to keep this one open",
+                    list.join(", ")
+                ),
             )
             .await;
             self.record_command(&cluster.id, speaker, message, "Listed the maps")
+                .await;
+            return;
+        }
+        if verb == "keep" || verb == "release" {
+            let text = self.keep_here(from, verb == "keep", argument).await;
+            self.say(from, &text).await;
+            self.record_command(&cluster.id, speaker, message, &text)
                 .await;
             return;
         }
@@ -843,8 +862,156 @@ impl Games {
             .await;
     }
 
-    /// Starts the map a player asked for, closing an empty map of the cluster first when its
-    /// machine already runs as many as the cluster allows.
+    /// How long a map must be empty before it closes by itself, in seconds.
+    fn patience(&self) -> u64 {
+        std::env::var("JADRO_ARK_EMPTY_SECONDS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(EMPTY_FOR)
+    }
+
+    /// Starts a Home map again that stopped without being asked; false once that didn't help.
+    fn start_again(&self, map: &Map) -> bool {
+        let mut live = lock(&self.ark);
+        let (tries, last) = live
+            .tries
+            .get(&map.id)
+            .copied()
+            .filter(|(_, last)| last.elapsed() < Duration::from_secs(3 * 3600))
+            .unwrap_or((0, Instant::now()));
+        if tries >= 3 {
+            return false;
+        }
+        if try_again(tries, last.elapsed().as_secs()) {
+            live.tries
+                .insert(map.id.clone(), (tries + 1, Instant::now()));
+            drop(live);
+            tracing::warn!(map = %map.id, tries = tries + 1, "starting a home map again");
+            let (me, id) = (self.clone(), map.id.clone());
+            tokio::spawn(async move {
+                let _ = me.start_map(&id).await;
+            });
+        }
+        true
+    }
+
+    async fn keep_here(&self, map: &Map, on: bool, argument: &str) -> String {
+        if !on {
+            return match self.set_keep(&map.id, None).await {
+                Ok(m) if m.doc.role == Role::Home => {
+                    format!("{} is a home map, so it stays open", m.name)
+                }
+                Ok(m) => format!("{} may close when another map is started", m.name),
+                Err(fault) => fault.message,
+            };
+        }
+        let (seconds, reason) = keep_for(argument);
+        let keep = Keep {
+            until: seconds.map(|s| now() + s),
+            reason,
+        };
+        match self.set_keep(&map.id, Some(keep)).await {
+            Ok(m) => match seconds {
+                Some(s) => format!("{} stays open for {}", m.name, spell(s)),
+                None => format!("{} stays open until someone says !release", m.name),
+            },
+            Err(fault) => fault.message,
+        }
+    }
+
+    /// The maps running on a machine, with why each can't close now. Only maps of the cluster
+    /// close, only empty ones, and never the one the player asks from.
+    async fn neighbours(&self, cluster: &str, machine: &str, from: &str) -> Vec<(Map, Neighbour)> {
+        let all = self.ark_maps(None).await.unwrap_or_default();
+        let running = all
+            .into_iter()
+            .filter(|m| m.machine == machine && self.map_running(m));
+        let looks = running.map(|map| async move {
+            let stays = if map.cluster != cluster {
+                Some("belongs to another cluster".to_owned())
+            } else if map.id == from {
+                Some("is where you are".to_owned())
+            } else if let Some(why) = map.stays(now()) {
+                Some(why)
+            } else {
+                match self.rcon(&map, "ListPlayers").await {
+                    Ok(text) if players(&text).is_empty() => None,
+                    Ok(_) => Some("has players".to_owned()),
+                    Err(_) => Some("is still loading".to_owned()),
+                }
+            };
+            let seen = Neighbour {
+                name: map.name.clone(),
+                memory_mb: map.doc.memory_mb,
+                stays,
+            };
+            (map, seen)
+        });
+        futures_util::future::join_all(looks).await
+    }
+
+    /// Adds one of the game's maps to the cluster, on the machine with the most room for it, with
+    /// the rules of the map the player is on.
+    async fn add_for(&self, cluster: &Cluster, from: &Map, kind: &str) -> Reply<Map> {
+        let offers = self.offers().await?;
+        let suggested = MAPS.iter().find(|m| m.0 == kind).map_or(7168, |m| m.2);
+        let limit = cluster.doc.per_machine.max(1) as usize;
+        let mut best: Option<(bool, u64, String)> = None;
+        let mut why = "No machine with ARK has enough memory for it".to_owned();
+        for (machine, offer) in &offers {
+            if !self.machine_doc(machine).await?.installed || offer.memory_mb < suggested {
+                continue;
+            }
+            let free = offer
+                .memory_mb
+                .saturating_sub(self.free_memory_used(machine).await?);
+            let near = self.neighbours(&cluster.id, machine, &from.id).await;
+            let seen: Vec<Neighbour> = near.into_iter().map(|(_, n)| n).collect();
+            match make_room(title(kind), suggested, free, limit, &seen) {
+                Ok(closing) => {
+                    let this = (!closing, free, machine.clone());
+                    if best.as_ref().is_none_or(|b| (b.0, b.1) < (this.0, this.1)) {
+                        best = Some(this);
+                    }
+                }
+                Err(text) => why = text,
+            }
+        }
+        let (_, _, machine) = best.ok_or_else(|| Fault::conflict(why))?;
+        let networks = &offers[&machine].networks;
+        let network = if networks.contains_key(&from.doc.network) {
+            from.doc.network.clone()
+        } else {
+            networks
+                .keys()
+                .next()
+                .cloned()
+                .ok_or_else(|| Fault::conflict("The machine offers no network for maps"))?
+        };
+        let name: String = format!("{} {}", cluster.name, title(kind))
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || " _-".contains(*c))
+            .take(63)
+            .collect();
+        let draft = MapDraft {
+            map: kind.into(),
+            name: name.trim().into(),
+            machine_id: machine,
+            memory_bytes: None,
+            network,
+            max_players: from.doc.max_players,
+            port: None,
+        };
+        let map = self.add_map(&cluster.id, draft).await?;
+        // Without them the map still works, on the game's own rates.
+        if let Err(fault) = self.copy_rules(from, &map).await {
+            tracing::warn!(map = %map.id, error = %fault.message, "couldn't copy the rules to a new map");
+        }
+        Ok(map)
+    }
+
+    /// Starts the map a player asked for, adding it when the cluster doesn't have it. The
+    /// machine's other maps close: empty ones now, those with players once they have left.
     async fn switch(
         &self,
         cluster: &Cluster,
@@ -852,73 +1019,72 @@ impl Games {
         maps: &[Map],
         wanted: &str,
     ) -> Result<String, String> {
-        let target = match choose(maps, wanted) {
-            Ok(target) => target.clone(),
-            Err(problem) => {
-                self.say(from, &problem).await;
-                return Err(problem);
+        let result = self.switch_quietly(cluster, from, maps, wanted).await;
+        let (Ok(text) | Err(text)) = &result;
+        self.say(from, text).await;
+        result
+    }
+
+    async fn switch_quietly(
+        &self,
+        cluster: &Cluster,
+        from: &Map,
+        maps: &[Map],
+        wanted: &str,
+    ) -> Result<String, String> {
+        let plainly = |fault: Fault| fault.message;
+        let target = match choose(maps, wanted)? {
+            Choice::Has(map) => map.clone(),
+            Choice::New(kind) => {
+                self.say(from, &format!("Adding {} to the cluster", title(kind)))
+                    .await;
+                self.add_for(cluster, from, kind).await.map_err(plainly)?
             }
         };
         if self.map_running(&target) {
-            let text = format!("{} already runs. Travel through an obelisk", target.name);
-            self.say(from, &text).await;
-            return Ok(text);
-        }
-        let all = self.ark_maps(None).await.unwrap_or_default();
-        let on_machine: Vec<&Map> = all
-            .iter()
-            .filter(|m| m.machine == target.machine && self.map_running(m))
-            .collect();
-        let limit = cluster.doc.per_machine.max(1) as usize;
-        let short = self
-            .room(&target)
-            .await
-            .map_or(true, |free| free < target.doc.memory_mb);
-        if on_machine.len() >= limit || short {
-            let mut victim = None;
-            for map in on_machine
-                .iter()
-                .filter(|m| m.cluster == cluster.id && m.id != from.id)
-            {
-                let empty = match self.rcon(map, "ListPlayers").await {
-                    Ok(text) => players(&text).is_empty(),
-                    Err(_) => false,
-                };
-                if empty {
-                    victim = Some((*map).clone());
-                    break;
-                }
+            if target.doc.leaving {
+                self.change_map(&target.id, |m| m.doc.leaving = false)
+                    .await
+                    .map_err(plainly)?;
             }
-            let Some(victim) = victim else {
-                let text = if short {
-                    let free = self.room(&target).await.unwrap_or(0);
-                    format!(
-                        "{}. No empty map of this cluster can close to make room",
-                        Games::no_room(&target, free)
-                    )
-                } else {
-                    format!(
-                        "No room for {}: its machine already runs {} maps and none of them can close now",
-                        target.name,
-                        on_machine.len()
-                    )
-                };
-                self.say(from, &text).await;
-                return Err(text);
-            };
+            return Ok(if target.id == from.id {
+                "You are on that map".into()
+            } else {
+                format!("{} already runs. Travel through an obelisk", target.name)
+            });
+        }
+        let near = self
+            .neighbours(&cluster.id, &target.machine, &from.id)
+            .await;
+        let (others, seen): (Vec<Map>, Vec<Neighbour>) = near.into_iter().unzip();
+        let free = self.room(&target).await.map_err(plainly)?;
+        let limit = cluster.doc.per_machine.max(1) as usize;
+        let first = make_room(&target.name, target.doc.memory_mb, free, limit, &seen)?;
+        let empty: Vec<&Map> = others
+            .iter()
+            .zip(&seen)
+            .filter(|(_, n)| n.stays.is_none())
+            .map(|(m, _)| m)
+            .collect();
+        let close = async |maps: &[&Map]| {
+            let work = maps.iter().map(|m| self.stop_map(&m.id, false));
+            let results = futures_util::future::join_all(work).await;
+            results.into_iter().collect::<Reply<Vec<()>>>()
+        };
+        if first {
+            let names: Vec<&str> = empty.iter().map(|m| m.name.as_str()).collect();
             self.say(
                 from,
                 &format!(
-                    "Closing {} to make room, then starting {}. It takes a few minutes",
-                    victim.name, target.name
+                    "Closing {} first, then starting {}. It takes a few minutes",
+                    names.join(" and "),
+                    target.name
                 ),
             )
             .await;
-            if let Err(fault) = self.stop_map(&victim.id, false).await {
-                let text = format!("Couldn't close {}: {}", victim.name, fault.message);
-                self.say(from, &text).await;
-                return Err(text);
-            }
+            close(&empty)
+                .await
+                .map_err(|f| format!("Couldn't close a map: {}", f.message))?;
         } else {
             self.say(
                 from,
@@ -926,26 +1092,60 @@ impl Games {
             )
             .await;
         }
-        if let Err(fault) = self.start_map(&target.id).await {
-            let text = format!("Couldn't start {}: {}", target.name, fault.message);
-            self.say(from, &text).await;
-            return Err(text);
-        }
+        self.start_map(&target.id)
+            .await
+            .map_err(|f| format!("Couldn't start {}: {}", target.name, f.message))?;
         // Ready once it answers RCON, which it does after the world has loaded.
-        for _ in 0..60 {
-            tokio::time::sleep(Duration::from_secs(10)).await;
+        let mut ready = false;
+        for _ in 0..120 {
+            tokio::time::sleep(Duration::from_secs(5)).await;
             let Ok(target) = self.ark_map(&target.id).await else {
                 break;
             };
+            if !target.doc.wanted || target.doc.crashed {
+                break;
+            }
             if self.rcon(&target, "ListPlayers").await.is_ok() {
-                let text = format!("{} is ready. Travel through an obelisk", target.name);
-                self.say(from, &text).await;
-                return Ok(text);
+                ready = true;
+                break;
             }
         }
-        let text = format!("{} was started but doesn't answer yet", target.name);
-        self.say(from, &text).await;
-        Err(text)
+        if !ready {
+            return Err(format!(
+                "{} was started but doesn't answer; the other maps stay open",
+                target.name
+            ));
+        }
+        // Only now, so nobody is left without a map when a start fails.
+        if !first {
+            let _ = close(&empty).await;
+        }
+        let mut leaving: Vec<Map> = others
+            .into_iter()
+            .filter(|m| m.cluster == cluster.id)
+            .collect();
+        if !leaving.iter().any(|m| m.id == from.id) {
+            leaving.push(from.clone());
+        }
+        for map in leaving {
+            // Read again: it may have been kept open meanwhile.
+            if let Ok(map) = self.ark_map(&map.id).await
+                && map.stays(now()).is_none()
+                && self.map_running(&map)
+            {
+                let _ = self.change_map(&map.id, |m| m.doc.leaving = true).await;
+            }
+        }
+        let after = match self.ark_map(&from.id).await {
+            Ok(map) if map.doc.leaving => {
+                " This map closes once everyone has left; !keep stops that"
+            }
+            _ => "",
+        };
+        Ok(format!(
+            "{} is ready. Travel through an obelisk.{after}",
+            target.name
+        ))
     }
 }
 
@@ -978,6 +1178,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>(games: Games) -> Router<S> {
             "/v1/games/ark/maps/{id}",
             get(show_map).patch(edit_map).delete(remove_map),
         )
+        .route("/v1/games/ark/maps/{id}/keep", put(keep).delete(release))
         .route("/v1/games/ark/maps/{id}/actions", post(act))
         .route("/v1/games/ark/maps/{id}/rcon", post(send_rcon))
         .route("/v1/games/ark/maps/{id}/players", get(map_players))
@@ -1260,6 +1461,92 @@ fn ten() -> u32 {
     10
 }
 
+impl Games {
+    /// Checks a new map and puts it in the cluster.
+    async fn add_map(&self, cluster: &str, draft: MapDraft) -> Reply<Map> {
+        let _adding = self.adding.lock().await;
+        self.cluster(cluster).await?;
+        let name = draft.name.trim();
+        if !plain(name, 63) {
+            return Err(Fault::invalid(
+                "Give the map a server name of letters, digits, spaces, _ and -",
+            ));
+        }
+        if !ARK_MAPS.contains(&draft.map.as_str()) {
+            return Err(Fault::invalid("Choose one of ARK's maps"));
+        }
+        if !(1..=127).contains(&draft.max_players) {
+            return Err(Fault::invalid("Between 1 and 127 players can join a map"));
+        }
+        let offers = self.offers().await?;
+        let offer = offers
+            .get(&draft.machine_id)
+            .ok_or_else(|| Fault::invalid("This machine doesn't host games"))?;
+        if !offer.networks.contains_key(&draft.network) {
+            return Err(Fault::invalid(format!(
+                "This machine isn't set up for the “{}” network",
+                draft.network
+            )));
+        }
+        let suggested = MAPS.iter().find(|m| m.0 == draft.map).map_or(7168, |m| m.2);
+        let memory_mb = draft.memory_bytes.map_or(suggested, |b| b >> 20);
+        if !(4096..=32768).contains(&memory_mb) {
+            return Err(Fault::invalid(
+                "An ARK map needs between 4 and 32 GB of memory",
+            ));
+        }
+        // Checked against what runs when the map starts; here only that it can ever fit.
+        if memory_mb > offer.memory_mb {
+            return Err(Fault::invalid(
+                "The machine doesn't have that much memory for games",
+            ));
+        }
+        // Every map is listed at the home's one public address, so ports are unique across
+        // machines; each machine has a block of its own, which one forward can send to it.
+        let all: Vec<(String, u16)> = sqlx::query_as("SELECT machine_id,port FROM ark_maps")
+            .fetch_all(&self.jobs.db)
+            .await?;
+        let used: Vec<u16> = all.iter().map(|(_, p)| *p).collect();
+        let block = machine_block(&all, &draft.machine_id);
+        let overlaps = |port: u16| used.iter().any(|u| port < u + PORTS && *u < port + PORTS);
+        let port = match draft.port {
+            Some(port) if !(1024..=65530).contains(&port) => {
+                return Err(Fault::invalid("The port must be between 1024 and 65530"));
+            }
+            Some(port) if overlaps(port) => {
+                return Err(Fault::conflict("Another map uses ports next to that one"));
+            }
+            Some(port) => port,
+            None => (0..BLOCK / PORTS)
+                .map(|n| FIRST_PORT + block * BLOCK + n * PORTS)
+                .find(|p| !overlaps(*p))
+                .ok_or_else(|| Fault::conflict("No free ports for another map on this machine"))?,
+        };
+        let doc = MapDoc {
+            map: draft.map,
+            memory_mb,
+            network: draft.network,
+            max_players: draft.max_players,
+            rcon: random(16),
+            ..Default::default()
+        };
+        let id = random(6);
+        sqlx::query(
+            "INSERT INTO ark_maps(id,cluster_id,machine_id,name,port,document) VALUES(?,?,?,?,?,?)",
+        )
+        .bind(&id)
+        .bind(cluster)
+        .bind(&draft.machine_id)
+        .bind(name)
+        .bind(port)
+        .bind(serde_json::to_string(&doc).map_err(|_| Fault::internal())?)
+        .execute(&self.jobs.db)
+        .await?;
+        self.ark_changed(cluster);
+        self.ark_map(&id).await
+    }
+}
+
 async fn create_map(
     State(games): State<Games>,
     Path(cluster): Path<String>,
@@ -1267,86 +1554,9 @@ async fn create_map(
     Json(draft): Json<MapDraft>,
 ) -> Reply<(StatusCode, Json<Value>)> {
     let actor = games.identity.admin(&headers).await?;
-    games.cluster(&cluster).await?;
-    let name = draft.name.trim();
-    if !plain(name, 63) {
-        return Err(Fault::invalid(
-            "Give the map a server name of letters, digits, spaces, _ and -",
-        ));
-    }
-    if !ARK_MAPS.contains(&draft.map.as_str()) {
-        return Err(Fault::invalid("Choose one of ARK's maps"));
-    }
-    if !(1..=127).contains(&draft.max_players) {
-        return Err(Fault::invalid("Between 1 and 127 players can join a map"));
-    }
+    let map = games.add_map(&cluster, draft).await?;
+    games.record(&actor, "ark.map.create", &map.id).await?;
     let offers = games.offers().await?;
-    let offer = offers
-        .get(&draft.machine_id)
-        .ok_or_else(|| Fault::invalid("This machine doesn't host games"))?;
-    if !offer.networks.contains_key(&draft.network) {
-        return Err(Fault::invalid(format!(
-            "This machine isn't set up for the “{}” network",
-            draft.network
-        )));
-    }
-    let suggested = MAPS.iter().find(|m| m.0 == draft.map).map_or(7168, |m| m.2);
-    let memory_mb = draft.memory_bytes.map_or(suggested, |b| b >> 20);
-    if !(4096..=32768).contains(&memory_mb) {
-        return Err(Fault::invalid(
-            "An ARK map needs between 4 and 32 GB of memory",
-        ));
-    }
-    // Checked against what runs when the map starts; here only that it can ever fit.
-    if memory_mb > offer.memory_mb {
-        return Err(Fault::invalid(
-            "The machine doesn't have that much memory for games",
-        ));
-    }
-    // Every map is listed at the home's one public address, so ports are unique across
-    // machines; each machine has a block of its own, which one forward can send to it.
-    let all: Vec<(String, u16)> = sqlx::query_as("SELECT machine_id,port FROM ark_maps")
-        .fetch_all(&games.jobs.db)
-        .await?;
-    let used: Vec<u16> = all.iter().map(|(_, p)| *p).collect();
-    let block = machine_block(&all, &draft.machine_id);
-    let overlaps = |port: u16| used.iter().any(|u| port < u + PORTS && *u < port + PORTS);
-    let port = match draft.port {
-        Some(port) if !(1024..=65530).contains(&port) => {
-            return Err(Fault::invalid("The port must be between 1024 and 65530"));
-        }
-        Some(port) if overlaps(port) => {
-            return Err(Fault::conflict("Another map uses ports next to that one"));
-        }
-        Some(port) => port,
-        None => (0..BLOCK / PORTS)
-            .map(|n| FIRST_PORT + block * BLOCK + n * PORTS)
-            .find(|p| !overlaps(*p))
-            .ok_or_else(|| Fault::conflict("No free ports for another map on this machine"))?,
-    };
-    let doc = MapDoc {
-        map: draft.map,
-        memory_mb,
-        network: draft.network,
-        max_players: draft.max_players,
-        rcon: random(16),
-        ..Default::default()
-    };
-    let id = random(6);
-    sqlx::query(
-        "INSERT INTO ark_maps(id,cluster_id,machine_id,name,port,document) VALUES(?,?,?,?,?,?)",
-    )
-    .bind(&id)
-    .bind(&cluster)
-    .bind(&draft.machine_id)
-    .bind(name)
-    .bind(port)
-    .bind(serde_json::to_string(&doc).map_err(|_| Fault::internal())?)
-    .execute(&games.jobs.db)
-    .await?;
-    games.record(&actor, "ark.map.create", &id).await?;
-    games.ark_changed(&cluster);
-    let map = games.ark_map(&id).await?;
     Ok((
         StatusCode::CREATED,
         Json(games.describe_map(&map, &offers).await),
@@ -1371,6 +1581,7 @@ struct MapEdit {
     memory_bytes: Option<u64>,
     max_players: Option<u32>,
     network: Option<String>,
+    role: Option<Role>,
 }
 
 async fn edit_map(
@@ -1434,10 +1645,55 @@ async fn edit_map(
             if let Some(network) = edit.network {
                 m.doc.network = network;
             }
+            if let Some(role) = edit.role {
+                m.doc.role = role;
+                m.doc.leaving &= role != Role::Home;
+            }
         })
         .await?;
     games.record(&actor, "ark.map.edit", &id).await?;
     Ok(Json(games.describe_map(&next, &offers).await))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeepDraft {
+    /// Until released when missing.
+    hours: Option<u32>,
+    #[serde(default)]
+    reason: String,
+}
+
+async fn keep(
+    State(games): State<Games>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(draft): Json<KeepDraft>,
+) -> Answer {
+    let actor = games.identity.admin(&headers).await?;
+    games.ark_map(&id).await?;
+    if draft.hours.is_some_and(|h| !(1..=720).contains(&h)) {
+        return Err(Fault::invalid("Keep it open for 1 to 720 hours"));
+    }
+    let reason = draft.reason.trim();
+    if reason.chars().count() > 60 || reason.chars().any(char::is_control) {
+        return Err(Fault::invalid("Give a reason of up to 60 characters"));
+    }
+    let keep = Keep {
+        until: draft.hours.map(|h| now() + i64::from(h) * 3600),
+        reason: reason.into(),
+    };
+    let map = games.set_keep(&id, Some(keep)).await?;
+    games.record(&actor, "ark.map.keep", &id).await?;
+    Ok(Json(games.describe_map(&map, &games.offers().await?).await))
+}
+
+async fn release(State(games): State<Games>, Path(id): Path<String>, headers: HeaderMap) -> Answer {
+    let actor = games.identity.admin(&headers).await?;
+    games.ark_map(&id).await?;
+    let map = games.set_keep(&id, None).await?;
+    games.record(&actor, "ark.map.release", &id).await?;
+    Ok(Json(games.describe_map(&map, &games.offers().await?).await))
 }
 
 async fn remove_map(
@@ -1585,21 +1841,6 @@ async fn map_players(
 mod tests {
     use super::*;
 
-    fn map(id: &str, game: &str, name: &str) -> Map {
-        Map {
-            id: id.into(),
-            cluster: "c".into(),
-            machine: "m".into(),
-            name: name.into(),
-            port: 7777,
-            revision: 1,
-            doc: MapDoc {
-                map: game.into(),
-                ..Default::default()
-            },
-        }
-    }
-
     #[test]
     fn reads_chat_and_leaves_out_the_server() {
         let text =
@@ -1654,21 +1895,5 @@ mod tests {
         let maps = vec![("server".to_owned(), 7777), ("pc".to_owned(), 7841)];
         assert_eq!(machine_block(&maps, "pc"), 1);
         assert_eq!(machine_block(&maps, "third"), 2);
-    }
-
-    #[test]
-    fn finds_the_map_meant() {
-        let maps = vec![
-            map("a", "TheIsland", "Home Island"),
-            map("b", "TheCenter", "Center"),
-            map("c", "ScorchedEarth_P", "Desert"),
-        ];
-        assert_eq!(choose(&maps, "TheCenter").unwrap().id, "b");
-        assert_eq!(choose(&maps, "the center").unwrap().id, "b");
-        assert_eq!(choose(&maps, "scorched").unwrap().id, "c");
-        assert_eq!(choose(&maps, "Desert").unwrap().id, "c");
-        assert!(choose(&maps, "the").is_err());
-        assert!(choose(&maps, "Ragnarok").is_err());
-        assert!(choose(&maps, "").is_err());
     }
 }

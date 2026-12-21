@@ -410,6 +410,18 @@ impl Games {
         Ok(())
     }
 
+    /// Puts a map's rules on another one, as if saved as a preset.
+    pub(crate) async fn copy_rules(&self, from: &Map, to: &Map) -> Reply<()> {
+        let files = self.read_config(from).await?;
+        let mut values = Vec::new();
+        for (at, file) in files.iter().enumerate() {
+            for (key, lines) in Ini::parse(&file.text).portable(ini::section(at)) {
+                values.push((at, key, lines));
+            }
+        }
+        self.change_config(to, &values).await
+    }
+
     async fn describe_config(&self, map: &Map) -> Reply<Value> {
         let files = self.read_config(map).await?;
         let settings: Vec<Value> = [IN_SERVER, IN_MODE]

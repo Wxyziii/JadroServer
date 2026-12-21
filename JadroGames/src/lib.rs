@@ -6,6 +6,7 @@
 mod addons;
 mod ark;
 mod ark_ini;
+mod ark_roles;
 mod ark_setup;
 mod ark_sync;
 mod backups;
@@ -58,6 +59,8 @@ pub struct Inner {
     writing: tokio::sync::Mutex<()>,
     /// Held while an ARK map's configuration is read, changed and stored.
     configuring: tokio::sync::Mutex<()>,
+    /// Held while an ARK map gets its ports.
+    adding: tokio::sync::Mutex<()>,
     events: broadcast::Sender<Value>,
 }
 impl Deref for Games {
@@ -168,6 +171,7 @@ impl Games {
             live: Mutex::default(),
             ark: Mutex::default(),
             configuring: tokio::sync::Mutex::default(),
+            adding: tokio::sync::Mutex::default(),
             busy: Mutex::default(),
             newest: Mutex::default(),
             uploads: tokio::sync::Mutex::default(),
