@@ -46,12 +46,22 @@ Write-Host "WSL may use $memoryGb GB of memory and shares Windows' network."
 
 Write-Host "== Firewall: map ports $Ports for your Jadro server only"
 $wslVm = "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}"
-Get-NetFirewallHyperVRule -Name "JadroArkMaps" -ErrorAction SilentlyContinue | Remove-NetFirewallHyperVRule
-New-NetFirewallHyperVRule -Name "JadroArkMaps" -DisplayName "Jadro ARK maps" -Direction Inbound -VMCreatorId $wslVm `
-    -Protocol UDP -LocalPorts $Ports -RemoteAddresses $ServerLan -Action Allow | Out-Null
-Get-NetFirewallRule -Name "JadroArkMaps" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-New-NetFirewallRule -Name "JadroArkMaps" -DisplayName "Jadro ARK maps" -Direction Inbound -Protocol UDP `
-    -LocalPort $Ports -RemoteAddress $ServerLan -Action Allow -Profile Any | Out-Null
+# Rules from an earlier run stay: Windows can refuse to delete a Hyper-V rule. The ports and the
+# server are part of the name, so other settings make new rules.
+$rule = "JadroArkMaps"
+if ($Ports -ne "7841-7904" -or $ServerLan -ne "192.168.1.8") { $rule = "JadroArkMaps-$Ports-$ServerLan" }
+if (Get-NetFirewallHyperVRule -Name $rule -ErrorAction SilentlyContinue) {
+    Write-Host "The WSL rule is already there."
+} else {
+    New-NetFirewallHyperVRule -Name $rule -DisplayName "Jadro ARK maps" -Direction Inbound -VMCreatorId $wslVm `
+        -Protocol UDP -LocalPorts $Ports -RemoteAddresses $ServerLan -Action Allow | Out-Null
+}
+if (Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue) {
+    Write-Host "The Windows rule is already there."
+} else {
+    New-NetFirewallRule -Name $rule -DisplayName "Jadro ARK maps" -Direction Inbound -Protocol UDP `
+        -LocalPort $Ports -RemoteAddress $ServerLan -Action Allow -Profile Any | Out-Null
+}
 
 Write-Host "== Starting WSL with the new settings"
 wsl.exe --shutdown
