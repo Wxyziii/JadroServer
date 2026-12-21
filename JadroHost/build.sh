@@ -6,6 +6,6 @@ cd "$(dirname "$0")"
 mkdir -p payload
 cp "$1" payload/jadro-agent
 printf '%s\n' "$2" > payload/release
-cargo test --quiet
+# "cargo test" runs on macOS or Windows; on Linux the window toolkit would need a desktop.
 cargo build --release --target x86_64-pc-windows-gnu
 ls -l "${CARGO_TARGET_DIR:-target}/x86_64-pc-windows-gnu/release/jadro-host.exe"

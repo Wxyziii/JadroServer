@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+const ACCENT: Color32 = Color32::from_rgb(10, 104, 214);
 const GOOD: Color32 = Color32::from_rgb(52, 199, 89);
 const BAD: Color32 = Color32::from_rgb(255, 105, 97);
 
@@ -198,7 +199,10 @@ impl App {
             ui.label("Memory for maps");
             ui.add(egui::Slider::new(&mut self.state.memory_gb, 8..=self.most_gb).suffix(" GB"));
         });
-        ui.weak("One map takes 6 to 9 GB. It is only used while maps run.");
+        weak(
+            ui,
+            "One map takes 6 to 9 GB. It is only used while maps run.",
+        );
         ui.add_space(14.0);
         ui.add_enabled_ui(read.is_ok(), |ui| {
             if big_button(ui, "Host").clicked()
@@ -210,7 +214,10 @@ impl App {
             }
         });
         ui.add_space(8.0);
-        ui.weak("Windows asks for permission once, and may need to restart. Players of this server can see this PC's internet address, but nothing on your router is opened, and the maps can't see your files.");
+        weak(
+            ui,
+            "Windows asks for permission once, and may need to restart. Players of this server can see this PC's internet address, but nothing on your router is opened, and the maps can't see your files.",
+        );
     }
 
     fn setup_page(&mut self, ui: &mut egui::Ui) {
@@ -223,14 +230,14 @@ impl App {
                     ui.spinner();
                     ui.strong(*name);
                     if let Some(part) = self.part {
-                        ui.weak(format!("{:.0} %", part * 100.0));
+                        weak(ui, format!("{:.0} %", part * 100.0));
                     }
                 } else if at == self.step {
                     ui.colored_label(BAD, "✖");
                     ui.strong(*name);
                 } else {
-                    ui.weak("○");
-                    ui.weak(*name);
+                    weak(ui, "○");
+                    weak(ui, *name);
                 }
             });
         }
@@ -249,7 +256,7 @@ impl App {
                 }
             });
         } else {
-            ui.weak("This takes 5 to 15 minutes. You can use the PC meanwhile.");
+            weak(ui, "This can take a while. You can use the PC meanwhile.");
         }
         self.details(ui);
     }
@@ -306,10 +313,13 @@ impl App {
             ui.label(RichText::new(title).size(20.0).strong());
         });
         ui.label(about);
-        ui.weak(format!(
-            "This PC is “{}” in Jadro, with {} GB for maps.",
-            self.state.name, self.state.memory_gb
-        ));
+        weak(
+            ui,
+            format!(
+                "This PC is “{}” in Jadro, with {} GB for maps.",
+                self.state.name, self.state.memory_gb
+            ),
+        );
         if let Some(problem) = &self.problem {
             ui.colored_label(BAD, problem);
         }
@@ -331,7 +341,10 @@ impl App {
         {
             engine::start_with_windows(self.autostart);
         }
-        ui.weak("Hosting goes on when you close this window, as long as the box above is ticked.");
+        weak(
+            ui,
+            "Hosting goes on when you close this window, as long as the box above is ticked.",
+        );
         ui.add_space(20.0);
         if paused && ui.link("Remove Jadro Host from this PC…").clicked() {
             self.typed.clear();
@@ -374,12 +387,104 @@ impl App {
     }
 }
 
+fn weak(ui: &mut egui::Ui, text: impl Into<String>) {
+    ui.colored_label(Color32::from_gray(165), text.into());
+}
+
 fn big_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).size(16.0)).min_size(egui::vec2(130.0, 34.0)))
+    let label = RichText::new(text).size(16.0).color(Color32::WHITE);
+    ui.add_sized([130.0, 34.0], egui::Button::new(label).fill(ACCENT))
+}
+
+/// Text that reads well on the dark window: at least 4.5 to 1, also the quieter lines.
+fn dress_window(ctx: &egui::Context) {
+    let mut look = egui::Visuals::dark();
+    look.override_text_color = Some(Color32::from_gray(232));
+    ctx.set_visuals(look);
+    ctx.all_styles_mut(|style| {
+        style.spacing.item_spacing.y = 6.0;
+        style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    });
+}
+
+/// Debug builds only: `--shot PAGE FILE.bmp` shows a page with made-up data and saves a picture.
+#[cfg(debug_assertions)]
+mod shot {
+    use super::*;
+
+    pub fn asked() -> Option<(String, String)> {
+        let args: Vec<String> = std::env::args().collect();
+        let at = args.iter().position(|a| a == "--shot")?;
+        Some((args.get(at + 1)?.clone(), args.get(at + 2)?.clone()))
+    }
+    pub fn dress(app: &mut App, page: &str) {
+        app.state = State {
+            memory_gb: 16,
+            name: "Ola PC".into(),
+            ..State::default()
+        };
+        app.most_gb = 58;
+        match page {
+            "setup" => (app.page, app.step, app.part) = (Page::Setup, 2, Some(0.43)),
+            "failed" => {
+                (app.page, app.step) = (Page::Setup, 0);
+                app.problem = engine::check("22631 64 False False 200").err();
+            }
+            "hosting" => {
+                app.page = Page::Hosting;
+                app.status = Some(Status {
+                    agent: true,
+                    maps: 2,
+                });
+                app.autostart = true;
+                app.looked = Instant::now() + Duration::from_secs(3600);
+            }
+            _ => app.text = "JADRO1.abc".into(),
+        }
+    }
+    /// Takes the picture on the first frames; true once it is saved.
+    pub fn take(ctx: &egui::Context, file: &str) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+        let image = ctx.input(|i| {
+            i.raw.events.iter().find_map(|e| match e {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        });
+        let Some(image) = image else { return };
+        let [w, h] = image.size;
+        let mut data = b"BM".to_vec();
+        for n in [
+            54 + (w * h * 4) as u32,
+            0,
+            54,
+            40,
+            w as u32,
+            h as u32,
+            1 | (32 << 16),
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ] {
+            data.extend(n.to_le_bytes());
+        }
+        for row in image.pixels.chunks(w).rev() {
+            data.extend(row.iter().flat_map(|p| [p.b(), p.g(), p.r(), 255]));
+        }
+        let _ = std::fs::write(file, data);
+        std::process::exit(0);
+    }
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(debug_assertions)]
+        if let Some((_, file)) = shot::asked() {
+            shot::take(ctx, &file);
+        }
         self.hear();
         ctx.request_repaint_after(Duration::from_millis(300));
         let frame = egui::Frame::central_panel(&ctx.style()).inner_margin(22.0);
@@ -450,6 +555,15 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Jadro Host",
         options,
-        Box::new(|_| Ok(Box::new(App::new()))),
+        Box::new(|cc| {
+            dress_window(&cc.egui_ctx);
+            #[allow(unused_mut)]
+            let mut app = App::new();
+            #[cfg(debug_assertions)]
+            if let Some((page, _)) = shot::asked() {
+                shot::dress(&mut app, &page);
+            }
+            Ok(Box::new(app))
+        }),
     )
 }
