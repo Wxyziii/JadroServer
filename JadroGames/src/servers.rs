@@ -128,7 +128,7 @@ impl Games {
             .collect())
     }
 
-    /// Memory that isn't promised to another server, in MB.
+    /// Memory that no running server holds, in MB. Stopped servers hold none; a start checks.
     pub(crate) async fn free_memory(
         &self,
         machine: &str,
@@ -138,7 +138,7 @@ impl Games {
         let all = self.load(None, false).await?;
         let used: u64 = all
             .iter()
-            .filter(|g| g.machine == machine && g.id != besides)
+            .filter(|g| g.machine == machine && g.id != besides && self.running(g))
             .map(|g| g.doc.memory_mb)
             .sum();
         let ark = self.ark_memory(machine, "").await?;
@@ -151,7 +151,7 @@ impl Games {
             .load(None, false)
             .await?
             .iter()
-            .filter(|g| g.machine == machine)
+            .filter(|g| g.machine == machine && self.running(g))
             .map(|g| g.doc.memory_mb)
             .sum();
         Ok(minecraft + self.ark_memory(machine, "").await?)
@@ -471,6 +471,19 @@ impl Games {
             let mut game = self.find(id).await?;
             if !game.doc.installed {
                 game = self.install(id).await?;
+            }
+            if let Some(offer) = self.offers().await?.get(&game.machine) {
+                let free = offer
+                    .memory_mb
+                    .saturating_sub(self.free_memory_used(&game.machine).await?);
+                if free < game.doc.memory_mb {
+                    return Err(Fault::conflict(format!(
+                        "Not enough memory to start {}: it needs {} GB and {} GB are free. Stop another server or ARK map first",
+                        game.name,
+                        game.doc.memory_mb.div_ceil(1024),
+                        free / 1024
+                    )));
+                }
             }
             self.apply_settings(&game).await?;
             self.change(id, |g| {

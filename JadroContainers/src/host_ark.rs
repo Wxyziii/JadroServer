@@ -81,7 +81,12 @@ pub(crate) async fn perform(
         Call::ArkImage => image(engine).await?,
         Call::ArkInstall { image } => install(engine, &image).await?,
         Call::ArkCreate { map } => create(games, engine, &map).await?,
-        Call::ArkAction { id, action } => act(engine, &id, &action).await?,
+        Call::ArkAction { id, action } => {
+            if action == "start" {
+                games.room_to_start(engine, &container(&id)).await?;
+            }
+            act(engine, &id, &action).await?
+        }
         Call::ArkDelete { id, data } => delete(engine, &id, data).await?,
         Call::Arks => list(host).await?,
         Call::ArkRcon {

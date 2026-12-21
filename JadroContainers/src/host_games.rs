@@ -85,16 +85,12 @@ impl Games {
         bytes: u64,
         besides: &str,
     ) -> Reply<()> {
+        // Only running servers hold memory; every start checks there is room.
         let mut all = rows(engine).await?;
-        // Stopped ARK maps hold no memory: a cluster switches between more maps than run at once.
-        all.extend(
-            crate::host_ark::rows(engine)
-                .await?
-                .into_iter()
-                .filter(|row| row["State"]["Running"] == true),
-        );
+        all.extend(crate::host_ark::rows(engine).await?);
         let others: u64 = all
             .iter()
+            .filter(|row| row["State"]["Running"] == true)
             .filter(|row| row["Name"].as_str().map(|n| n.trim_start_matches('/')) != Some(besides))
             .filter_map(|row| row["HostConfig"]["Memory"].as_u64())
             .sum();
@@ -104,6 +100,16 @@ impl Games {
             ));
         }
         Ok(())
+    }
+
+    /// Before a start: the container's own limit must fit next to what already runs.
+    pub(crate) async fn room_to_start(&self, engine: &Engine, name: &str) -> Reply<()> {
+        let details = engine.get(&format!("/containers/{name}/json")).await?;
+        if details["State"]["Running"] == true {
+            return Ok(());
+        }
+        let bytes = details["HostConfig"]["Memory"].as_u64().unwrap_or(0);
+        self.check_memory(engine, bytes, name).await
     }
 
     pub fn offer(&self) -> Value {
@@ -148,7 +154,12 @@ impl Games {
             Call::GamePrepare { id, image } => prepare(engine, &id, &image).await?,
             Call::GameCreate { game } => self.create(engine, &game).await?,
             Call::GameDelete { id, data } => delete(engine, &id, data).await?,
-            Call::GameAction { id, action } => act(engine, &id, &action).await?,
+            Call::GameAction { id, action } => {
+                if action == "start" {
+                    self.room_to_start(engine, &container(&id)).await?;
+                }
+                act(engine, &id, &action).await?
+            }
             Call::Games => self.list(host).await?,
             Call::GameLogs {
                 id,
