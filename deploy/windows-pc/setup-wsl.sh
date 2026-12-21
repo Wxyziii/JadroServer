@@ -87,16 +87,23 @@ install -m 0755 "$here/jadro-agent" "/opt/jadro/releases/$release/jadro-agent"
 ln -sfn "/opt/jadro/releases/$release" /opt/jadro/current
 install -d -m 0750 -o jadro-agent -g jadro-agent /etc/jadro/agent
 install -m 0644 "$here/ca.pem" /etc/jadro/agent/ca.pem
-if [[ ! -s /etc/jadro/agent/agent-token ]]; then
+# The Agent's own lasting key, made here once; Core only ever learns its hash.
+etc=/etc/jadro/agent
+if [[ ! -s $etc/agent-token ]]; then
+    (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$etc/agent-token")
+    chown jadro-agent:jadro-agent "$etc/agent-token"
+fi
+# The enrollment token introduces that key to Core: 64 characters, once, within 15 minutes.
+if [[ ! -e $etc/enrolled ]]; then
     token=${JADRO_ENROLL_TOKEN:-}
-    if [[ -z $token ]]; then
-        read -r -s -p "Enrollment token from Jadro (Machines → Add a Machine): " token
+    while [[ ! $token =~ ^[0-9a-f]{64}$ ]]; do
+        [[ -z $token ]] || echo "That isn't an enrollment token: it has 64 characters, only 0-9 and a-f."
+        read -r -s -p "Enrollment token from the Jadro Mac app (Machines, then +): " token || { echo; echo "No enrollment token given."; exit 1; }
         echo
-    fi
-    [[ -n $token ]] || { echo "No enrollment token given."; exit 1; }
-    umask 077
-    printf '%s' "$token" > /etc/jadro/agent/enroll-token
-    chown jadro-agent:jadro-agent /etc/jadro/agent/enroll-token
+        token=$(printf '%s' "$token" | tr -d '[:space:]')
+    done
+    (umask 077; printf '%s' "$token" > "$etc/enroll-token")
+    chown jadro-agent:jadro-agent "$etc/enroll-token"
 fi
 total=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
 games=${JADRO_GAMES_MB:-$(( total * 3 / 4 ))}
@@ -144,12 +151,19 @@ WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
 systemctl enable jadro-agent.service >/dev/null 2>&1
+since=$(date '+%Y-%m-%d %H:%M:%S')
 systemctl restart jadro-agent.service
-sleep 8
-if journalctl -u jadro-agent --since "-30s" --no-pager | grep -q -E 'agent enrolled|connected to core'; then
-    echo "The Agent is connected to Jadro as \"$name\", with $games MB for games on $lan."
-else
-    journalctl -u jadro-agent --since "-30s" --no-pager | tail -n 15
-    echo "The Agent didn't connect yet; the lines above say why."
-    exit 1
-fi
+log() { journalctl -u jadro-agent --since "$since" --no-pager -o cat; }
+for _ in $(seq 1 45); do
+    if grep -q 'connected to core' <<< "$(log)"; then
+        touch "$etc/enrolled"
+        rm -f "$etc/enroll-token"
+        echo "The Agent is connected to Jadro as \"$name\", with $games MB for games on $lan."
+        exit 0
+    fi
+    grep -q 'enrollment failed' <<< "$(log)" && break
+    sleep 1
+done
+log | tail -n 15
+echo "The Agent didn't connect; the lines above say why. For a new try, make a new token and run this again."
+exit 1

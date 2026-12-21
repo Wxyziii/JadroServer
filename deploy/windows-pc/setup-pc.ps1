@@ -17,7 +17,10 @@ $build = [int](Get-CimInstance Win32_OperatingSystem).BuildNumber
 if ($build -lt 22621) { throw "Mirrored networking needs Windows 11 22H2 or newer (this is build $build)." }
 
 Write-Host "== WSL and Ubuntu"
-$installed = (wsl.exe --list --quiet 2>$null) -replace "`0", "" | Where-Object { $_ -eq $distro }
+# wsl.exe writes to the error stream when WSL is missing; that only means "not yet".
+$ErrorActionPreference = "Continue"
+$installed = (wsl.exe --list --quiet 2>&1 | Out-String) -replace "`0", "" -split "`r?`n" | Where-Object { $_.Trim() -eq $distro }
+$ErrorActionPreference = "Stop"
 if (-not $installed) {
     wsl.exe --install --distribution $distro --no-launch
     Write-Host "Ubuntu is being installed. If Windows asks to restart, restart and run this script again."
