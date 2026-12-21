@@ -1267,26 +1267,28 @@ impl Drop for MapBusy {
 type Answer = Reply<Json<Value>>;
 
 pub fn routes<S: Clone + Send + Sync + 'static>(games: Games) -> Router<S> {
-    crate::ark_backups::routes(crate::ark_setup::routes(Router::new()))
-        .route("/v1/games/ark", get(overview))
-        .route("/v1/games/ark/clusters", post(create_cluster))
-        .route(
-            "/v1/games/ark/clusters/{id}",
-            get(show_cluster).patch(edit_cluster).delete(remove_cluster),
-        )
-        .route("/v1/games/ark/clusters/{id}/maps", post(create_map))
-        .route("/v1/games/ark/clusters/{id}/commands", get(commands))
-        .route("/v1/games/ark/machines/{machine}/install", post(install))
-        .route(
-            "/v1/games/ark/maps/{id}",
-            get(show_map).patch(edit_map).delete(remove_map),
-        )
-        .route("/v1/games/ark/maps/{id}/keep", put(keep).delete(release))
-        .route("/v1/games/ark/maps/{id}/actions", post(act))
-        .route("/v1/games/ark/maps/{id}/log", get(map_log))
-        .route("/v1/games/ark/maps/{id}/rcon", post(send_rcon))
-        .route("/v1/games/ark/maps/{id}/players", get(map_players))
-        .with_state(games)
+    crate::hosts::routes(crate::ark_backups::routes(crate::ark_setup::routes(
+        Router::new(),
+    )))
+    .route("/v1/games/ark", get(overview))
+    .route("/v1/games/ark/clusters", post(create_cluster))
+    .route(
+        "/v1/games/ark/clusters/{id}",
+        get(show_cluster).patch(edit_cluster).delete(remove_cluster),
+    )
+    .route("/v1/games/ark/clusters/{id}/maps", post(create_map))
+    .route("/v1/games/ark/clusters/{id}/commands", get(commands))
+    .route("/v1/games/ark/machines/{machine}/install", post(install))
+    .route(
+        "/v1/games/ark/maps/{id}",
+        get(show_map).patch(edit_map).delete(remove_map),
+    )
+    .route("/v1/games/ark/maps/{id}/keep", put(keep).delete(release))
+    .route("/v1/games/ark/maps/{id}/actions", post(act))
+    .route("/v1/games/ark/maps/{id}/log", get(map_log))
+    .route("/v1/games/ark/maps/{id}/rcon", post(send_rcon))
+    .route("/v1/games/ark/maps/{id}/players", get(map_players))
+    .with_state(games)
 }
 
 async fn overview(State(games): State<Games>, headers: HeaderMap) -> Answer {

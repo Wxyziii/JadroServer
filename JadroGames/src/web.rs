@@ -12,7 +12,7 @@ use std::{
 };
 use tokio::io::AsyncWriteExt;
 
-const HOSTS: [&str; 27] = [
+const HOSTS: [&str; 28] = [
     "piston-meta.mojang.com",
     "piston-data.mojang.com",
     "launcher.mojang.com",
@@ -38,6 +38,7 @@ const HOSTS: [&str; 27] = [
     "maven.fabricmc.net",
     "maven.creeperhost.net",
     "api.steampowered.com",
+    "api.tailscale.com",
     "steamcommunity.com",
     "images.steamusercontent.com",
 ];
@@ -308,19 +309,54 @@ impl Web {
                 _ => Ok(()),
             };
         }
-        let part = self.key_file.with_extension("part");
-        let _ = tokio::fs::remove_file(&part).await;
-        let mut options = tokio::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let write = async {
-            let mut file = options.open(&part).await?;
-            file.write_all(key.as_bytes()).await?;
-            file.sync_all().await?;
-            tokio::fs::rename(&part, &self.key_file).await
-        };
-        write.await.map_err(|_| Fault::internal())
+        keep_secret(&self.key_file, key.as_bytes()).await
+    }
+
+    /// A short-lived token for an OAuth client of the owner's tailnet.
+    pub async fn tailscale_token(&self, id: &str, secret: &str) -> Reply<String> {
+        let (host, request) =
+            self.request(Method::POST, "https://api.tailscale.com/api/v2/oauth/token")?;
+        let request = request
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(format!(
+                "client_id={}&client_secret={}",
+                encode(id),
+                encode(secret)
+            ));
+        let data = self.fetch(&host, request, JSON).await.map_err(refused)?;
+        let answer: Value = serde_json::from_slice(&data).unwrap_or_default();
+        answer["access_token"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| Fault::new(502, "Tailscale's answer is invalid"))
+    }
+
+    /// A key that adds one device with `tag`, once, within `seconds`.
+    pub async fn tailscale_key(
+        &self,
+        id: &str,
+        secret: &str,
+        tag: &str,
+        seconds: i64,
+        name: &str,
+    ) -> Reply<String> {
+        let token = self.tailscale_token(id, secret).await?;
+        let (host, request) = self.request(
+            Method::POST,
+            "https://api.tailscale.com/api/v2/tailnet/-/keys",
+        )?;
+        let body = serde_json::json!({
+            "capabilities": {"devices": {"create": {
+                "reusable": false, "ephemeral": false, "preauthorized": true, "tags": [tag]}}},
+            "expirySeconds": seconds, "description": format!("Jadro host {name}"),
+        });
+        let request = request.bearer_auth(token).json(&body);
+        let data = self.fetch(&host, request, JSON).await.map_err(refused)?;
+        let answer: Value = serde_json::from_slice(&data).unwrap_or_default();
+        answer["key"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| Fault::new(502, "Tailscale's answer is invalid"))
     }
 
     /// Downloads a file and compares it with every hash its site published.
@@ -439,6 +475,32 @@ impl Web {
 
 pub fn disk(_: std::io::Error) -> Fault {
     Fault::new(507, "The server can't store the file")
+}
+
+fn refused(fault: Fault) -> Fault {
+    if fault.message.contains("(40") {
+        return Fault::conflict(
+            "Tailscale refused. Check the client's ID and secret, that it may write auth keys, and that the tag is in your access rules",
+        );
+    }
+    fault
+}
+
+/// Replaces a file only this service may read, in one step.
+pub async fn keep_secret(path: &Path, data: &[u8]) -> Reply<()> {
+    let part = path.with_extension("part");
+    let _ = tokio::fs::remove_file(&part).await;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let write = async {
+        let mut file = options.open(&part).await?;
+        file.write_all(data).await?;
+        file.sync_all().await?;
+        tokio::fs::rename(&part, path).await
+    };
+    write.await.map_err(|_| Fault::internal())
 }
 
 /// Percent-encodes one value of a query or path.

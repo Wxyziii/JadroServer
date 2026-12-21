@@ -23,10 +23,19 @@ clear() {
         iptables -t $table -F $chain; iptables -t $table -X $chain
     done
 }
+seen=/run/jadro-ark-network.public
+public=""
+if [[ ${1:-start} != stop ]]; then
+    public=$(curl -4 -sSf --max-time 20 https://ifconfig.me)
+fi
+# From a timer: homes get a new public address now and then. Nothing to do while it is the same.
+if [[ ${1:-start} == check ]]; then
+    [[ $public != "$(cat "$seen" 2>/dev/null)" ]] || exit 0
+    exec systemctl restart jadro-ark-network.service
+fi
 clear
 [[ ${1:-start} == stop ]] && exit 0
 
-public=$(curl -4 -sSf --max-time 20 https://ifconfig.me)
 [[ $public =~ ^[0-9]+(\.[0-9]+){3}$ ]] || { echo "Couldn't find the public address"; exit 1; }
 sysctl -qw net.ipv4.ip_forward=1
 routes=$(tailscale debug prefs | python3 -c 'import json,sys; print(",".join(json.load(sys.stdin).get("AdvertiseRoutes") or []))')
@@ -41,7 +50,7 @@ iptables -A FORWARD -j $chain
 for forward in $FORWARDS; do
     ports=${forward%%=*}; target=${forward#*=}
     iptables -t nat -A $chain -d "$public" -p udp --dport "${ports/-/:}" -j DNAT --to-destination "$target"
-    if [[ $target != "$self" ]]; then
+    if [[ $target != "$self" ]] && ! ip -4 -o addr show | grep -qF " $target/"; then
         # Another machine: it answers this one, which sends the answer back through Tailscale.
         iptables -A $chain -i tailscale0 -o "$WAN" -d "$target" -p udp --dport "${ports/-/:}" -j ACCEPT
         iptables -A $chain -i "$WAN" -o tailscale0 -s "$target" -p udp --sport "${ports/-/:}" -j ACCEPT
@@ -49,3 +58,4 @@ for forward in $FORWARDS; do
     fi
     echo "Ports $ports at $public go to $target"
 done
+printf '%s' "$public" > "$seen"

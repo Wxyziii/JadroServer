@@ -7,13 +7,14 @@
 #   JADRO_SERVER       Core over Tailscale, default 100.105.89.125
 #   JADRO_MACHINE_NAME how the PC shows in Jadro, default the Windows computer name
 #   JADRO_GAMES_MB     memory for game servers, default three quarters of what WSL has
+#   JADRO_NETWORKS     where maps listen, default the home network address
 #   JADRO_DNS          the name server containers use, default 192.168.1.1
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 server=${JADRO_SERVER:-100.105.89.125}
 dns=${JADRO_DNS:-192.168.1.1}
 [[ $EUID == 0 ]] || { echo "Run this as root."; exit 1; }
-[[ $(uname -m) == x86_64 ]] || { echo "Jadro's ARK maps need an x86-64 PC."; exit 1; }
+[[ $(uname -m) == x86_64 || -n ${JADRO_TEST_ANY_CPU:-} ]] || { echo "Jadro's ARK maps need an x86-64 PC."; exit 1; }
 
 if [[ $(ps -p 1 -o comm=) != systemd ]]; then
     printf '[boot]\nsystemd=true\n' > /etc/wsl.conf
@@ -21,11 +22,16 @@ if [[ $(ps -p 1 -o comm=) != systemd ]]; then
     exit 3
 fi
 
-# The PC's home network address. Mirrored networking shows Windows' own addresses here.
-lan=$(ip -4 -o addr show scope global | awk '{print $4}' | cut -d/ -f1 | grep -E '^(192\.168|10\.|172\.(1[6-9]|2[0-9]|3[01]))\.' | grep -v '^172\.17\.' | head -1 || true)
-[[ -n $lan ]] || { echo "No home network address. Set networkingMode=mirrored in .wslconfig (setup-pc.ps1 does)."; exit 1; }
-ping -c1 -W3 "$server" >/dev/null || { echo "Can't reach $server. Is Tailscale on in Windows?"; exit 1; }
-echo "Home network address: $lan"
+# Where maps listen. Given by host-setup.sh; otherwise the PC's home network address, which
+# mirrored networking shows here.
+networks=${JADRO_NETWORKS:-}
+if [[ -z $networks ]]; then
+    lan=$(ip -4 -o addr show scope global | awk '{print $4}' | cut -d/ -f1 | grep -E '^(192\.168|10\.|172\.(1[6-9]|2[0-9]|3[01]))\.' | grep -v '^172\.17\.' | head -1 || true)
+    [[ -n $lan ]] || { echo "No home network address. Set networkingMode=mirrored in .wslconfig (setup-pc.ps1 does)."; exit 1; }
+    networks=lan=$lan
+fi
+[[ $server == localhost ]] || ping -c1 -W3 "$server" >/dev/null || { echo "Can't reach $server. Is Tailscale on in Windows?"; exit 1; }
+echo "Maps listen on: $networks"
 
 echo "== Docker (rootless)"
 export DEBIAN_FRONTEND=noninteractive
@@ -38,7 +44,7 @@ Types: deb
 URIs: https://download.docker.com/linux/ubuntu
 Suites: $(. /etc/os-release && echo "$VERSION_CODENAME")
 Components: stable
-Architectures: amd64
+Architectures: $(dpkg --print-architecture)
 Signed-By: /etc/apt/keyrings/docker.asc
 EOF
     apt-get update -qq
@@ -117,7 +123,7 @@ JADRO_MACHINE_NAME=$name
 JADRO_SAMPLE_SECONDS=10
 JADRO_DOCKER_SOCKET=$runtime/docker.sock
 JADRO_GAMES_MEMORY_MB=$games
-JADRO_GAMES_NETWORKS=lan=$lan
+JADRO_GAMES_NETWORKS=$networks
 EOF
 chmod 0640 /etc/jadro/agent.env; chown root:jadro-agent /etc/jadro/agent.env
 cat > /etc/systemd/system/jadro-agent.service <<EOF
@@ -158,7 +164,7 @@ for _ in $(seq 1 45); do
     if grep -q 'connected to core' <<< "$(log)"; then
         touch "$etc/enrolled"
         rm -f "$etc/enroll-token"
-        echo "The Agent is connected to Jadro as \"$name\", with $games MB for games on $lan."
+        echo "The Agent is connected to Jadro as \"$name\", with $games MB for games on $networks."
         exit 0
     fi
     grep -q 'enrollment failed' <<< "$(log)" && break

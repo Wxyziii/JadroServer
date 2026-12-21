@@ -15,6 +15,7 @@ mod ark_sync;
 mod backups;
 mod configs;
 mod content;
+mod hosts;
 mod packs;
 mod routes;
 mod servers;
