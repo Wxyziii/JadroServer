@@ -33,6 +33,8 @@ set -eu
 mkdir -p "$HOME/.steam/sdk64"
 ln -sf /ark/ShooterGame/Binaries/Linux/steamclient.so "$HOME/.steam/sdk64/steamclient.so"
 printf '%s\n' $JADRO_ALLOWED > /ark/ShooterGame/Binaries/Linux/PlayersExclusiveJoinList.txt
+# Players listed here are admins in the game without the admin password (cheat fly, and so on).
+printf '%s\n' $JADRO_ADMINS > /ark/ShooterGame/Saved/AllowedCheaterSteamIDs.txt
 cd /ark/ShooterGame/Binaries/Linux
 exec ./ShooterGameServer "$@"
 "#;
@@ -272,7 +274,7 @@ async fn create(games: &Games, engine: &Engine, map: &ArkSpec) -> Reply<Value> {
         "Entrypoint": ["/bin/sh", "-c", ENTRY, "jadro"],
         "Cmd": [options, "-server", "-log", "-exclusivejoin", "-NoTransferFromFiltering",
                 cluster_flag, "-ClusterDirOverride=/cluster"],
-        "Env": ["HOME=/home/ark", format!("JADRO_ALLOWED={}", map.allowed.join(" "))],
+        "Env": ["HOME=/home/ark", format!("JADRO_ALLOWED={}", map.allowed.join(" ")), format!("JADRO_ADMINS={}", map.admins.join(" "))],
         // The game's own Ctrl-C saves and quits; it can take a few minutes.
         "StopSignal": "SIGINT", "StopTimeout": 300,
         "ExposedPorts": {
@@ -493,6 +495,7 @@ mod tests {
             max_players: 10,
             rcon_password: "0123456789abcdef".into(),
             allowed: vec!["76561198000000001".into()],
+            admins: vec!["76561198000000002".into()],
         }
     }
 
@@ -523,6 +526,10 @@ mod tests {
                 "allowed",
             ),
             (Box::new(|s: &mut ArkSpec| s.allowed.clear()), "nobody"),
+            (
+                Box::new(|s: &mut ArkSpec| s.admins = vec!["x".into()]),
+                "admin",
+            ),
         ] {
             let mut s = spec();
             change(&mut s);

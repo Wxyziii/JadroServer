@@ -223,6 +223,9 @@ pub struct ArkSpec {
     pub rcon_password: String,
     /// Steam IDs allowed to join; nobody else can.
     pub allowed: Vec<String>,
+    /// Steam IDs that are admins in the game, without the admin password.
+    #[serde(default)]
+    pub admins: Vec<String>,
 }
 
 /// Work in a game's own folder. Paths are relative to it and checked on both sides.
@@ -424,6 +427,9 @@ impl ArkSpec {
             || !self.allowed.iter().all(|id| valid_steam_id(id))
         {
             return Some("Allow at least one player by Steam ID");
+        }
+        if self.admins.len() > 500 || !self.admins.iter().all(|id| valid_steam_id(id)) {
+            return Some("An admin's Steam ID is invalid");
         }
         None
     }

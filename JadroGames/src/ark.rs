@@ -457,6 +457,7 @@ impl Games {
             max_players: map.doc.max_players,
             rcon_password: map.doc.rcon.clone(),
             allowed: cluster.doc.allowed.clone(),
+            admins: cluster.doc.admins.clone(),
         }
     }
 
