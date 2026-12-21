@@ -120,6 +120,7 @@ pub(crate) async fn perform(
         Call::ArkAction { id, .. }
         | Call::ArkDelete { id, .. }
         | Call::ArkLogs { id, .. }
+        | Call::ArkWorld { id, .. }
         | Call::ArkRcon { id, .. }
         | Call::ArkConfig { id, .. } => Some(id),
         _ => None,
@@ -144,6 +145,9 @@ pub(crate) async fn perform(
         }
         Call::ArkDelete { id, data } => delete(engine, &id, data).await?,
         Call::Arks => list(host).await?,
+        Call::ArkWorld { id, image, restore } => {
+            return world(engine, &id, &image, restore, session).await;
+        }
         Call::ArkDoors { doors } => return games.keep_doors(doors, session).await,
         Call::ArkLogs { id, tail } => {
             let label = ("org.jadro.ark", id.as_str());
@@ -322,6 +326,69 @@ async fn install_mods(engine: &Engine, image: &str, mods: &[u64]) -> Reply<Value
         .await?;
     let (done, failed) = mod_results(&String::from_utf8_lossy(&output));
     Ok(json!({"installed": done, "failed": failed}))
+}
+
+/// The world with its characters and tribes. The game's own dated copies stay behind: there are
+/// many, and each is as large as the world. A file that changes meanwhile makes tar fail.
+const PACK: &str = r#"
+[ -d /saved/SavedArks ] || exit 44
+cd /saved
+exec tar --exclude='*_[0-9][0-9].[0-9][0-9].[0-9][0-9][0-9][0-9]_*' --exclude='*AntiCorruptionBackup*' -czf - SavedArks
+"#;
+/// The new world is unpacked beside the old one and takes its place only when it is whole.
+const UNPACK_WORLD: &str = r#"
+in=/saved/.jadro-in; old=/saved/.jadro-old
+rm -rf "$in" "$old" "$in.tgz"
+cat > "$in.tgz" || { rm -f "$in.tgz"; exit 47; }
+[ "$(sha512sum < "$in.tgz" | cut -d' ' -f1)" = "$1" ] || { rm -f "$in.tgz"; exit 45; }
+mkdir "$in"
+tar -C "$in" -xzf "$in.tgz" && [ -d "$in/SavedArks" ] || { rm -rf "$in" "$in.tgz"; exit 47; }
+if [ -d /saved/SavedArks ]; then mv /saved/SavedArks "$old"; fi
+mv "$in/SavedArks" /saved/SavedArks
+rm -rf "$in" "$old" "$in.tgz"
+"#;
+
+async fn world(
+    engine: &Engine,
+    id: &str,
+    image: &str,
+    restore: Option<String>,
+    session: &mut Session,
+) -> Reply<()> {
+    if !official(image) {
+        return Err(Fault::invalid("The image is invalid"));
+    }
+    let saved = format!("{}-saved", container(id));
+    let mounts = [format!("type=volume,src={saved},dst=/saved")];
+    let Some(sha512) = restore else {
+        if engine.get(&format!("/volumes/{saved}")).await.is_err() {
+            return Err(Fault::missing());
+        }
+        return crate::host_games::run_script(engine, image, &mounts, PACK, &[], false, session)
+            .await;
+    };
+    if sha512.len() != 128 || !sha512.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Fault::invalid("The checksum is invalid"));
+    }
+    if find(engine, id)
+        .await?
+        .is_some_and(|map| map["State"]["Running"] == true)
+    {
+        return Err(Fault::conflict("Stop the map first"));
+    }
+    if engine.get(&format!("/volumes/{saved}")).await.is_err() {
+        prepare(engine, image, &[(&saved, &json!({"org.jadro.ark": id}))]).await?;
+    }
+    crate::host_games::run_script(
+        engine,
+        image,
+        &mounts,
+        UNPACK_WORLD,
+        &[sha512],
+        true,
+        session,
+    )
+    .await
 }
 
 /// Scripts for a map's configuration folder.

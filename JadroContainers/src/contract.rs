@@ -218,6 +218,13 @@ pub enum Call {
         id: String,
         tail: u32,
     },
+    /// Sends a map's world as a compressed archive, or takes one and puts it in its place.
+    ArkWorld {
+        id: String,
+        image: String,
+        /// The checksum of an archive that follows; without it the world is sent.
+        restore: Option<String>,
+    },
     /// Listens on the ports of maps that are off, until the session closes. Sends a JSON line for
     /// what happens: `{"open":[ids]}`, `{"knock":id}` when someone joins, `{"closed":id}`.
     ArkDoors {

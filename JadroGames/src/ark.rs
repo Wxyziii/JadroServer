@@ -157,6 +157,10 @@ pub struct Live {
     /// Maps on their way up, and how the last start of each ended.
     pub(crate) starting: HashMap<String, Starting>,
     pub(crate) outcome: HashMap<String, (i64, Outcome)>,
+    /// Maps whose world is being read for a backup.
+    pub(crate) saving: std::collections::HashSet<String>,
+    /// Why a map's last backup failed, if it did.
+    pub(crate) backup_trouble: HashMap<String, Option<String>>,
     /// When someone last tried to join a map that was off.
     pub(crate) woken: HashMap<String, Instant>,
     /// Since when nobody has been on a map.
@@ -427,6 +431,16 @@ impl Games {
         )
     }
 
+    /// Seconds since its container started.
+    pub(crate) fn up_for(&self, map: &Map) -> i64 {
+        let live = lock(&self.ark);
+        let started = live
+            .rows
+            .get(&map.id)
+            .and_then(|r| r["started_at"].as_i64());
+        started.map_or(0, |at| now() - at)
+    }
+
     /// Its machine has answered and the map isn't running there.
     pub(crate) fn map_known_off(&self, map: &Map) -> bool {
         let live = lock(&self.ark);
@@ -444,7 +458,7 @@ impl Games {
             .is_some_and(|row| row["state"] == "running")
     }
 
-    fn claim_map(&self, id: &str, doing: &'static str) -> Reply<MapBusy> {
+    pub(crate) fn claim_map(&self, id: &str, doing: &'static str) -> Reply<MapBusy> {
         let mut live = lock(&self.ark);
         if let Some(doing) = live.busy.get(id) {
             return Err(Fault::conflict(format!("The map is busy ({doing})")));
@@ -554,6 +568,7 @@ impl Games {
         if lock(&self.ark).is_installing(&map.machine, "game") {
             return Err(Fault::conflict("ARK is being updated on this machine"));
         }
+        self.world_free(id).await?;
         let cluster = self.cluster(&map.cluster).await?;
         let work = async {
             let machine = self.machine_doc(&map.machine).await?;
@@ -614,6 +629,15 @@ impl Games {
 
     /// Saves the world, then lets the game quit by itself.
     pub(crate) async fn stop_map(&self, id: &str, kill: bool) -> Reply<()> {
+        self.stop_only(id, kill).await?;
+        if !kill {
+            self.back_up_stopped(self.ark_map(id).await?);
+        }
+        Ok(())
+    }
+
+    /// Without the backup, for a map that starts again at once.
+    async fn stop_only(&self, id: &str, kill: bool) -> Reply<()> {
         let _busy = self.claim_map(id, "stopping")?;
         let map = self
             .change_map(id, |m| {
@@ -1243,7 +1267,7 @@ impl Drop for MapBusy {
 type Answer = Reply<Json<Value>>;
 
 pub fn routes<S: Clone + Send + Sync + 'static>(games: Games) -> Router<S> {
-    crate::ark_setup::routes(Router::new())
+    crate::ark_backups::routes(crate::ark_setup::routes(Router::new()))
         .route("/v1/games/ark", get(overview))
         .route("/v1/games/ark/clusters", post(create_cluster))
         .route(
@@ -1806,6 +1830,9 @@ async fn remove_map(
         .execute(&games.jobs.db)
         .await?;
     lock(&games.ark).rows.remove(&id);
+    if data {
+        games.drop_backups(&id).await?;
+    }
     games
         .record(
             &actor,
@@ -1861,7 +1888,7 @@ async fn act(
             "start" => me.start_map(&id).await,
             "stop" => me.stop_map(&id, false).await,
             "kill" => me.stop_map(&id, true).await,
-            _ => match me.stop_map(&id, false).await {
+            _ => match me.stop_only(&id, false).await {
                 Ok(()) => me.start_map(&id).await,
                 Err(fault) => Err(fault),
             },

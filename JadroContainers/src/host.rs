@@ -171,6 +171,7 @@ impl Inner {
                 | Arks
                 | ArkLogs { .. }
                 | ArkDoors { .. }
+                | ArkWorld { .. }
                 | ArkRcon { .. }
                 | ArkClusterFiles { .. }
         );

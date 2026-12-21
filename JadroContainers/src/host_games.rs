@@ -138,6 +138,7 @@ impl Games {
                 | Call::Arks
                 | Call::ArkLogs { .. }
                 | Call::ArkDoors { .. }
+                | Call::ArkWorld { .. }
                 | Call::ArkRcon { .. }
                 | Call::ArkClusterFiles { .. }
         ) {
