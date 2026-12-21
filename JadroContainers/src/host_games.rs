@@ -74,6 +74,32 @@ impl Games {
         }))
     }
 
+    pub(crate) fn address(&self, network: &str) -> Option<IpAddr> {
+        self.networks.get(network).copied()
+    }
+
+    /// Minecraft servers and ARK maps share the machine's memory for games.
+    pub(crate) async fn check_memory(
+        &self,
+        engine: &Engine,
+        bytes: u64,
+        besides: &str,
+    ) -> Reply<()> {
+        let mut all = rows(engine).await?;
+        all.extend(crate::host_ark::rows(engine).await?);
+        let others: u64 = all
+            .iter()
+            .filter(|row| row["Name"].as_str().map(|n| n.trim_start_matches('/')) != Some(besides))
+            .filter_map(|row| row["HostConfig"]["Memory"].as_u64())
+            .sum();
+        if others + bytes > self.memory_mb << 20 {
+            return Err(Fault::conflict(
+                "The machine doesn't have that much memory left for games",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn offer(&self) -> Value {
         json!({"memory_mb":self.memory_mb,"networks":self.networks})
     }
@@ -85,6 +111,18 @@ impl Games {
         session: &mut Session,
     ) -> Reply<()> {
         let engine = &host.engine;
+        if matches!(
+            call,
+            Call::ArkImage
+                | Call::ArkInstall { .. }
+                | Call::ArkCreate { .. }
+                | Call::ArkAction { .. }
+                | Call::ArkDelete { .. }
+                | Call::Arks
+                | Call::ArkRcon { .. }
+        ) {
+            return crate::host_ark::perform(self, host, call, session).await;
+        }
         let id = match &call {
             Call::GameCreate { game } => Some(&game.id),
             Call::GameDelete { id, .. }
@@ -153,16 +191,8 @@ impl Games {
             }
             engine.delete(&format!("/containers/{name}")).await?;
         }
-        let others: u64 = rows(engine)
-            .await?
-            .iter()
-            .filter_map(|row| row["HostConfig"]["Memory"].as_u64())
-            .sum();
-        if others + (game.memory_mb << 20) > self.memory_mb << 20 {
-            return Err(Fault::conflict(
-                "The machine doesn't have that much memory left for games",
-            ));
-        }
+        self.check_memory(engine, game.memory_mb << 20, &name)
+            .await?;
         let labels = json!({"org.jadro.game": game.id});
         // Rootless Docker forwards every published address to the same address inside its own
         // namespace, so one port can be published on one address only.

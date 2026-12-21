@@ -178,6 +178,51 @@ pub enum Call {
         image: String,
         file: FileCall,
     },
+    /// The base image ARK maps and their installer run on, with its digest.
+    ArkImage,
+    /// Installs or updates the machine's one copy of ARK: Survival Evolved with SteamCMD.
+    ArkInstall {
+        image: String,
+    },
+    ArkCreate {
+        map: ArkSpec,
+    },
+    ArkAction {
+        id: String,
+        action: String,
+    },
+    ArkDelete {
+        id: String,
+        data: bool,
+    },
+    Arks,
+    /// One RCON command to a running map, over its port on the machine's loopback address.
+    ArkRcon {
+        id: String,
+        password: String,
+        command: String,
+    },
+}
+
+/// One ARK map. It uses four ports from `port`: game, raw socket and query over UDP on the
+/// chosen network, and RCON over TCP on loopback only.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ArkSpec {
+    pub id: String,
+    pub image: String,
+    /// The map's name in the game, such as `TheIsland`.
+    pub map: String,
+    /// The name in the server list.
+    pub session: String,
+    pub port: u16,
+    pub network: String,
+    pub memory_mb: u64,
+    /// Maps with the same cluster key and cluster volume pass characters, creatures and items.
+    pub cluster: String,
+    pub max_players: u32,
+    pub rcon_password: String,
+    /// Steam IDs allowed to join; nobody else can.
+    pub allowed: Vec<String>,
 }
 
 /// Work in a game's own folder. Paths are relative to it and checked on both sides.
@@ -312,6 +357,78 @@ pub fn valid_path(path: &str) -> bool {
                 .split('/')
                 .all(|part| !part.is_empty() && part != "." && part != ".." && part.len() <= 255))
 }
+/// The maps of ARK: Survival Evolved that come with the game.
+pub const ARK_MAPS: [&str; 12] = [
+    "TheIsland",
+    "TheCenter",
+    "ScorchedEarth_P",
+    "Ragnarok",
+    "Aberration_P",
+    "Extinction",
+    "Valguero_P",
+    "Genesis",
+    "CrystalIsles",
+    "Gen2",
+    "LostIsland",
+    "Fjordur",
+];
+
+/// A 17-digit SteamID64.
+pub fn valid_steam_id(id: &str) -> bool {
+    id.len() == 17 && id.starts_with("7656119") && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+impl ArkSpec {
+    /// The first thing that can't be accepted, as a sentence.
+    pub fn problem(&self) -> Option<&'static str> {
+        let plain = |text: &str, most: usize| {
+            !text.is_empty()
+                && text.len() <= most
+                && text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || " _-".contains(c))
+        };
+        if !valid_game(&self.id) {
+            return Some("The map's id is invalid");
+        }
+        if !ARK_MAPS.contains(&self.map.as_str()) {
+            return Some("Choose one of ARK's maps");
+        }
+        if !plain(&self.session, 63) {
+            return Some("The server name may use letters, digits, spaces, _ and -");
+        }
+        if !(1024..=65530).contains(&self.port) {
+            return Some("The port must be between 1024 and 65530");
+        }
+        if !(4096..=32768).contains(&self.memory_mb) {
+            return Some("An ARK map needs between 4 and 32 GB of memory");
+        }
+        if !(8..=64).contains(&self.cluster.len())
+            || !self.cluster.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            return Some("The cluster key is invalid");
+        }
+        if !(1..=127).contains(&self.max_players) {
+            return Some("Between 1 and 127 players can join a map");
+        }
+        if !(16..=64).contains(&self.rcon_password.len())
+            || !self
+                .rcon_password
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric())
+        {
+            return Some("The RCON password is invalid");
+        }
+        if self.allowed.is_empty()
+            || self.allowed.len() > 500
+            || !self.allowed.iter().all(|id| valid_steam_id(id))
+        {
+            return Some("Allow at least one player by Steam ID");
+        }
+        None
+    }
+}
+
 pub fn valid_game(id: &str) -> bool {
     (4..=40).contains(&id.len())
         && id
