@@ -127,6 +127,8 @@ impl Games {
             call,
             Call::ArkImage
                 | Call::ArkInstall { .. }
+                | Call::ArkMods { .. }
+                | Call::ArkConfig { .. }
                 | Call::ArkCreate { .. }
                 | Call::ArkAction { .. }
                 | Call::ArkDelete { .. }
@@ -725,11 +727,41 @@ pub(crate) async fn run_script(
     for mount in mounts {
         arguments.extend(["--mount", mount.as_str()]);
     }
-    let body = format!("set -eu\nset -o pipefail 2>/dev/null || true\n{body}");
+    let body = strict(body);
     arguments.extend(["--entrypoint=/bin/sh", image, "-c", &body, "jadro"]);
     arguments.extend(values.iter().map(String::as_str));
+    run_with(engine, &arguments, input, session).await
+}
+
+/// Stops at the first failure. Some shells don't know `pipefail`, and an unknown option ends a
+/// script on the spot, `|| true` or not, so it is tried in a shell of its own first.
+fn strict(body: &str) -> String {
+    format!("set -eu\nif (set -o pipefail) 2>/dev/null; then set -o pipefail; fi\n{body}")
+}
+
+/// As `run_script`, inside a container that already runs: much cheaper for work every few seconds.
+pub(crate) async fn exec_script(
+    engine: &Engine,
+    container: &str,
+    body: &str,
+    values: &[String],
+    input: bool,
+    session: &mut Session,
+) -> Reply<()> {
+    let body = strict(body);
+    let mut arguments = vec!["exec", "-i", container, "/bin/sh", "-c", &body, "jadro"];
+    arguments.extend(values.iter().map(String::as_str));
+    run_with(engine, &arguments, input, session).await
+}
+
+async fn run_with(
+    engine: &Engine,
+    arguments: &[&str],
+    input: bool,
+    session: &mut Session,
+) -> Reply<()> {
     let mut child = engine
-        .cli(&arguments)
+        .cli(arguments)
         .stdin(Stdio::piped())
         .spawn()
         .map_err(|_| no_cli())?;

@@ -12,7 +12,7 @@ use std::{
 };
 use tokio::io::AsyncWriteExt;
 
-const HOSTS: [&str; 24] = [
+const HOSTS: [&str; 27] = [
     "piston-meta.mojang.com",
     "piston-data.mojang.com",
     "launcher.mojang.com",
@@ -37,6 +37,9 @@ const HOSTS: [&str; 24] = [
     "gitlab.com",
     "maven.fabricmc.net",
     "maven.creeperhost.net",
+    "api.steampowered.com",
+    "steamcommunity.com",
+    "images.steamusercontent.com",
 ];
 pub const LARGEST: u64 = 2 << 30;
 const JSON: u64 = 32 << 20;
@@ -200,6 +203,46 @@ impl Web {
         Ok(String::from_utf8_lossy(&data).trim().to_owned())
     }
 
+    /// A web page, for a site without an open API.
+    pub async fn page(&self, url: &str, limit: u64) -> Reply<String> {
+        let (host, request) = self.request(Method::GET, url)?;
+        let data = self.fetch(&host, request, limit).await?;
+        Ok(String::from_utf8_lossy(&data).into_owned())
+    }
+
+    /// Posts a form and remembers the JSON answer for a few minutes.
+    pub async fn form(&self, url: &str, fields: &[(String, String)]) -> Reply<Value> {
+        let body = fields
+            .iter()
+            .map(|(k, v)| format!("{}={}", encode(k), encode(v)))
+            .collect::<Vec<_>>()
+            .join("&");
+        let name = format!("{url} {}", hex::encode(sha2::Sha256::digest(&body)));
+        let known = {
+            let answers = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+            answers
+                .get(&name)
+                .filter(|a| a.0.elapsed() < Duration::from_secs(300))
+                .map(|a| a.1.clone())
+        };
+        if let Some(value) = known {
+            return Ok(value);
+        }
+        let (host, request) = self.request(Method::POST, url)?;
+        let request = request
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(body);
+        let data = self.fetch(&host, request, JSON).await?;
+        let value: Value = serde_json::from_slice(&data)
+            .map_err(|_| Fault::new(502, format!("{host}'s answer is invalid")))?;
+        let mut answers = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+        if answers.len() > 400 {
+            answers.clear();
+        }
+        answers.insert(name, (Instant::now(), value.clone()));
+        Ok(value)
+    }
+
     pub async fn post(&self, url: &str, body: &Value) -> Reply<Value> {
         let (host, request) = self.request(Method::POST, url)?;
         let data = self.fetch(&host, request.json(body), JSON).await?;
@@ -345,6 +388,7 @@ impl Web {
         let Some(url) = url.filter(|u| {
             u.starts_with("https://cdn.modrinth.com/")
                 || u.starts_with("https://media.forgecdn.net/")
+                || u.starts_with("https://images.steamusercontent.com/")
         }) else {
             return Value::Null;
         };

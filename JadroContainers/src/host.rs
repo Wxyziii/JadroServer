@@ -163,6 +163,8 @@ impl Inner {
                 | GameFiles { .. }
                 | ArkImage
                 | ArkInstall { .. }
+                | ArkMods { .. }
+                | ArkConfig { .. }
                 | ArkCreate { .. }
                 | ArkAction { .. }
                 | ArkDelete { .. }

@@ -184,6 +184,17 @@ pub enum Call {
     ArkInstall {
         image: String,
     },
+    /// Downloads Workshop mods into the machine's copy of the game, replacing older ones.
+    ArkMods {
+        image: String,
+        mods: Vec<u64>,
+    },
+    /// A map's two configuration files.
+    ArkConfig {
+        id: String,
+        image: String,
+        file: ArkConfigFile,
+    },
     ArkCreate {
         map: ArkSpec,
     },
@@ -230,6 +241,24 @@ pub enum ArkFile {
     },
 }
 
+pub const MOST_MODS: usize = 100;
+
+/// The files a map reads its rules from.
+pub const ARK_CONFIGS: [&str; 2] = ["GameUserSettings.ini", "Game.ini"];
+
+/// Work on a map's configuration. The game rewrites its files while it runs and when it stops,
+/// so a wanted version is kept beside each one and put in its place when the map starts.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "do", rename_all = "kebab-case")]
+pub enum ArkConfigFile {
+    /// One line per file: name, locked (0/1), waiting for a start (0/1) and its text in base64.
+    Read,
+    /// Receives the wanted version.
+    Write { name: String, sha512: String },
+    /// A locked file is read-only for the game and put back at every start.
+    Lock { name: String, locked: bool },
+}
+
 /// One ARK map. It uses four ports from `port`: game, raw socket and query over UDP on the
 /// chosen network, and RCON over TCP on loopback only.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -252,6 +281,9 @@ pub struct ArkSpec {
     /// Steam IDs that are admins in the game, without the admin password.
     #[serde(default)]
     pub admins: Vec<String>,
+    /// Workshop mods in the order the game loads them.
+    #[serde(default)]
+    pub mods: Vec<u64>,
 }
 
 /// Work in a game's own folder. Paths are relative to it and checked on both sides.
@@ -456,6 +488,9 @@ impl ArkSpec {
         }
         if self.admins.len() > 500 || !self.admins.iter().all(|id| valid_steam_id(id)) {
             return Some("An admin's Steam ID is invalid");
+        }
+        if self.mods.len() > MOST_MODS || self.mods.contains(&0) {
+            return Some("The list of mods is invalid");
         }
         None
     }

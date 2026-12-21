@@ -7,7 +7,9 @@
 //! Agent talks to it.
 
 use crate::{
-    contract::{ArkFile, ArkSpec, Call, valid_game, valid_path},
+    contract::{
+        ARK_CONFIGS, ArkConfigFile, ArkFile, ArkSpec, Call, MOST_MODS, valid_game, valid_path,
+    },
     engine::Engine,
     host::Inner,
     host_games::Games,
@@ -35,6 +37,19 @@ ln -sf /ark/ShooterGame/Binaries/Linux/steamclient.so "$HOME/.steam/sdk64/steamc
 printf '%s\n' $JADRO_ALLOWED > /ark/ShooterGame/Binaries/Linux/PlayersExclusiveJoinList.txt
 # Players listed here are admins in the game without the admin password (cheat fly, and so on).
 printf '%s\n' $JADRO_ADMINS > /ark/ShooterGame/Saved/AllowedCheaterSteamIDs.txt
+# The wanted configuration, over whatever the game wrote last time. A locked file stays wanted and
+# is read-only, so the game keeps values it would otherwise change back.
+mkdir -p /ark/ShooterGame/Saved/Config/LinuxServer && cd /ark/ShooterGame/Saved/Config/LinuxServer
+for file in GameUserSettings.ini Game.ini; do
+    if [ -f "$file.jadro" ]; then
+        rm -f "$file"
+        cp "$file.jadro" "$file"
+        [ -e "$file.jadro-locked" ] || rm -f "$file.jadro"
+    fi
+    if [ -f "$file" ]; then
+        if [ -e "$file.jadro-locked" ]; then chmod 444 "$file"; else chmod 644 "$file"; fi
+    fi
+done
 cd /ark/ShooterGame/Binaries/Linux
 exec ./ShooterGameServer "$@"
 "#;
@@ -62,6 +77,32 @@ tail -n 20 /tmp/steamcmd.log
 exit 1
 "#;
 
+/// Downloads mods with SteamCMD beside the game, then unpacks them into it. The download is
+/// deleted again: SteamCMD would otherwise keep a second copy of every mod.
+const MODS: &str = r#"
+set -eu
+export DEBIAN_FRONTEND=noninteractive
+dpkg --add-architecture i386
+apt-get update -qq >/dev/null
+apt-get install -y -qq --no-install-recommends lib32gcc-s1 ca-certificates curl python3 >/dev/null
+work=/ark/.jadro-workshop
+trap 'rm -rf "$work"' EXIT
+rm -rf "$work" && mkdir -p "$work" /tmp/steamcmd && cd /tmp/steamcmd
+curl -sSfL https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz | tar -xz
+unpacker=$1; shift
+for try in 1 2 3; do
+    items=""; missing=0
+    for id in "$@"; do
+        [ -d "$work/steamapps/workshop/content/346110/$id" ] || { items="$items +workshop_download_item 346110 $id"; missing=1; }
+    done
+    [ "$missing" = 1 ] || break
+    ./steamcmd.sh +force_install_dir "$work" +login anonymous $items +quit > /tmp/steamcmd.log 2>&1 || true
+done
+python3 -I -c "$unpacker" "$work/steamapps/workshop/content/346110" /ark/ShooterGame/Content/Mods "$@"
+chown -R 65532:65532 /ark/ShooterGame/Content/Mods
+"#;
+const UNPACK: &str = include_str!("ark_mods.py");
+
 pub(crate) async fn perform(
     games: &Games,
     host: &Inner,
@@ -71,9 +112,10 @@ pub(crate) async fn perform(
     let engine = &host.engine;
     let id = match &call {
         Call::ArkCreate { map } => Some(&map.id),
-        Call::ArkAction { id, .. } | Call::ArkDelete { id, .. } | Call::ArkRcon { id, .. } => {
-            Some(id)
-        }
+        Call::ArkAction { id, .. }
+        | Call::ArkDelete { id, .. }
+        | Call::ArkRcon { id, .. }
+        | Call::ArkConfig { id, .. } => Some(id),
         _ => None,
     };
     if id.is_some_and(|id| !valid_game(id)) {
@@ -82,6 +124,10 @@ pub(crate) async fn perform(
     let value = match call {
         Call::ArkImage => image(engine).await?,
         Call::ArkInstall { image } => install(engine, &image).await?,
+        Call::ArkMods { image, mods } => install_mods(engine, &image, &mods).await?,
+        Call::ArkConfig { id, image, file } => {
+            return config(engine, &id, &image, file, session).await;
+        }
         Call::ArkCreate { map } => create(games, engine, &map).await?,
         Call::ArkAction { id, action } => {
             if action == "start" {
@@ -147,6 +193,35 @@ async fn volume(engine: &Engine, name: &str, labels: &Value) -> Reply<()> {
     Ok(())
 }
 
+/// A container that runs SteamCMD as root with the game's copy at /ark; a script follows.
+fn installer<'a>(mount: &'a str, image: &'a str) -> Vec<&'a str> {
+    vec![
+        "run",
+        "--rm",
+        "--cap-drop=ALL",
+        "--cap-add=CHOWN",
+        "--cap-add=DAC_OVERRIDE",
+        "--cap-add=FOWNER",
+        "--cap-add=SETUID",
+        "--cap-add=SETGID",
+        "--security-opt=no-new-privileges",
+        "--user=0:0",
+        "--tmpfs=/tmp:rw,exec,size=1g",
+        "--memory=2g",
+        "--memory-swap=2g",
+        "--pids-limit=256",
+        // Rootless Docker hands out a huge open-file limit, and SteamCMD then spins at
+        // full CPU closing every possible descriptor instead of downloading.
+        "--ulimit=nofile=4096:4096",
+        "--label=org.jadro.ark=installer",
+        "--mount",
+        mount,
+        "--entrypoint=/bin/sh",
+        image,
+        "-c",
+    ]
+}
+
 /// Installs or updates the game. Maps must be stopped: they run from this copy.
 async fn install(engine: &Engine, image: &str) -> Reply<Value> {
     if !official(image) {
@@ -161,42 +236,142 @@ async fn install(engine: &Engine, image: &str) -> Reply<Value> {
     }
     volume(engine, GAME, &json!({"org.jadro.ark": "game"})).await?;
     let mount = format!("type=volume,src={GAME},dst=/ark");
+    let mut arguments = installer(&mount, image);
+    arguments.extend([INSTALL, "install", APP]);
     let output = engine
-        .run(
-            &[
-                "run",
-                "--rm",
-                "--cap-drop=ALL",
-                "--cap-add=CHOWN",
-                "--cap-add=DAC_OVERRIDE",
-                "--cap-add=FOWNER",
-                "--cap-add=SETUID",
-                "--cap-add=SETGID",
-                "--security-opt=no-new-privileges",
-                "--user=0:0",
-                "--tmpfs=/tmp:rw,exec,size=1g",
-                "--memory=2g",
-                "--memory-swap=2g",
-                "--pids-limit=256",
-                // Rootless Docker hands out a huge open-file limit, and SteamCMD then spins at
-                // full CPU closing every possible descriptor instead of downloading.
-                "--ulimit=nofile=4096:4096",
-                "--label=org.jadro.ark=installer",
-                "--mount",
-                &mount,
-                "--entrypoint=/bin/sh",
-                image,
-                "-c",
-                INSTALL,
-                "install",
-                APP,
-            ],
-            None,
-            64 * 1024,
-            Duration::from_secs(4 * 3600),
-        )
+        .run(&arguments, None, 64 * 1024, Duration::from_secs(4 * 3600))
         .await?;
     Ok(json!({"log": String::from_utf8_lossy(&output).trim()}))
+}
+
+/// Makes volumes and hands new ones, which belong to root, to the user the game runs as.
+async fn prepare(engine: &Engine, image: &str, volumes: &[(&String, &Value)]) -> Reply<()> {
+    let mut mounts = Vec::new();
+    let mut folders = Vec::new();
+    for (index, (name, labels)) in volumes.iter().enumerate() {
+        volume(engine, name, labels).await?;
+        mounts.push(format!("type=volume,src={name},dst=/v{index}"));
+        folders.push(format!("/v{index}"));
+    }
+    let mut arguments = vec![
+        "run",
+        "--rm",
+        "--network=none",
+        "--cap-drop=ALL",
+        "--cap-add=CHOWN",
+        "--security-opt=no-new-privileges",
+        "--read-only",
+        "--user=0:0",
+    ];
+    for mount in &mounts {
+        arguments.extend(["--mount", mount.as_str()]);
+    }
+    arguments.extend(["--entrypoint=chown", image, USER]);
+    arguments.extend(folders.iter().map(String::as_str));
+    engine
+        .run(&arguments, None, 4096, Duration::from_secs(30))
+        .await?;
+    Ok(())
+}
+
+/// What the unpacker said about each mod.
+fn mod_results(text: &str) -> (Vec<u64>, Vec<(u64, String)>) {
+    let (mut done, mut failed) = (Vec::new(), Vec::new());
+    for line in text.lines() {
+        let mut parts = line.splitn(3, ' ');
+        match (parts.next(), parts.next().and_then(|id| id.parse().ok())) {
+            (Some("ok"), Some(id)) => done.push(id),
+            (Some("failed"), Some(id)) => {
+                failed.push((id, parts.next().unwrap_or("it failed").to_owned()));
+            }
+            _ => {}
+        }
+    }
+    (done, failed)
+}
+
+async fn install_mods(engine: &Engine, image: &str, mods: &[u64]) -> Reply<Value> {
+    if !official(image) {
+        return Err(Fault::invalid("The installer's image is invalid"));
+    }
+    if mods.is_empty() || mods.len() > MOST_MODS {
+        return Err(Fault::invalid("The list of mods is invalid"));
+    }
+    if engine.get(&format!("/volumes/{GAME}")).await.is_err() {
+        return Err(Fault::conflict("Install ARK on this machine first"));
+    }
+    let mount = format!("type=volume,src={GAME},dst=/ark");
+    let ids: Vec<String> = mods.iter().map(u64::to_string).collect();
+    let mut arguments = installer(&mount, image);
+    arguments.extend([MODS, "mods", UNPACK]);
+    arguments.extend(ids.iter().map(String::as_str));
+    let output = engine
+        .run(&arguments, None, 64 * 1024, Duration::from_secs(2 * 3600))
+        .await?;
+    let (done, failed) = mod_results(&String::from_utf8_lossy(&output));
+    Ok(json!({"installed": done, "failed": failed}))
+}
+
+/// Scripts for a map's configuration folder.
+fn config_script(file: &ArkConfigFile) -> Option<(&'static str, Vec<String>, bool)> {
+    let known = |name: &str| ARK_CONFIGS.contains(&name).then(|| name.to_owned());
+    Some(match file {
+        ArkConfigFile::Read => (
+            r#"cd /saved/Config/LinuxServer 2>/dev/null || cd /
+for file in GameUserSettings.ini Game.ini; do
+    locked=0; waiting=0; from="$file"
+    if [ -e "$file.jadro-locked" ]; then locked=1; fi
+    if [ -f "$file.jadro" ]; then from="$file.jadro"; cmp -s "$file.jadro" "$file" || waiting=1; fi
+    printf '%s\t%s\t%s\t' "$file" "$locked" "$waiting"
+    if [ -f "$from" ]; then head -c 1048576 -- "$from" | base64 -w0; fi
+    echo
+done"#,
+            vec![],
+            false,
+        ),
+        ArkConfigFile::Write { name, sha512 } => (
+            r#"mkdir -p /saved/Config/LinuxServer; cd /saved/Config/LinuxServer
+part="$1.jadro-part"; cat > "$part" || { rm -f "$part"; exit 47; }
+if [ "$(sha512sum < "$part" | cut -d' ' -f1)" != "$2" ]; then rm -f "$part"; exit 45; fi
+mv -f "$part" "$1.jadro""#,
+            vec![known(name)?, sha512.clone()],
+            true,
+        ),
+        ArkConfigFile::Lock { name, locked } => (
+            r#"mkdir -p /saved/Config/LinuxServer; cd /saved/Config/LinuxServer
+if [ "$2" = 1 ]; then
+    [ -f "$1.jadro" ] || { [ ! -f "$1" ] || cp "$1" "$1.jadro"; }
+    : > "$1.jadro-locked"
+    [ ! -f "$1" ] || chmod 444 "$1"
+else
+    rm -f "$1.jadro-locked"
+    [ ! -f "$1" ] || chmod 644 "$1"
+    if cmp -s "$1.jadro" "$1"; then rm -f "$1.jadro"; fi
+fi"#,
+            vec![known(name)?, u8::from(*locked).to_string()],
+            false,
+        ),
+    })
+}
+
+async fn config(
+    engine: &Engine,
+    id: &str,
+    image: &str,
+    file: ArkConfigFile,
+    session: &mut Session,
+) -> Reply<()> {
+    if !official(image) {
+        return Err(Fault::invalid("The image is invalid"));
+    }
+    let (body, values, input) = config_script(&file).ok_or_else(Fault::missing)?;
+    let saved = format!("{}-saved", container(id));
+    // A map that hasn't started yet has no folder; its settings can be chosen all the same.
+    if engine.get(&format!("/volumes/{saved}")).await.is_err() {
+        prepare(engine, image, &[(&saved, &json!({"org.jadro.ark": id}))]).await?;
+    }
+    let mounts = [format!("type=volume,src={saved},dst=/saved")];
+    crate::host_games::run_script(engine, image, &mounts, body, &values, input, session).await
 }
 
 async fn create(games: &Games, engine: &Engine, map: &ArkSpec) -> Reply<Value> {
@@ -225,53 +400,26 @@ async fn create(games: &Games, engine: &Engine, map: &ArkSpec) -> Reply<Value> {
     let labels = json!({"org.jadro.ark": map.id, "org.jadro.ark.cluster": map.cluster});
     let saved = format!("{name}-saved");
     let cluster = format!("jadro-ark-cluster-{}", map.cluster);
-    volume(engine, &saved, &labels).await?;
-    volume(
+    let shared = json!({"org.jadro.ark": format!("cluster-{}", map.cluster)});
+    prepare(
         engine,
-        &cluster,
-        &json!({"org.jadro.ark": format!("cluster-{}", map.cluster)}),
+        &map.image,
+        &[(&saved, &labels), (&cluster, &shared)],
     )
     .await?;
-    // New volumes belong to root; hand them to the user the game runs as.
-    let mounts = [
-        format!("type=volume,src={saved},dst=/saved"),
-        format!("type=volume,src={cluster},dst=/cluster"),
-    ];
-    engine
-        .run(
-            &[
-                "run",
-                "--rm",
-                "--network=none",
-                "--cap-drop=ALL",
-                "--cap-add=CHOWN",
-                "--security-opt=no-new-privileges",
-                "--read-only",
-                "--user=0:0",
-                "--mount",
-                &mounts[0],
-                "--mount",
-                &mounts[1],
-                "--entrypoint=chown",
-                &map.image,
-                USER,
-                "/saved",
-                "/cluster",
-            ],
-            None,
-            4096,
-            Duration::from_secs(30),
-        )
-        .await?;
     if engine.get(&format!("/networks/{NETWORK}")).await.is_err() {
         let body = json!({"Name":NETWORK,"Driver":"bridge","Labels":{"org.jadro.ark":"network"}});
         engine.post("/networks/create", Some(&body)).await?;
     }
     let (game, raw, query, rcon) = (map.port, map.port + 1, map.port + 2, map.port + 3);
-    let options = format!(
+    let mut options = format!(
         "{}?listen?SessionName={}?Port={game}?QueryPort={query}?MaxPlayers={}?RCONEnabled=True?RCONPort={rcon}?ServerAdminPassword={}",
         map.map, map.session, map.max_players, map.rcon_password,
     );
+    if !map.mods.is_empty() {
+        let ids: Vec<String> = map.mods.iter().map(u64::to_string).collect();
+        options.push_str(&format!("?GameModIds={}", ids.join(",")));
+    }
     let cluster_flag = format!("-clusterid={}", map.cluster);
     let udp = |port: u16| json!([{"HostIp": address.to_string(), "HostPort": port.to_string()}]);
     let body = json!({
@@ -458,15 +606,19 @@ async fn cluster_files(
     }
     let volume = format!("jadro-ark-cluster-{cluster}");
     if engine.get(&format!("/volumes/{volume}")).await.is_err() {
-        // No map of this cluster has run here yet: nothing to list, nowhere to write.
-        return match file {
-            ArkFile::List | ArkFile::Remove { .. } => session.send(b"").await,
-            _ => Err(Fault::conflict(
-                "No map of this cluster has run on this machine yet",
-            )),
-        };
+        // No map of this cluster has been set up here. An empty list would look like everything
+        // had been deleted.
+        return Err(Fault::missing());
     }
     let (body, values, input) = cluster_script(&file).ok_or_else(Fault::missing)?;
+    // A running map of the cluster has the folder at the same place.
+    let running = rows(engine).await?.into_iter().find(|row| {
+        row["State"]["Running"] == true
+            && row["Config"]["Labels"]["org.jadro.ark.cluster"] == json!(cluster)
+    });
+    if let Some(id) = running.as_ref().and_then(|row| row["Id"].as_str()) {
+        return crate::host_games::exec_script(engine, id, body, &values, input, session).await;
+    }
     let mounts = [format!("type=volume,src={volume},dst=/cluster")];
     crate::host_games::run_script(engine, image, &mounts, body, &values, input, session).await
 }
@@ -565,6 +717,7 @@ mod tests {
             rcon_password: "0123456789abcdef".into(),
             allowed: vec!["76561198000000001".into()],
             admins: vec!["76561198000000002".into()],
+            mods: vec![1404697612],
         }
     }
 
@@ -613,6 +766,31 @@ mod tests {
         assert!(!official("ubuntu@sha256:0123abcd"));
         assert!(!official("ubuntu:24.04"));
         assert!(!official("evil/ubuntu@sha256:0123"));
+    }
+
+    #[test]
+    fn reads_what_the_unpacker_says() {
+        let (done, failed) =
+            mod_results("noise\nok 731604991\nfailed 999 this isn't a mod\nok x\n");
+        assert_eq!(done, [731604991]);
+        assert_eq!(failed, [(999, "this isn't a mod".to_owned())]);
+    }
+
+    #[test]
+    fn only_the_two_configuration_files() {
+        let write = |name: &str| ArkConfigFile::Write {
+            name: name.into(),
+            sha512: "a".repeat(128),
+        };
+        assert!(config_script(&write("Game.ini")).is_some());
+        assert!(config_script(&write("../Game.ini")).is_none());
+        assert!(
+            config_script(&ArkConfigFile::Lock {
+                name: "x.ini".into(),
+                locked: true
+            })
+            .is_none()
+        );
     }
 
     #[test]

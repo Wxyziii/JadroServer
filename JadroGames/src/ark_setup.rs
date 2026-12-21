@@ -1,0 +1,969 @@
+//! What an ARK map is played with: Workshop mods, configuration files and presets.
+//!
+//! Mods belong to a cluster, because a character can only travel between maps with the same ones;
+//! each machine downloads them once for all its maps. Configuration belongs to a map. The game
+//! writes its files again while it runs and when it stops, so Jadro keeps the wanted version
+//! beside them and the Agent puts it in place at every start. A locked file is also read-only.
+
+use crate::{
+    Games,
+    ark::{Cluster, Map},
+    ark_ini::{self as ini, FILES, IN_MODE, IN_SERVER, Ini, Kind, READY},
+    lock,
+    transfer::sha512,
+};
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    routing::{delete, get, post, put},
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use jadro_containers::contract::{ArkConfigFile, Call, MOST_MODS};
+use jadro_link::{Fault, Reply};
+use serde::Deserialize;
+use serde_json::{Map as Object, Value, json};
+use std::{
+    collections::{BTreeMap, HashMap},
+    time::Duration,
+};
+
+const LARGEST: usize = 512 * 1024;
+const STEAM: &str = "https://api.steampowered.com/ISteamRemoteStorage";
+/// ARK: Survival Evolved, whose Workshop the mods come from.
+const GAME: u64 = 346110;
+
+/// One of a map's files as it will be at the next start.
+struct File {
+    text: String,
+    locked: bool,
+    waiting: bool,
+}
+
+/// `id`s from what someone pastes: numbers and Workshop addresses, in any mix.
+pub fn mod_ids(text: &str) -> Vec<u64> {
+    let mut ids = Vec::new();
+    for word in text.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+        let number = match word.split_once("id=") {
+            Some((_, rest)) => rest
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .unwrap_or(""),
+            None => word,
+        };
+        if let Ok(id) = number.parse::<u64>()
+            && id > 0
+            && !ids.contains(&id)
+        {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+/// The mods a Workshop search page lists, in its order.
+pub fn listed(page: &str) -> Vec<u64> {
+    let mut ids = Vec::new();
+    for part in page.split("filedetails/?id=").skip(1) {
+        let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+        if let Ok(id) = digits.parse()
+            && !ids.contains(&id)
+        {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+fn number(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
+}
+
+impl Games {
+    // ---- Mods ----
+
+    /// Steam's public details, in the order asked for; what isn't an ARK mod is left out.
+    async fn mod_details(&self, ids: &[u64]) -> Reply<Vec<Value>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let answer = self
+            .web
+            .form(
+                &format!("{STEAM}/GetPublishedFileDetails/v1/"),
+                &form("itemcount", ids),
+            )
+            .await?;
+        let rows = answer["response"]["publishedfiledetails"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        Ok(ids
+            .iter()
+            .filter_map(|id| {
+                rows.iter()
+                    .find(|r| number(&r["publishedfileid"]) == Some(*id))
+            })
+            .filter(|r| {
+                r["result"] == 1 && number(&r["consumer_app_id"]) == Some(GAME) && r["banned"] != 1
+            })
+            .cloned()
+            .collect())
+    }
+
+    fn describe_mod(&self, row: &Value) -> Value {
+        let about: String = row["description"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(400)
+            .collect();
+        let id = number(&row["publishedfileid"]).unwrap_or(0);
+        json!({
+            "id": id.to_string(), "name": row["title"], "summary": plain(&about),
+            "size_bytes": number(&row["file_size"]), "updated_at": number(&row["time_updated"]),
+            "subscribers": number(&row["subscriptions"]), "icon": self.web.icon(row["preview_url"].as_str()),
+            "page": format!("https://steamcommunity.com/sharedfiles/filedetails/?id={id}"),
+        })
+    }
+
+    /// Mods and collections named by `text`, collections opened up.
+    async fn resolve_mods(&self, text: &str) -> Reply<Vec<u64>> {
+        let named = mod_ids(text);
+        if named.is_empty() {
+            return Err(Fault::invalid(
+                "Give a mod's number or its Steam Workshop address",
+            ));
+        }
+        if named.len() > MOST_MODS {
+            return Err(Fault::invalid(format!(
+                "A cluster takes up to {MOST_MODS} mods"
+            )));
+        }
+        let answer = self
+            .web
+            .form(
+                &format!("{STEAM}/GetCollectionDetails/v1/"),
+                &form("collectioncount", &named),
+            )
+            .await?;
+        let rows = answer["response"]["collectiondetails"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let mut ids = Vec::new();
+        for id in named {
+            let children = rows
+                .iter()
+                .find(|r| number(&r["publishedfileid"]) == Some(id))
+                .and_then(|r| r["children"].as_array());
+            match children {
+                Some(children) => ids.extend(
+                    children
+                        .iter()
+                        .filter_map(|c| number(&c["publishedfileid"])),
+                ),
+                None => ids.push(id),
+            }
+        }
+        let found: Vec<u64> = self
+            .mod_details(&ids)
+            .await?
+            .iter()
+            .filter_map(|r| number(&r["publishedfileid"]))
+            .collect();
+        if found.is_empty() {
+            return Err(Fault::invalid("That isn't a mod for ARK: Survival Evolved"));
+        }
+        Ok(found)
+    }
+
+    /// Downloads what the cluster's mods lack on a machine. A newer version waits while a running
+    /// map there uses the mod: its files can't change under it.
+    pub(crate) async fn ensure_mods(&self, machine: &str, cluster: &Cluster) -> Reply<()> {
+        if cluster.doc.mods.is_empty() {
+            return Ok(());
+        }
+        let _turn = self.installer_turn(machine).await?;
+        let mut doc = self.machine_doc(machine).await?;
+        let image = doc
+            .image
+            .clone()
+            .filter(|_| doc.installed)
+            .ok_or_else(|| Fault::conflict("Install ARK on this machine first"))?;
+        let newest: HashMap<u64, i64> = match self.mod_details(&cluster.doc.mods).await {
+            Ok(rows) => rows
+                .iter()
+                .filter_map(|r| {
+                    Some((
+                        number(&r["publishedfileid"])?,
+                        number(&r["time_updated"])? as i64,
+                    ))
+                })
+                .collect(),
+            // Steam being away only matters for mods that aren't here yet.
+            Err(_) => HashMap::new(),
+        };
+        let clusters = self.clusters().await?;
+        let in_use: Vec<u64> = self
+            .ark_maps(None)
+            .await?
+            .iter()
+            .filter(|m| m.machine == machine && self.map_running(m))
+            .filter_map(|m| clusters.iter().find(|c| c.id == m.cluster))
+            .flat_map(|c| c.doc.mods.clone())
+            .collect();
+        let needed: Vec<u64> = cluster
+            .doc
+            .mods
+            .iter()
+            .copied()
+            .filter(|id| match doc.mods.get(id) {
+                None => true,
+                Some(have) => newest.get(id).is_some_and(|new| new > have) && !in_use.contains(id),
+            })
+            .collect();
+        if needed.is_empty() {
+            return Ok(());
+        }
+        #[derive(Deserialize)]
+        struct Done {
+            installed: Vec<u64>,
+            failed: Vec<(u64, String)>,
+        }
+        let done: Done = self
+            .ask_ark(
+                machine,
+                Call::ArkMods {
+                    image,
+                    mods: needed.clone(),
+                },
+                2 * 3600 + 60,
+            )
+            .await?;
+        for id in &done.installed {
+            doc.mods.insert(*id, newest.get(id).copied().unwrap_or(0));
+        }
+        self.set_machine_doc(machine, &doc).await?;
+        // An update that failed leaves the older version, which still works.
+        let missing: Vec<String> = needed
+            .iter()
+            .filter(|id| !doc.mods.contains_key(id))
+            .map(|id| {
+                let why = done
+                    .failed
+                    .iter()
+                    .find(|f| f.0 == *id)
+                    .map_or("Steam didn't send it", |f| &f.1);
+                format!("{id} ({why})")
+            })
+            .collect();
+        if !missing.is_empty() {
+            return Err(Fault::new(
+                502,
+                format!("These mods couldn't be installed: {}", missing.join(", ")),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn describe_mods(&self, cluster: &Cluster) -> Reply<Value> {
+        let ids = &cluster.doc.mods;
+        let (rows, steam) = match self.mod_details(ids).await {
+            Ok(rows) => (rows, true),
+            Err(_) => (Vec::new(), false),
+        };
+        let mut machines: Vec<String> = self
+            .ark_maps(Some(&cluster.id))
+            .await?
+            .into_iter()
+            .map(|m| m.machine)
+            .collect();
+        machines.sort_unstable();
+        machines.dedup();
+        let mut docs = Vec::new();
+        for machine in machines {
+            let doc = self.machine_doc(&machine).await?;
+            let installing = lock(&self.ark).is_installing(&machine, "mods");
+            docs.push((machine, doc, installing));
+        }
+        let items: Vec<Value> = ids
+            .iter()
+            .map(|id| {
+                let row = rows
+                    .iter()
+                    .find(|r| number(&r["publishedfileid"]) == Some(*id));
+                let mut item = row.map_or_else(
+                    || json!({"id": id.to_string(), "name": format!("Mod {id}")}),
+                    |r| self.describe_mod(r),
+                );
+                let newest = row
+                    .and_then(|r| number(&r["time_updated"]))
+                    .map(|t| t as i64);
+                item["gone"] = (steam && row.is_none()).into();
+                item["machines"] = docs
+                    .iter()
+                    .map(|(machine, doc, _)| {
+                        let have = doc.mods.get(id);
+                        json!({"id": machine, "installed": have.is_some(),
+                               "outdated": have.zip(newest).is_some_and(|(have, new)| new > *have)})
+                    })
+                    .collect();
+                item
+            })
+            .collect();
+        Ok(json!({
+            "revision": cluster.revision, "items": items, "steam": steam,
+            "machines": docs.iter().map(|(id, doc, installing)| json!({"id": id, "installing": installing, "detail": doc.mods_detail})).collect::<Vec<_>>(),
+        }))
+    }
+
+    // ---- Configuration ----
+
+    async fn config_call(
+        &self,
+        map: &Map,
+        file: ArkConfigFile,
+        data: Option<&[u8]>,
+    ) -> Reply<Vec<u8>> {
+        let image = self
+            .machine_doc(&map.machine)
+            .await?
+            .image
+            .ok_or_else(|| Fault::conflict("Install ARK on this map's machine first"))?;
+        let call = Call::ArkConfig {
+            id: map.id.clone(),
+            image,
+            file,
+        };
+        let work = async {
+            let mut session = self.hub.open(&map.machine, &call).await?;
+            if let Some(data) = data {
+                session.send(data).await?;
+            }
+            session.finish().await?;
+            session.collect(4 << 20).await
+        };
+        tokio::time::timeout(Duration::from_secs(60), work)
+            .await
+            .map_err(|_| Fault::new(504, "The machine took too long"))?
+    }
+
+    async fn read_config(&self, map: &Map) -> Reply<Vec<File>> {
+        let data = self.config_call(map, ArkConfigFile::Read, None).await?;
+        let text = String::from_utf8_lossy(&data);
+        let mut files = Vec::new();
+        for name in FILES {
+            let line = text
+                .lines()
+                .find_map(|l| l.strip_prefix(name)?.strip_prefix('\t'))
+                .ok_or_else(|| Fault::new(502, "The machine's answer is invalid"))?;
+            let mut parts = line.splitn(3, '\t');
+            let locked = parts.next() == Some("1");
+            let waiting = parts.next() == Some("1");
+            let data = STANDARD
+                .decode(parts.next().unwrap_or("").trim())
+                .map_err(|_| Fault::new(502, "The machine's answer is invalid"))?;
+            let text = Ini::parse(&ini::decode(&data)).without_password().text();
+            files.push(File {
+                text,
+                locked,
+                waiting,
+            });
+        }
+        Ok(files)
+    }
+
+    async fn write_config(&self, map: &Map, file: usize, text: &str) -> Reply<()> {
+        if text.len() > LARGEST {
+            return Err(Fault::invalid("The file is too large"));
+        }
+        if text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        {
+            return Err(Fault::invalid("The file may only hold text"));
+        }
+        let data = ini::encode(&Ini::parse(text).without_password().text());
+        let call = ArkConfigFile::Write {
+            name: FILES[file].into(),
+            sha512: sha512(&data),
+        };
+        self.config_call(map, call, Some(&data)).await.map(drop)
+    }
+
+    /// Changes settings on a map, in whichever file each belongs to, leaving the rest alone.
+    async fn change_config(&self, map: &Map, values: &[(usize, String, Vec<String>)]) -> Reply<()> {
+        let _turn = self.configuring.lock().await;
+        let files = self.read_config(map).await?;
+        for (index, file) in files.iter().enumerate() {
+            let mut next = Ini::parse(&file.text);
+            for (_, key, lines) in values.iter().filter(|(at, _, _)| *at == index) {
+                next.set(ini::section(index), key, lines);
+            }
+            let next = next.text();
+            if next != file.text {
+                self.write_config(map, index, &next).await?;
+            }
+        }
+        self.ark_changed(&map.id);
+        Ok(())
+    }
+
+    async fn describe_config(&self, map: &Map) -> Reply<Value> {
+        let files = self.read_config(map).await?;
+        let settings: Vec<Value> = [IN_SERVER, IN_MODE]
+            .iter()
+            .enumerate()
+            .flat_map(|(at, list)| {
+                let text = Ini::parse(&files[at].text);
+                list.iter()
+                    .map(move |s| {
+                        let (kind, low, high) = match s.kind {
+                            Kind::Bool => ("bool", None, None),
+                            Kind::Whole(low, high) => ("integer", Some(low), Some(high)),
+                            Kind::Number(low, high) => ("number", Some(low), Some(high)),
+                        };
+                        json!({
+                            "key": s.key, "title": s.title, "group": s.group, "kind": kind, "min": low, "max": high,
+                            "default": s.default, "hint": s.hint, "file": FILES[at],
+                            "value": text.get(ini::section(at), s.key),
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        Ok(json!({
+            "settings": settings,
+            "files": files.iter().enumerate().map(|(at, f)| json!({
+                "name": FILES[at], "text": f.text, "revision": mark(&f.text),
+                "locked": f.locked, "waiting": f.waiting,
+            })).collect::<Vec<_>>(),
+            "running": self.map_running(map),
+        }))
+    }
+
+    async fn presets(&self) -> Reply<Vec<(String, String, Preset)>> {
+        let rows: Vec<(String, String, String)> =
+            sqlx::query_as("SELECT id,name,document FROM ark_presets ORDER BY name COLLATE NOCASE")
+                .fetch_all(&self.jobs.db)
+                .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, name, doc)| (id, name, serde_json::from_str(&doc).unwrap_or_default()))
+            .collect())
+    }
+}
+
+/// A saved preset: for each file, its settings with all their lines.
+type Preset = [Vec<(String, Vec<String>)>; 2];
+
+fn mark(text: &str) -> String {
+    sha512(text.as_bytes())[..16].to_owned()
+}
+
+fn form(count: &str, ids: &[u64]) -> Vec<(String, String)> {
+    let mut fields = vec![(count.to_owned(), ids.len().to_string())];
+    fields.extend(
+        ids.iter()
+            .enumerate()
+            .map(|(n, id)| (format!("publishedfileids[{n}]"), id.to_string())),
+    );
+    fields
+}
+
+/// Steam's descriptions without their markup.
+fn plain(text: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for c in text.chars() {
+        match c {
+            '[' => inside = true,
+            ']' => inside = false,
+            _ if inside => {}
+            _ if c.is_whitespace() => {
+                if !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out.trim().chars().take(200).collect()
+}
+
+// ---- Routes, for administrators, with every change audited. ----
+
+type Answer = Reply<Json<Value>>;
+
+pub fn routes(router: Router<Games>) -> Router<Games> {
+    router
+        .route("/v1/games/ark/mods/search", get(search))
+        .route(
+            "/v1/games/ark/clusters/{id}/mods",
+            get(show_mods).post(add_mods).put(order_mods),
+        )
+        .route("/v1/games/ark/clusters/{id}/mods/install", post(fetch_mods))
+        .route(
+            "/v1/games/ark/maps/{id}/config",
+            get(show_config).patch(edit_config),
+        )
+        .route("/v1/games/ark/maps/{id}/config/{name}", put(save_file))
+        .route("/v1/games/ark/maps/{id}/config/{name}/lock", put(lock_file))
+        .route("/v1/games/ark/presets", get(list_presets).post(save_preset))
+        .route("/v1/games/ark/presets/{id}", delete(remove_preset))
+        .route("/v1/games/ark/presets/{id}/apply", post(apply_preset))
+}
+
+async fn search(
+    State(games): State<Games>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Answer {
+    games.identity.admin(&headers).await?;
+    let words: String = query
+        .get("q")
+        .map(|q| q.trim().chars().take(100).collect())
+        .unwrap_or_default();
+    let sort = if words.is_empty() {
+        "totaluniquesubscribers"
+    } else {
+        "textsearch"
+    };
+    let url = format!(
+        "https://steamcommunity.com/workshop/browse/?appid={GAME}&section=readytouseitems&browsesort={sort}&searchtext={}",
+        crate::web::encode(&words)
+    );
+    let page = games.web.page(&url, 4 << 20).await?;
+    let ids: Vec<u64> = listed(&page).into_iter().take(30).collect();
+    let items: Vec<Value> = games
+        .mod_details(&ids)
+        .await?
+        .iter()
+        .map(|r| games.describe_mod(r))
+        .collect();
+    Ok(Json(json!({"items": items})))
+}
+
+async fn show_mods(
+    State(games): State<Games>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Answer {
+    games.identity.admin(&headers).await?;
+    let cluster = games.cluster(&id).await?;
+    Ok(Json(games.describe_mods(&cluster).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Add {
+    /// Numbers or addresses of mods and collections.
+    text: String,
+}
+
+async fn add_mods(
+    State(games): State<Games>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<Add>,
+) -> Answer {
+    let actor = games.identity.admin(&headers).await?;
+    games.cluster(&id).await?;
+    let found = games.resolve_mods(&input.text).await?;
+    let mut over = false;
+    let cluster = games
+        .change_cluster(&id, |c| {
+            for id in &found {
+                if !c.doc.mods.contains(id) {
+                    if c.doc.mods.len() >= MOST_MODS {
+                        over = true;
+                        break;
+                    }
+                    c.doc.mods.push(*id);
+                }
+            }
+        })
+        .await?;
+    games
+        .record(&actor, "ark.mods.add", &format!("{id}: {found:?}"))
+        .await?;
+    if over {
+        return Err(Fault::conflict(format!(
+            "A cluster takes up to {MOST_MODS} mods; the rest were left out"
+        )));
+    }
+    Ok(Json(games.describe_mods(&cluster).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Order {
+    revision: i64,
+    /// The mods to keep, in the order the game loads them.
+    mods: Vec<String>,
+}
+
+async fn order_mods(
+    State(games): State<Games>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<Order>,
+) -> Answer {
+    let actor = games.identity.admin(&headers).await?;
+    let cluster = games.cluster(&id).await?;
+    if cluster.revision != input.revision {
+        return Err(Fault::conflict(
+            "Someone changed the cluster meanwhile; load it again",
+        ));
+    }
+    let mods: Option<Vec<u64>> = input.mods.iter().map(|m| m.parse().ok()).collect();
+    let mods = mods
+        .filter(|m| m.iter().all(|id| cluster.doc.mods.contains(id)))
+        .filter(|m| m.iter().enumerate().all(|(n, id)| !m[..n].contains(id)))
+        .ok_or_else(|| {
+            Fault::invalid("Only the cluster's own mods can be ordered; add others first")
+        })?;
+    let cluster = games.change_cluster(&id, |c| c.doc.mods = mods).await?;
+    games.record(&actor, "ark.mods.order", &id).await?;
+    Ok(Json(games.describe_mods(&cluster).await?))
+}
+
+/// Downloads missing and newer mods now, instead of at the next start.
+async fn fetch_mods(
+    State(games): State<Games>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply<(StatusCode, Json<Value>)> {
+    let actor = games.identity.admin(&headers).await?;
+    let cluster = games.cluster(&id).await?;
+    let mut machines: Vec<String> = games
+        .ark_maps(Some(&id))
+        .await?
+        .into_iter()
+        .map(|m| m.machine)
+        .collect();
+    machines.sort_unstable();
+    machines.dedup();
+    if machines.is_empty() {
+        return Err(Fault::conflict(
+            "Add a map to the cluster first; mods go to its machine",
+        ));
+    }
+    games.record(&actor, "ark.mods.install", &id).await?;
+    for machine in &machines {
+        let (me, machine, cluster) = (games.clone(), machine.clone(), cluster.clone());
+        tokio::spawn(async move {
+            let result = me.ensure_mods(&machine, &cluster).await;
+            me.note_mods(&machine, result.err().map(|f| f.message))
+                .await;
+        });
+    }
+    Ok((StatusCode::ACCEPTED, Json(json!({"machines": machines}))))
+}
+
+async fn show_config(
+    State(games): State<Games>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Answer {
+    games.identity.admin(&headers).await?;
+    let map = games.ark_map(&id).await?;
+    Ok(Json(games.describe_config(&map).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfigEdit {
+    /// Settings by key; null goes back to the game's default.
+    values: Object<String, Value>,
+    /// Also on the cluster's other maps.
+    #[serde(default)]
+    everywhere: bool,
+}
+
+async fn edit_config(
+    State(games): State<Games>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<ConfigEdit>,
+) -> Answer {
+    let actor = games.identity.admin(&headers).await?;
+    let map = games.ark_map(&id).await?;
+    let mut values = Vec::new();
+    for (key, value) in &input.values {
+        let (file, setting) =
+            ini::known(key).ok_or_else(|| Fault::invalid(format!("There is no setting {key}")))?;
+        let lines = if value.is_null() {
+            Vec::new()
+        } else {
+            vec![ini::check(setting, value).map_err(Fault::invalid)?]
+        };
+        values.push((file, key.clone(), lines));
+    }
+    let mut maps = vec![map.clone()];
+    if input.everywhere {
+        maps.extend(
+            games
+                .ark_maps(Some(&map.cluster))
+                .await?
+                .into_iter()
+                .filter(|m| m.id != id),
+        );
+    }
+    let failed = put_on(&games, &maps, &values).await;
+    games.record(&actor, "ark.config.edit", &id).await?;
+    if let Some(reason) = failed.first() {
+        return Err(Fault::conflict(format!("Not saved on {}", reason)));
+    }
+    Ok(Json(games.describe_config(&map).await?))
+}
+
+/// Changes settings on several maps; says where that failed.
+async fn put_on(
+    games: &Games,
+    maps: &[Map],
+    values: &[(usize, String, Vec<String>)],
+) -> Vec<String> {
+    let mut failed = Vec::new();
+    for map in maps {
+        if let Err(fault) = games.change_config(map, values).await {
+            failed.push(format!("{}: {}", map.name, fault.message));
+        }
+    }
+    failed
+}
+
+fn file_index(name: &str) -> Reply<usize> {
+    FILES
+        .iter()
+        .position(|f| *f == name)
+        .ok_or_else(Fault::missing)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileEdit {
+    revision: String,
+    text: String,
+}
+
+async fn save_file(
+    State(games): State<Games>,
+    Path((id, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<FileEdit>,
+) -> Answer {
+    let actor = games.identity.admin(&headers).await?;
+    let map = games.ark_map(&id).await?;
+    let at = file_index(&name)?;
+    {
+        let _turn = games.configuring.lock().await;
+        let now = games.read_config(&map).await?;
+        if mark(&now[at].text) != input.revision {
+            return Err(Fault::conflict("The file changed meanwhile; load it again"));
+        }
+        games.write_config(&map, at, &input.text).await?;
+    }
+    games
+        .record(&actor, "ark.config.file", &format!("{id}: {name}"))
+        .await?;
+    games.ark_changed(&id);
+    Ok(Json(games.describe_config(&map).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lock {
+    locked: bool,
+}
+
+async fn lock_file(
+    State(games): State<Games>,
+    Path((id, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<Lock>,
+) -> Answer {
+    let actor = games.identity.admin(&headers).await?;
+    let map = games.ark_map(&id).await?;
+    file_index(&name)?;
+    {
+        let _turn = games.configuring.lock().await;
+        let call = ArkConfigFile::Lock {
+            name: name.clone(),
+            locked: input.locked,
+        };
+        games.config_call(&map, call, None).await?;
+    }
+    let what = if input.locked {
+        "ark.config.lock"
+    } else {
+        "ark.config.unlock"
+    };
+    games.record(&actor, what, &format!("{id}: {name}")).await?;
+    games.ark_changed(&id);
+    Ok(Json(games.describe_config(&map).await?))
+}
+
+async fn list_presets(State(games): State<Games>, headers: HeaderMap) -> Answer {
+    games.identity.admin(&headers).await?;
+    let mut items: Vec<Value> = READY
+        .iter()
+        .map(|(id, name, about, values)| {
+            json!({"id": id, "name": name, "summary": about, "ready": true, "settings": values.len()})
+        })
+        .collect();
+    items.extend(games.presets().await?.into_iter().map(|(id, name, doc)| {
+        json!({"id": id, "name": name, "summary": null, "ready": false, "settings": doc[0].len() + doc[1].len()})
+    }));
+    Ok(Json(json!({"items": items})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PresetDraft {
+    name: String,
+    map_id: String,
+}
+
+async fn save_preset(
+    State(games): State<Games>,
+    headers: HeaderMap,
+    Json(input): Json<PresetDraft>,
+) -> Reply<(StatusCode, Json<Value>)> {
+    let actor = games.identity.admin(&headers).await?;
+    let name = input.name.trim();
+    if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
+        return Err(Fault::invalid(
+            "Give the preset a name of up to 60 characters",
+        ));
+    }
+    let map = games.ark_map(&input.map_id).await?;
+    let files = games.read_config(&map).await?;
+    let doc: Preset = [0, 1].map(|at| Ini::parse(&files[at].text).portable(ini::section(at)));
+    if doc.iter().all(Vec::is_empty) {
+        return Err(Fault::conflict("This map has no settings of its own yet"));
+    }
+    let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
+    sqlx::query("INSERT INTO ark_presets(id,name,document) VALUES(?,?,?)")
+        .bind(&id)
+        .bind(name)
+        .bind(serde_json::to_string(&doc).map_err(|_| Fault::internal())?)
+        .execute(&games.jobs.db)
+        .await?;
+    games.record(&actor, "ark.preset.save", name).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(
+            json!({"id": id, "name": name, "summary": null, "ready": false, "settings": doc[0].len() + doc[1].len()}),
+        ),
+    ))
+}
+
+async fn remove_preset(
+    State(games): State<Games>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply<StatusCode> {
+    let actor = games.identity.admin(&headers).await?;
+    let gone = sqlx::query("DELETE FROM ark_presets WHERE id=?")
+        .bind(&id)
+        .execute(&games.jobs.db)
+        .await?;
+    if gone.rows_affected() == 0 {
+        return Err(Fault::missing());
+    }
+    games.record(&actor, "ark.preset.delete", &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Apply {
+    maps: Vec<String>,
+}
+
+async fn apply_preset(
+    State(games): State<Games>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<Apply>,
+) -> Answer {
+    let actor = games.identity.admin(&headers).await?;
+    let values: Vec<(usize, String, Vec<String>)> = match READY.iter().find(|p| p.0 == id) {
+        Some((_, _, _, values)) => values
+            .iter()
+            .filter_map(|(key, value)| {
+                let lines = if value.is_empty() {
+                    vec![]
+                } else {
+                    vec![(*value).to_owned()]
+                };
+                Some((ini::known(key)?.0, (*key).to_owned(), lines))
+            })
+            .collect(),
+        None => {
+            let (_, _, doc) = games
+                .presets()
+                .await?
+                .into_iter()
+                .find(|p| p.0 == id)
+                .ok_or_else(Fault::missing)?;
+            doc.into_iter()
+                .enumerate()
+                .flat_map(|(at, list)| list.into_iter().map(move |(key, lines)| (at, key, lines)))
+                .collect()
+        }
+    };
+    if input.maps.is_empty() || input.maps.len() > 100 {
+        return Err(Fault::invalid("Choose the maps the preset goes on"));
+    }
+    let mut maps = Vec::new();
+    for map in &input.maps {
+        maps.push(games.ark_map(map).await?);
+    }
+    let failed = put_on(&games, &maps, &values).await;
+    games
+        .record(
+            &actor,
+            "ark.preset.apply",
+            &format!("{id}: {:?}", input.maps),
+        )
+        .await?;
+    Ok(Json(
+        json!({"applied": maps.len() - failed.len(), "failed": failed}),
+    ))
+}
+
+/// Installed mods and their Workshop time, in a machine's record.
+pub type Installed = BTreeMap<u64, i64>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_ids_in_what_is_pasted() {
+        assert_eq!(
+            mod_ids(
+                "731604991, https://steamcommunity.com/sharedfiles/filedetails/?id=1404697612&searchtext=x\n731604991 junk 0"
+            ),
+            [731604991, 1404697612]
+        );
+        assert!(mod_ids("https://example.com/").is_empty());
+    }
+
+    #[test]
+    fn reads_a_search_page() {
+        let page = r#"<a href="https://steamcommunity.com/sharedfiles/filedetails/?id=12&searchtext=">x</a><a href="filedetails/?id=12"><a href="filedetails/?id=7">"#;
+        assert_eq!(listed(page), [12, 7]);
+    }
+
+    #[test]
+    fn descriptions_lose_their_markup() {
+        assert_eq!(
+            plain("[b]Building[/b]\r\n\r\n- Stackable"),
+            "Building - Stackable"
+        );
+    }
+}

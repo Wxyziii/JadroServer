@@ -10,6 +10,7 @@
 use crate::{Games, lock, transfer::sha512};
 use jadro_containers::contract::{ArkFile, Call};
 use jadro_link::{Fault, Reply};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     time::Duration,
@@ -43,17 +44,29 @@ pub enum Step {
     Remove { on: Vec<String> },
 }
 
-/// One file across machines, against how it was when last the same everywhere.
-pub fn plan(base: Option<Stamp>, seen: &BTreeMap<String, Option<Stamp>>) -> Option<Step> {
-    let changed: Vec<(&String, &Option<Stamp>)> =
-        seen.iter().filter(|(_, s)| **s != base).collect();
-    if changed.is_empty() {
-        return None;
-    }
-    let newest = changed
+/// One file across machines, against how it was when last the same everywhere. A machine in
+/// `fresh` wasn't part of that: a file it lacks is one it never had, not one deleted there.
+pub fn plan(
+    base: Option<Stamp>,
+    seen: &BTreeMap<String, Option<Stamp>>,
+    fresh: &BTreeSet<String>,
+) -> Option<Step> {
+    let changed: Vec<(&String, &Option<Stamp>)> = seen
         .iter()
-        .filter_map(|(m, s)| s.map(|s| (*m, s)))
-        .max_by_key(|(m, s)| (s.1, s.0, std::cmp::Reverse((*m).clone())));
+        .filter(|(m, s)| **s != base && !(s.is_none() && fresh.contains(*m)))
+        .collect();
+    let newest = if changed.is_empty() {
+        // Unchanged, but a new machine may still lack it.
+        let stamp = base?;
+        seen.iter()
+            .find(|(_, s)| **s == base)
+            .map(|(m, _)| (m, stamp))
+    } else {
+        changed
+            .iter()
+            .filter_map(|(m, s)| s.map(|s| (*m, s)))
+            .max_by_key(|(m, s)| (s.1, s.0, std::cmp::Reverse((*m).clone())))
+    };
     match newest {
         Some((from, stamp)) => {
             let to: Vec<String> = seen
@@ -76,6 +89,13 @@ pub fn plan(base: Option<Stamp>, seen: &BTreeMap<String, Option<Stamp>>) -> Opti
             (!on.is_empty()).then_some(Step::Remove { on })
         }
     }
+}
+
+/// How a cluster's files were when last the same on these machines.
+#[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
+pub struct Agreed {
+    machines: BTreeSet<String>,
+    files: BTreeMap<String, Stamp>,
 }
 
 impl Games {
@@ -106,26 +126,38 @@ impl Games {
     }
 
     pub(crate) async fn sync_clusters(self) {
+        let mut said: HashMap<String, String> = HashMap::new();
+        let mut round: u64 = 0;
         loop {
+            round += 1;
             tokio::time::sleep(Duration::from_secs(2)).await;
             let (Ok(clusters), Ok(maps)) = (self.clusters().await, self.ark_maps(None).await)
             else {
                 continue;
             };
             for cluster in clusters {
-                let machines: BTreeSet<String> = maps
-                    .iter()
-                    .filter(|m| m.cluster == cluster.id)
-                    .map(|m| m.machine.clone())
-                    .collect();
-                if machines.len() < 2 {
+                let maps: Vec<_> = maps.iter().filter(|m| m.cluster == cluster.id).collect();
+                let machines: BTreeSet<String> = maps.iter().map(|m| m.machine.clone()).collect();
+                // Files only change while a map runs; otherwise a look now and then is enough.
+                let idle = !maps.iter().any(|m| self.map_running(m));
+                if machines.len() < 2 || (idle && !round.is_multiple_of(15)) {
                     continue;
                 }
-                if let Err(fault) = self
+                let result = self
                     .sync_cluster(&cluster.id, &cluster.doc.key, &machines)
-                    .await
-                {
-                    tracing::warn!(cluster = %cluster.id, error = %fault.message, "couldn't copy the cluster's files this round");
+                    .await;
+                let trouble = result.err().map(|fault| fault.message);
+                if trouble.as_ref() != said.get(&cluster.id) {
+                    match trouble {
+                        Some(error) => {
+                            tracing::warn!(cluster = %cluster.id, error = %error, "couldn't copy the cluster's files");
+                            said.insert(cluster.id, error);
+                        }
+                        None => {
+                            tracing::info!(cluster = %cluster.id, "the cluster's files are copied again");
+                            said.remove(&cluster.id);
+                        }
+                    }
                 }
             }
         }
@@ -141,12 +173,27 @@ impl Games {
         }
         let mut lists = HashMap::new();
         for machine in machines {
-            let text = self
-                .cluster_call(machine, key, &images[machine], ArkFile::List, None)
-                .await?;
-            lists.insert(machine.clone(), parse_list(&String::from_utf8_lossy(&text)));
+            let list = self.cluster_call(machine, key, &images[machine], ArkFile::List, None);
+            match list.await {
+                Ok(text) => {
+                    lists.insert(machine.clone(), parse_list(&String::from_utf8_lossy(&text)));
+                }
+                // No map of the cluster has been set up there yet, so there is no folder.
+                Err(fault) if fault.status == 404 => {}
+                Err(fault) => return Err(fault),
+            }
         }
-        let base = lock(&self.ark).synced.get(id).cloned().unwrap_or_default();
+        let machines: BTreeSet<String> = lists.keys().cloned().collect();
+        if machines.len() < 2 {
+            return Ok(());
+        }
+        let known = lock(&self.ark).synced.get(id).cloned();
+        let agreed = match known {
+            Some(agreed) => agreed,
+            None => self.stored_agreement(id).await?,
+        };
+        let fresh: BTreeSet<String> = machines.difference(&agreed.machines).cloned().collect();
+        let base = agreed.files.clone();
         let paths: BTreeSet<String> = lists
             .values()
             .flat_map(|l| l.keys().cloned())
@@ -158,7 +205,7 @@ impl Games {
                 .iter()
                 .map(|m| (m.clone(), lists[m].get(&path).copied()))
                 .collect();
-            match plan(base.get(&path).copied(), &seen) {
+            match plan(base.get(&path).copied(), &seen, &fresh) {
                 None => {
                     if let Some(stamp) = seen.values().next().copied().flatten() {
                         next.insert(path.clone(), stamp);
@@ -214,7 +261,37 @@ impl Games {
                 }
             }
         }
+        let next = Agreed {
+            machines,
+            files: next,
+        };
+        if next != agreed {
+            self.store_agreement(id, &next).await?;
+        }
         lock(&self.ark).synced.insert(id.to_owned(), next);
+        Ok(())
+    }
+
+    /// Kept across restarts of Core: otherwise a machine that was off meanwhile would bring back
+    /// characters that have already arrived elsewhere.
+    async fn stored_agreement(&self, id: &str) -> Reply<Agreed> {
+        let doc: Option<String> =
+            sqlx::query_scalar("SELECT document FROM ark_agreements WHERE cluster_id=?")
+                .bind(id)
+                .fetch_optional(&self.jobs.db)
+                .await?;
+        Ok(doc
+            .and_then(|d| serde_json::from_str(&d).ok())
+            .unwrap_or_default())
+    }
+
+    async fn store_agreement(&self, id: &str, agreed: &Agreed) -> Reply<()> {
+        let doc = serde_json::to_string(agreed).map_err(|_| Fault::internal())?;
+        sqlx::query("INSERT INTO ark_agreements(cluster_id,document) VALUES(?,?) ON CONFLICT(cluster_id) DO UPDATE SET document=excluded.document")
+            .bind(id)
+            .bind(doc)
+            .execute(&self.jobs.db)
+            .await?;
         Ok(())
     }
 }
@@ -227,6 +304,38 @@ mod tests {
         list.iter().map(|(m, s)| ((*m).to_owned(), *s)).collect()
     }
 
+    fn now(base: Option<Stamp>, seen: &BTreeMap<String, Option<Stamp>>) -> Option<Step> {
+        plan(base, seen, &BTreeSet::new())
+    }
+
+    #[test]
+    fn a_new_machine_deletes_nothing() {
+        let fresh = BTreeSet::from(["new".to_owned()]);
+        let all = [
+            ("new", None),
+            ("pc", Some((10, 5))),
+            ("server", Some((10, 5))),
+        ];
+        let step = plan(Some((10, 5)), &seen(&all), &fresh);
+        assert_eq!(
+            step,
+            Some(Step::Copy {
+                from: "pc".into(),
+                to: vec!["new".into()],
+                stamp: (10, 5)
+            })
+        );
+        // Really downloaded on another machine in the same round.
+        let all = [("new", None), ("pc", None), ("server", Some((10, 5)))];
+        let step = plan(Some((10, 5)), &seen(&all), &fresh);
+        assert_eq!(
+            step,
+            Some(Step::Remove {
+                on: vec!["server".into()]
+            })
+        );
+    }
+
     #[test]
     fn reads_the_list() {
         let list = parse_list("120\t1700000000.5\tclusters/k/76561198000000001\n\nbad\n");
@@ -236,7 +345,7 @@ mod tests {
 
     #[test]
     fn an_upload_is_copied_to_the_others() {
-        let step = plan(None, &seen(&[("pc", None), ("server", Some((10, 5)))]));
+        let step = now(None, &seen(&[("pc", None), ("server", Some((10, 5)))]));
         assert_eq!(
             step,
             Some(Step::Copy {
@@ -249,7 +358,7 @@ mod tests {
 
     #[test]
     fn a_download_deletes_it_everywhere() {
-        let step = plan(
+        let step = now(
             Some((10, 5)),
             &seen(&[("pc", None), ("server", Some((10, 5)))]),
         );
@@ -263,7 +372,7 @@ mod tests {
 
     #[test]
     fn the_newest_change_wins() {
-        let step = plan(
+        let step = now(
             Some((10, 5)),
             &seen(&[("pc", Some((12, 9))), ("server", Some((11, 7)))]),
         );
@@ -276,7 +385,7 @@ mod tests {
             })
         );
         // A change beats a deletion: nothing is lost.
-        let step = plan(
+        let step = now(
             Some((10, 5)),
             &seen(&[("pc", None), ("server", Some((11, 7)))]),
         );
@@ -293,12 +402,12 @@ mod tests {
     #[test]
     fn nothing_to_do_when_alike() {
         assert_eq!(
-            plan(
+            now(
                 Some((10, 5)),
                 &seen(&[("pc", Some((10, 5))), ("server", Some((10, 5)))])
             ),
             None
         );
-        assert_eq!(plan(None, &seen(&[("pc", None), ("server", None)])), None);
+        assert_eq!(now(None, &seen(&[("pc", None), ("server", None)])), None);
     }
 }

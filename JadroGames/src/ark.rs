@@ -72,6 +72,8 @@ pub struct ClusterDoc {
     pub commands: bool,
     /// How many of the cluster's maps a machine runs at once before a command closes one.
     pub per_machine: u32,
+    /// Workshop mods of every map, in load order.
+    pub mods: Vec<u64>,
 }
 
 #[derive(Clone)]
@@ -114,6 +116,9 @@ pub struct MachineDoc {
     pub installed: bool,
     pub installed_at: Option<i64>,
     pub detail: Option<String>,
+    pub mods: crate::ark_setup::Installed,
+    /// Why mods couldn't be installed last time.
+    pub mods_detail: Option<String>,
 }
 
 /// What the watcher last saw of each map.
@@ -122,9 +127,25 @@ pub struct Live {
     rows: HashMap<String, Value>,
     players: HashMap<String, Vec<(String, String)>>,
     busy: HashMap<String, &'static str>,
-    installing: HashMap<String, ()>,
+    /// What SteamCMD does on a machine: "game" or "mods".
+    installing: HashMap<String, &'static str>,
     /// Each cluster's files as they were when last the same on every machine.
-    pub(crate) synced: HashMap<String, std::collections::BTreeMap<String, crate::ark_sync::Stamp>>,
+    pub(crate) synced: HashMap<String, crate::ark_sync::Agreed>,
+}
+
+impl Live {
+    pub(crate) fn is_installing(&self, machine: &str, what: &str) -> bool {
+        self.installing.get(machine).is_some_and(|now| *now == what)
+    }
+}
+
+/// Held while SteamCMD works on a machine's copy of the game.
+pub struct Installing(Games, String);
+impl Drop for Installing {
+    fn drop(&mut self) {
+        lock(&self.0.ark).installing.remove(&self.1);
+        self.0.ark_changed(&self.1);
+    }
 }
 
 fn random(bytes: usize) -> String {
@@ -237,7 +258,7 @@ pub fn choose<'a>(maps: &'a [Map], wanted: &str) -> Result<&'a Map, String> {
 }
 
 impl Games {
-    async fn ask_ark<T: DeserializeOwned>(
+    pub(crate) async fn ask_ark<T: DeserializeOwned>(
         &self,
         machine: &str,
         call: Call,
@@ -248,7 +269,7 @@ impl Games {
             .await
     }
 
-    fn ark_changed(&self, id: &str) {
+    pub(crate) fn ark_changed(&self, id: &str) {
         let _ = self.events.send(json!({"type":"ark.changed","id":id}));
     }
 
@@ -269,7 +290,7 @@ impl Games {
             .collect())
     }
 
-    async fn cluster(&self, id: &str) -> Reply<Cluster> {
+    pub(crate) async fn cluster(&self, id: &str) -> Reply<Cluster> {
         self.clusters()
             .await?
             .into_iter()
@@ -300,7 +321,7 @@ impl Games {
             .collect())
     }
 
-    async fn ark_map(&self, id: &str) -> Reply<Map> {
+    pub(crate) async fn ark_map(&self, id: &str) -> Reply<Map> {
         self.ark_maps(None)
             .await?
             .into_iter()
@@ -308,7 +329,7 @@ impl Games {
             .ok_or_else(Fault::missing)
     }
 
-    async fn change_map(&self, id: &str, change: impl FnOnce(&mut Map)) -> Reply<Map> {
+    pub(crate) async fn change_map(&self, id: &str, change: impl FnOnce(&mut Map)) -> Reply<Map> {
         let _writing = self.writing.lock().await;
         let mut map = self.ark_map(id).await?;
         change(&mut map);
@@ -324,7 +345,11 @@ impl Games {
         self.ark_map(id).await
     }
 
-    async fn change_cluster(&self, id: &str, change: impl FnOnce(&mut Cluster)) -> Reply<Cluster> {
+    pub(crate) async fn change_cluster(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut Cluster),
+    ) -> Reply<Cluster> {
         let _writing = self.writing.lock().await;
         let mut cluster = self.cluster(id).await?;
         change(&mut cluster);
@@ -351,7 +376,7 @@ impl Games {
             .unwrap_or_default())
     }
 
-    async fn set_machine_doc(&self, machine: &str, doc: &MachineDoc) -> Reply<()> {
+    pub(crate) async fn set_machine_doc(&self, machine: &str, doc: &MachineDoc) -> Reply<()> {
         let text = serde_json::to_string(doc).map_err(|_| Fault::internal())?;
         sqlx::query("INSERT INTO ark_machines(machine_id,document) VALUES(?,?) ON CONFLICT(machine_id) DO UPDATE SET document=excluded.document")
             .bind(machine)
@@ -398,7 +423,7 @@ impl Games {
         )
     }
 
-    fn map_running(&self, map: &Map) -> bool {
+    pub(crate) fn map_running(&self, map: &Map) -> bool {
         lock(&self.ark)
             .rows
             .get(&map.id)
@@ -416,16 +441,44 @@ impl Games {
         Ok(MapBusy(self.clone(), id.to_owned()))
     }
 
+    /// Waits until nothing else installs on the machine: two maps may start together.
+    pub(crate) async fn installer_turn(&self, machine: &str) -> Reply<Installing> {
+        for _ in 0..3600 {
+            {
+                let mut live = lock(&self.ark);
+                if !live.installing.contains_key(machine) {
+                    live.installing.insert(machine.to_owned(), "mods");
+                    drop(live);
+                    self.ark_changed(machine);
+                    return Ok(Installing(self.clone(), machine.to_owned()));
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        Err(Fault::conflict(
+            "Something else is still being installed on this machine",
+        ))
+    }
+
+    pub(crate) async fn note_mods(&self, machine: &str, detail: Option<String>) {
+        if let Ok(mut doc) = self.machine_doc(machine).await
+            && doc.mods_detail != detail
+        {
+            doc.mods_detail = detail;
+            let _ = self.set_machine_doc(machine, &doc).await;
+        }
+    }
+
     /// Installs or updates the machine's copy of the game, with every map on it stopped.
     pub(crate) async fn install_ark(&self, machine: &str) -> Reply<()> {
         {
             let mut live = lock(&self.ark);
             if live.installing.contains_key(machine) {
                 return Err(Fault::conflict(
-                    "ARK is already being installed on this machine",
+                    "ARK or a mod is already being installed on this machine",
                 ));
             }
-            live.installing.insert(machine.to_owned(), ());
+            live.installing.insert(machine.to_owned(), "game");
         }
         let work = async {
             let image: Value = self.ask_ark(machine, Call::ArkImage, 900).await?;
@@ -476,6 +529,7 @@ impl Games {
             rcon_password: map.doc.rcon.clone(),
             allowed: cluster.doc.allowed.clone(),
             admins: cluster.doc.admins.clone(),
+            mods: cluster.doc.mods.clone(),
         }
     }
 
@@ -490,6 +544,18 @@ impl Games {
                 .image
                 .filter(|_| machine.installed)
                 .ok_or_else(|| Fault::conflict("Install ARK on this map's machine first"))?;
+            if !cluster.doc.mods.is_empty() {
+                lock(&self.ark)
+                    .busy
+                    .insert(id.to_owned(), "installing_mods");
+                self.ark_changed(id);
+                let mods = self.ensure_mods(&map.machine, &cluster).await;
+                self.note_mods(&map.machine, mods.as_ref().err().map(|f| f.message.clone()))
+                    .await;
+                mods?;
+                lock(&self.ark).busy.insert(id.to_owned(), "starting");
+                self.ark_changed(id);
+            }
             self.ask_ark::<Value>(
                 &map.machine,
                 Call::ArkCreate {
@@ -638,6 +704,7 @@ impl Games {
             "id": cluster.id, "name": cluster.name, "revision": cluster.revision,
             "allowed": cluster.doc.allowed, "admins": cluster.doc.admins,
             "commands": cluster.doc.commands, "per_machine": cluster.doc.per_machine, "maps": maps,
+            "mods": cluster.doc.mods.iter().map(u64::to_string).collect::<Vec<_>>(),
         }))
     }
 
@@ -897,7 +964,7 @@ impl Drop for MapBusy {
 type Answer = Reply<Json<Value>>;
 
 pub fn routes<S: Clone + Send + Sync + 'static>(games: Games) -> Router<S> {
-    Router::new()
+    crate::ark_setup::routes(Router::new())
         .route("/v1/games/ark", get(overview))
         .route("/v1/games/ark/clusters", post(create_cluster))
         .route(
@@ -927,7 +994,7 @@ async fn overview(State(games): State<Games>, headers: HeaderMap) -> Answer {
     let mut machines = Vec::new();
     for (id, offer) in &offers {
         let doc = games.machine_doc(id).await?;
-        let installing = lock(&games.ark).installing.contains_key(id);
+        let installing = lock(&games.ark).is_installing(id, "game");
         let free = offer
             .memory_mb
             .saturating_sub(games.free_memory_used(id).await?);
@@ -1008,6 +1075,7 @@ async fn create_cluster(
         admins: draft.admins,
         commands: draft.commands,
         per_machine: draft.per_machine,
+        mods: Vec::new(),
     };
     let id = random(6);
     sqlx::query("INSERT INTO ark_clusters(id,name,document) VALUES(?,?,?)")
@@ -1160,7 +1228,7 @@ async fn install(
     }
     if lock(&games.ark).installing.contains_key(&machine) {
         return Err(Fault::conflict(
-            "ARK is already being installed on this machine",
+            "ARK or a mod is already being installed on this machine",
         ));
     }
     games.record(&actor, "ark.install", &machine).await?;
