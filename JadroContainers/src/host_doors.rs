@@ -19,7 +19,7 @@ use std::{
 use tokio::{net::UdpSocket, sync::mpsc, task::JoinHandle};
 
 /// The open doors by map, so that starting a map closes its own.
-pub(crate) type Doors = Arc<Mutex<HashMap<String, JoinHandle<()>>>>;
+pub(crate) type Doors = Arc<Mutex<HashMap<String, (u16, JoinHandle<()>)>>>;
 
 const QUERY: &[u8; 4] = b"\xff\xff\xff\xff";
 /// Connection attempts from one address within `SOON` that count as joining. A client repeats
@@ -98,9 +98,25 @@ impl Games {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(id);
-        if let Some(open) = open {
+        if let Some((_, open)) = open {
             open.abort();
             let _ = open.await;
+        }
+    }
+
+    /// As `close_door`, whichever map holds the port: one that was just deleted may still.
+    pub(crate) async fn free_port(&self, port: u16) {
+        let holding: Vec<String> = {
+            let doors = self.doors.lock().unwrap_or_else(|e| e.into_inner());
+            let near = |held: u16| port < held + 4 && held < port + 4;
+            doors
+                .iter()
+                .filter(|(_, (held, _))| near(*held))
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        for id in holding {
+            self.close_door(&id).await;
         }
     }
 
@@ -123,7 +139,7 @@ impl Games {
                 UdpSocket::bind((address, door.port)),
                 UdpSocket::bind((address, door.port + 2))
             );
-            let id = door.id.clone();
+            let (id, port) = (door.id.clone(), door.port);
             match sockets {
                 Ok((game, query)) => {
                     let task = tokio::spawn(stand(door, game, query, tell.clone()));
@@ -131,7 +147,7 @@ impl Games {
                     self.doors
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .insert(id.clone(), task);
+                        .insert(id.clone(), (port, task));
                     mine.push((id, handle));
                 }
                 Err(error) => {
@@ -155,7 +171,10 @@ impl Games {
         for (id, handle) in mine {
             handle.abort();
             // A newer session may already have a door of its own for this map.
-            if open.get(&id).is_some_and(|task| task.id() == handle.id()) {
+            if open
+                .get(&id)
+                .is_some_and(|(_, task)| task.id() == handle.id())
+            {
                 open.remove(&id);
             }
         }

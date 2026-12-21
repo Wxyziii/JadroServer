@@ -135,7 +135,10 @@ pub(crate) async fn perform(
         Call::ArkConfig { id, image, file } => {
             return config(engine, &id, &image, file, session).await;
         }
-        Call::ArkCreate { map } => create(games, engine, &map).await?,
+        Call::ArkCreate { map } => {
+            games.free_port(map.port).await;
+            create(games, engine, &map).await?
+        }
         Call::ArkAction { id, action } => {
             if action == "start" {
                 games.close_door(&id).await;
@@ -143,7 +146,10 @@ pub(crate) async fn perform(
             }
             act(engine, &id, &action).await?
         }
-        Call::ArkDelete { id, data } => delete(engine, &id, data).await?,
+        Call::ArkDelete { id, data } => {
+            games.close_door(&id).await;
+            delete(engine, &id, data).await?
+        }
         Call::Arks => list(host).await?,
         Call::ArkWorld { id, image, restore } => {
             return world(engine, &id, &image, restore, session).await;
