@@ -1235,6 +1235,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "futures-util",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -1321,7 +1322,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "chrono",
+ "futures-util",
  "hex",
  "jadro-common",
  "jadro-containers",

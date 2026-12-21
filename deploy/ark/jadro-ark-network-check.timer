@@ -1,0 +1,9 @@
+[Unit]
+Description=Jadro: look for a changed public address
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target

@@ -48,6 +48,29 @@ pub struct Edit {
     memory_bytes: Option<u64>,
     port: Option<u16>,
     networks: Option<Vec<String>>,
+    /// An empty text removes it.
+    public_address: Option<String>,
+}
+
+/// A host name or IP address with an optional port, as players type it into Minecraft.
+pub fn valid_public_address(text: &str) -> bool {
+    let (host, port) = match text.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (text, None),
+    };
+    let host_ok = !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+    let port_ok = port.is_none_or(|p| p.parse::<u16>().is_ok_and(|p| p > 0));
+    host_ok && port_ok
 }
 
 pub fn port_taken(error: sqlx::Error) -> Fault {
@@ -63,6 +86,15 @@ pub fn port_taken(error: sqlx::Error) -> Fault {
 
 fn plain(text: &str, longest: usize) -> bool {
     text.chars().count() <= longest && !text.chars().any(char::is_control)
+}
+
+/// The address entry for a public tunnel, split as players see it.
+fn public_address(text: &str) -> Value {
+    let (host, port) = match text.rsplit_once(':') {
+        Some((host, port)) => (host, port.parse::<u16>().unwrap_or(25565)),
+        None => (text, 25565),
+    };
+    json!({"network":"public","host":host,"port":port})
 }
 
 /// What a machine offers for games.
@@ -96,7 +128,7 @@ impl Games {
             .collect())
     }
 
-    /// Memory that isn't promised to another server, in MB.
+    /// Memory that no running server holds, in MB. Stopped servers hold none; a start checks.
     pub(crate) async fn free_memory(
         &self,
         machine: &str,
@@ -106,10 +138,23 @@ impl Games {
         let all = self.load(None, false).await?;
         let used: u64 = all
             .iter()
-            .filter(|g| g.machine == machine && g.id != besides)
+            .filter(|g| g.machine == machine && g.id != besides && self.running(g))
             .map(|g| g.doc.memory_mb)
             .sum();
-        Ok(offer.memory_mb.saturating_sub(used))
+        let ark = self.ark_memory(machine, "").await?;
+        Ok(offer.memory_mb.saturating_sub(used + ark))
+    }
+
+    /// Memory promised to Minecraft servers and ARK maps on a machine, in MB.
+    pub(crate) async fn free_memory_used(&self, machine: &str) -> Reply<u64> {
+        let minecraft: u64 = self
+            .load(None, false)
+            .await?
+            .iter()
+            .filter(|g| g.machine == machine && self.running(g))
+            .map(|g| g.doc.memory_mb)
+            .sum();
+        Ok(minecraft + self.ark_memory(machine, "").await?)
     }
 
     async fn check_place(
@@ -134,6 +179,12 @@ impl Games {
         }
         if port < 1024 {
             return Err(Fault::invalid("The port must be between 1024 and 65535"));
+        }
+        // Rootless Docker can publish a port on one address only.
+        if networks.len() > 1 {
+            return Err(Fault::invalid(
+                "A game server listens on one network. Choose your home network or Tailscale",
+            ));
         }
         if let Some(missing) = networks.iter().find(|n| !offer.networks.contains_key(*n)) {
             return Err(Fault::invalid(format!(
@@ -421,6 +472,19 @@ impl Games {
             if !game.doc.installed {
                 game = self.install(id).await?;
             }
+            if let Some(offer) = self.offers().await?.get(&game.machine) {
+                let free = offer
+                    .memory_mb
+                    .saturating_sub(self.free_memory_used(&game.machine).await?);
+                if free < game.doc.memory_mb {
+                    return Err(Fault::conflict(format!(
+                        "Not enough memory to start {}: it needs {} GB and {} GB are free. Stop another server or ARK map first",
+                        game.name,
+                        game.doc.memory_mb.div_ceil(1024),
+                        free / 1024
+                    )));
+                }
+            }
             self.apply_settings(&game).await?;
             self.change(id, |g| {
                 g.doc.wanted = true;
@@ -512,6 +576,16 @@ impl Games {
                 "Give the server a name of at most 64 characters",
             ));
         }
+        let public = match edit.public_address.as_deref().map(str::trim) {
+            None => None,
+            Some("") => Some(None),
+            Some(text) if valid_public_address(text) => Some(Some(text.to_ascii_lowercase())),
+            Some(_) => {
+                return Err(Fault::invalid(
+                    "Enter the address as players type it, such as example.joinmc.link or host:port",
+                ));
+            }
+        };
         let container =
             edit.memory_bytes.is_some() || edit.port.is_some() || edit.networks.is_some();
         let _busy = self.claim(&game.id, "updating")?;
@@ -536,6 +610,9 @@ impl Games {
                 g.doc.memory_mb = memory_mb;
                 g.port = port;
                 g.doc.networks = networks;
+                if let Some(public) = public {
+                    g.doc.public_address = public;
+                }
             })
             .await?;
         if container && next.doc.installed {
@@ -635,6 +712,7 @@ impl Games {
                     Some(json!({"network":network,"host":host,"port":game.port}))
                 })
             })
+            .chain(game.doc.public_address.as_deref().map(public_address))
             .collect();
         let last: Option<i64> =
             sqlx::query_scalar("SELECT max(created_at) FROM game_backups WHERE game_id=?")
@@ -699,5 +777,35 @@ impl Games {
 fn lock_crashes(games: &Games, id: &str) {
     if let Some(live) = crate::lock(&games.live).get_mut(id) {
         live.crashes.clear();
+    }
+}
+
+#[cfg(test)]
+mod public_tests {
+    use super::*;
+
+    #[test]
+    fn public_addresses_are_plain_host_names() {
+        for good in [
+            "abc.joinmc.link",
+            "sub-1.gl.at.ply.gg:26101",
+            "203.0.113.4:25565",
+        ] {
+            assert!(valid_public_address(good), "{good}");
+        }
+        for bad in [
+            "",
+            "a..b",
+            "-a.b",
+            "a b.c",
+            "host:0",
+            "host:70000",
+            "https://x.y",
+            "a/b",
+        ] {
+            assert!(!valid_public_address(bad), "{bad}");
+        }
+        assert_eq!(public_address("x.ply.gg:26101")["port"], 26101);
+        assert_eq!(public_address("x.joinmc.link")["port"], 25565);
     }
 }

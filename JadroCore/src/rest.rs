@@ -90,6 +90,7 @@ pub(super) fn router(core: Core) -> Router {
         )
         .route("/v1/enrollment", post(enrollment))
         .route("/v1/machines", get(machines))
+        .route("/v1/machines/{machine}", delete(remove_machine))
         .route("/v1/identity/capabilities", get(account_capabilities))
         .route("/v1/account", get(account_profile))
         .route("/v1/audit", get(history))
@@ -146,6 +147,61 @@ async fn enrollment(State(core): State<Core>, headers: HeaderMap) -> Api<Json<Va
     audit(&mut tx, &actor, "enrollment.issued", "enrollment").await?;
     tx.commit().await?;
     Ok(Json(json!({"token":token,"expires_in_seconds":900})))
+}
+
+/// Forgets a machine with its readings, jobs and grants. One that still has servers is refused:
+/// their worlds are on it.
+async fn remove_machine(
+    State(core): State<Core>,
+    Path(machine): Path<String>,
+    headers: HeaderMap,
+) -> Result<StatusCode, jadro_link::Fault> {
+    let actor = core.identity.admin(&headers).await?;
+    let mut tx = core.db.begin().await?;
+    let name: Option<String> = sqlx::query_scalar("SELECT name FROM machines WHERE id=?")
+        .bind(&machine)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let name = name.ok_or_else(jadro_link::Fault::missing)?;
+    let servers: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM games WHERE machine_id=?1 AND removed_at IS NULL)
+              + (SELECT count(*) FROM ark_maps WHERE machine_id=?1)",
+    )
+    .bind(&machine)
+    .fetch_one(&mut *tx)
+    .await?;
+    if servers > 0 {
+        let what = if servers == 1 { "server" } else { "servers" };
+        return Err(jadro_link::Fault::conflict(format!(
+            "{name} still has {servers} game {what}. Delete them first"
+        )));
+    }
+    // Every table that points at machines, so a new one can't be forgotten here.
+    let tables: Vec<(String, String)> = sqlx::query_as(
+        "SELECT m.name, f.\"from\" FROM sqlite_schema m JOIN pragma_foreign_key_list(m.name) f
+         WHERE m.type='table' AND f.\"table\"='machines'",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for (table, column) in tables {
+        // Names from the schema itself, never from outside.
+        let query = format!("DELETE FROM \"{table}\" WHERE \"{column}\"=?");
+        sqlx::query(&query).bind(&machine).execute(&mut *tx).await?;
+    }
+    sqlx::query("DELETE FROM machines WHERE id=?")
+        .bind(&machine)
+        .execute(&mut *tx)
+        .await?;
+    audit(
+        &mut tx,
+        &actor,
+        "machine.removed",
+        &format!("{name} ({machine})"),
+    )
+    .await?;
+    tx.commit().await?;
+    core.hub.close(&machine);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

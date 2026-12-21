@@ -4,9 +4,18 @@
 //! machine's Agent runs the container and reaches the server's folder, and nothing else.
 
 mod addons;
+mod ark;
+mod ark_backups;
+mod ark_doors;
+mod ark_ini;
+mod ark_roles;
+mod ark_setup;
+mod ark_start;
+mod ark_sync;
 mod backups;
 mod configs;
 mod content;
+mod hosts;
 mod packs;
 mod routes;
 mod servers;
@@ -28,7 +37,12 @@ use std::{
 };
 use tokio::sync::broadcast;
 
-pub use routes::routes;
+pub use routes::routes as minecraft_routes;
+
+/// Every game route.
+pub fn routes<S: Clone + Send + Sync + 'static>(games: Games) -> axum::Router<S> {
+    minecraft_routes(games.clone()).merge(ark::routes(games))
+}
 
 #[derive(Clone)]
 pub struct Games(Arc<Inner>);
@@ -40,12 +54,17 @@ pub struct Inner {
     web: web::Web,
     root: PathBuf,
     live: Mutex<HashMap<String, watch::Live>>,
+    ark: Mutex<ark::Live>,
     busy: Mutex<HashMap<String, &'static str>>,
     /// The newest release of each kind of server.
     newest: Mutex<HashMap<String, String>>,
     uploads: tokio::sync::Mutex<HashMap<String, transfer::Upload>>,
     /// Held while a game's record is read, changed and stored.
     writing: tokio::sync::Mutex<()>,
+    /// Held while an ARK map's configuration is read, changed and stored.
+    configuring: tokio::sync::Mutex<()>,
+    /// Held while an ARK map gets its ports.
+    adding: tokio::sync::Mutex<()>,
     events: broadcast::Sender<Value>,
 }
 impl Deref for Games {
@@ -91,6 +110,9 @@ pub struct Doc {
     pub pending: BTreeMap<String, String>,
     pub schedules: Vec<backups::Schedule>,
     pub pack: Option<packs::Pack>,
+    /// Where people on the internet join, such as a playit.gg tunnel to this server's port.
+    /// Jadro only shows it; the tunnel is set up outside Jadro.
+    pub public_address: Option<String>,
 }
 
 impl Game {
@@ -151,6 +173,9 @@ impl Games {
             web: web::Web::new(&root)?,
             root,
             live: Mutex::default(),
+            ark: Mutex::default(),
+            configuring: tokio::sync::Mutex::default(),
+            adding: tokio::sync::Mutex::default(),
             busy: Mutex::default(),
             newest: Mutex::default(),
             uploads: tokio::sync::Mutex::default(),
@@ -158,6 +183,10 @@ impl Games {
             events: broadcast::channel(256).0,
         }));
         tokio::spawn(games.clone().watch());
+        tokio::spawn(games.clone().watch_ark());
+        tokio::spawn(games.clone().sync_clusters());
+        tokio::spawn(games.clone().watch_doors());
+        tokio::spawn(games.clone().keep_worlds());
         tokio::spawn(games.clone().keep_versions());
         tokio::spawn(games.clone().keep_schedules());
         Ok(Some(games))

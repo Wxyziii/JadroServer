@@ -43,6 +43,8 @@ done
 pub struct Games {
     memory_mb: u64,
     networks: BTreeMap<String, IpAddr>,
+    /// Ports held for ARK maps that are off.
+    pub(crate) doors: crate::host_doors::Doors,
 }
 
 impl Games {
@@ -71,7 +73,46 @@ impl Games {
         Ok(Some(Self {
             memory_mb,
             networks,
+            doors: Default::default(),
         }))
+    }
+
+    pub(crate) fn address(&self, network: &str) -> Option<IpAddr> {
+        self.networks.get(network).copied()
+    }
+
+    /// Minecraft servers and ARK maps share the machine's memory for games.
+    pub(crate) async fn check_memory(
+        &self,
+        engine: &Engine,
+        bytes: u64,
+        besides: &str,
+    ) -> Reply<()> {
+        // Only running servers hold memory; every start checks there is room.
+        let mut all = rows(engine).await?;
+        all.extend(crate::host_ark::rows(engine).await?);
+        let others: u64 = all
+            .iter()
+            .filter(|row| row["State"]["Running"] == true)
+            .filter(|row| row["Name"].as_str().map(|n| n.trim_start_matches('/')) != Some(besides))
+            .filter_map(|row| row["HostConfig"]["Memory"].as_u64())
+            .sum();
+        if others + bytes > self.memory_mb << 20 {
+            return Err(Fault::conflict(
+                "The machine doesn't have that much memory left for games",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Before a start: the container's own limit must fit next to what already runs.
+    pub(crate) async fn room_to_start(&self, engine: &Engine, name: &str) -> Reply<()> {
+        let details = engine.get(&format!("/containers/{name}/json")).await?;
+        if details["State"]["Running"] == true {
+            return Ok(());
+        }
+        let bytes = details["HostConfig"]["Memory"].as_u64().unwrap_or(0);
+        self.check_memory(engine, bytes, name).await
     }
 
     pub fn offer(&self) -> Value {
@@ -85,6 +126,24 @@ impl Games {
         session: &mut Session,
     ) -> Reply<()> {
         let engine = &host.engine;
+        if matches!(
+            call,
+            Call::ArkImage
+                | Call::ArkInstall { .. }
+                | Call::ArkMods { .. }
+                | Call::ArkConfig { .. }
+                | Call::ArkCreate { .. }
+                | Call::ArkAction { .. }
+                | Call::ArkDelete { .. }
+                | Call::Arks
+                | Call::ArkLogs { .. }
+                | Call::ArkDoors { .. }
+                | Call::ArkWorld { .. }
+                | Call::ArkRcon { .. }
+                | Call::ArkClusterFiles { .. }
+        ) {
+            return crate::host_ark::perform(self, host, call, session).await;
+        }
         let id = match &call {
             Call::GameCreate { game } => Some(&game.id),
             Call::GameDelete { id, .. }
@@ -104,7 +163,12 @@ impl Games {
             Call::GamePrepare { id, image } => prepare(engine, &id, &image).await?,
             Call::GameCreate { game } => self.create(engine, &game).await?,
             Call::GameDelete { id, data } => delete(engine, &id, data).await?,
-            Call::GameAction { id, action } => act(engine, &id, &action).await?,
+            Call::GameAction { id, action } => {
+                if action == "start" {
+                    self.room_to_start(engine, &container(&id)).await?;
+                }
+                act(engine, &id, &action).await?
+            }
             Call::Games => self.list(host).await?,
             Call::GameLogs {
                 id,
@@ -112,7 +176,14 @@ impl Games {
                 follow: live,
             } => {
                 if live {
-                    return console(engine, &id, tail, session).await;
+                    return console(
+                        engine,
+                        &container(&id),
+                        ("org.jadro.game", &id),
+                        tail,
+                        session,
+                    )
+                    .await;
                 }
                 let options = Follow {
                     tail,
@@ -153,18 +224,15 @@ impl Games {
             }
             engine.delete(&format!("/containers/{name}")).await?;
         }
-        let others: u64 = rows(engine)
-            .await?
-            .iter()
-            .filter_map(|row| row["HostConfig"]["Memory"].as_u64())
-            .sum();
-        if others + (game.memory_mb << 20) > self.memory_mb << 20 {
-            return Err(Fault::conflict(
-                "The machine doesn't have that much memory left for games",
-            ));
-        }
+        self.check_memory(engine, game.memory_mb << 20, &name)
+            .await?;
         let labels = json!({"org.jadro.game": game.id});
-        let mut addresses: Vec<String> = game
+        // Rootless Docker forwards every published address to the same address inside its own
+        // namespace, so one port can be published on one address only.
+        if game.networks.len() != 1 {
+            return Err(Fault::invalid(ONE_NETWORK));
+        }
+        let addresses: Vec<String> = game
             .networks
             .iter()
             .map(|network| {
@@ -176,8 +244,6 @@ impl Games {
                     })
             })
             .collect::<Reply<_>>()?;
-        // Always reachable from the machine itself, which is how the Agent asks for players.
-        addresses.push("127.0.0.1".into());
         let bindings: Vec<_> = addresses
             .iter()
             .map(|ip| json!({"HostIp":ip,"HostPort":game.port.to_string()}))
@@ -215,32 +281,42 @@ impl Games {
     }
 
     async fn list(&self, host: &Inner) -> Reply<Value> {
-        let mut items = Vec::new();
-        for row in rows(&host.engine).await? {
+        // Every server is measured at once (stats and a status ping of up to 2 s each), so the
+        // list takes as long as the slowest server rather than the sum of all of them.
+        let rows = rows(&host.engine).await?;
+        let items = futures_util::future::join_all(rows.iter().map(|row| async move {
             let state = &row["State"];
             let running = state["Status"] == "running";
             let id = row["Id"].as_str().unwrap_or_default();
-            let (cpu, memory, _) = if running {
-                host.usage(id).await
-            } else {
-                (None, None, [None; 2])
-            };
-            let port = row["HostConfig"]["PortBindings"]["25565/tcp"][0]["HostPort"]
+            let binding = &row["HostConfig"]["PortBindings"]["25565/tcp"][0];
+            let port = binding["HostPort"].as_str().and_then(|p| p.parse().ok());
+            let address = binding["HostIp"]
                 .as_str()
-                .and_then(|p| p.parse().ok());
-            let status = match port {
-                Some(port) if running => ping(port).await,
-                _ => None,
+                .and_then(|ip| ip.parse::<IpAddr>().ok());
+            let usage = async {
+                if running {
+                    host.usage(id).await
+                } else {
+                    (None, None, [None; 2])
+                }
             };
-            items.push(json!({
+            let status = async {
+                match (address, port) {
+                    (Some(address), Some(port)) if running => ping(address, port).await,
+                    _ => None,
+                }
+            };
+            let ((cpu, memory, _), status) = tokio::join!(usage, status);
+            json!({
                 "id": row["Config"]["Labels"]["org.jadro.game"], "container_id": id,
                 "state": state["Status"], "exit_code": state["ExitCode"],
                 "out_of_memory": state["OOMKilled"], "restart_count": row["RestartCount"],
                 "started_at": seconds(&state["StartedAt"]), "cpu_percent": cpu,
                 "memory_bytes": memory, "memory_limit_bytes": row["HostConfig"]["Memory"],
                 "status": status,
-            }));
-        }
+            })
+        }))
+        .await;
         Ok(json!(items))
     }
 }
@@ -272,16 +348,22 @@ async fn rows(engine: &Engine) -> Reply<Vec<Value>> {
     let list = engine
         .get(&format!("/containers/json?all=1&filters={filters}"))
         .await?;
-    let mut out = Vec::new();
-    for row in list.as_array().into_iter().flatten() {
-        if let Some(id) = row["Id"].as_str()
-            && let Ok(details) = engine.get(&format!("/containers/{id}/json")).await
-        {
-            out.push(details);
-        }
-    }
-    Ok(out)
+    // Side by side: one inspection per container, not one after another.
+    let details = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["Id"].as_str())
+        .map(|id| async move { engine.get(&format!("/containers/{id}/json")).await.ok() });
+    Ok(futures_util::future::join_all(details)
+        .await
+        .into_iter()
+        .flatten()
+        .collect())
 }
+
+pub const ONE_NETWORK: &str =
+    "A game server listens on one network. Choose your home network or Tailscale";
 
 /// The game's container, only if it really is that.
 async fn find(engine: &Engine, id: &str) -> Reply<Option<Value>> {
@@ -426,8 +508,14 @@ async fn prepare(engine: &Engine, id: &str, image: &str) -> Reply<Value> {
 }
 
 /// The log of every run, for as long as someone reads it.
-async fn console(engine: &Engine, id: &str, tail: u32, session: &mut Session) -> Reply<()> {
-    let name = container(id);
+/// A container's log, followed over its restarts; only of a container with `label`.
+pub(crate) async fn console(
+    engine: &Engine,
+    name: &str,
+    label: (&str, &str),
+    tail: u32,
+    session: &mut Session,
+) -> Reply<()> {
     let mut options = Follow {
         tail,
         live: true,
@@ -436,7 +524,9 @@ async fn console(engine: &Engine, id: &str, tail: u32, session: &mut Session) ->
     };
     let mut seen = Value::Null;
     loop {
-        if let Ok(Some(details)) = find(engine, id).await {
+        if let Ok(details) = engine.get(&format!("/containers/{name}/json")).await
+            && details["Config"]["Labels"][label.0] == json!(label.1)
+        {
             let started = &details["State"]["StartedAt"];
             // Also shows how a stopped server ended, once.
             if seen.is_null() || (*started != seen && details["State"]["Running"] == true) {
@@ -450,14 +540,7 @@ async fn console(engine: &Engine, id: &str, tail: u32, session: &mut Session) ->
                     since: None,
                     levels: true,
                 };
-                if follow(
-                    engine,
-                    &name,
-                    std::mem::replace(&mut options, next),
-                    session,
-                )
-                .await?
-                {
+                if follow(engine, name, std::mem::replace(&mut options, next), session).await? {
                     return Ok(());
                 }
             }
@@ -616,6 +699,29 @@ async fn files(
     let name = container(id);
     let data = format!("type=volume,src={name}-data,dst=/data");
     let kept = format!("type=volume,src={name}-backups,dst=/backups");
+    let backups = matches!(
+        file,
+        FileCall::Backup { .. } | FileCall::Restore { .. } | FileCall::BackupRemove { .. }
+    );
+    let input = matches!(file, FileCall::Write { .. } | FileCall::Unpack { .. });
+    let mut mounts = vec![data];
+    if backups {
+        mounts.push(kept);
+    }
+    run_script(engine, image, &mounts, body, &values, input, session).await
+}
+
+/// Runs `body` in a helper container without network, as the game's user, with `mounts`;
+/// with `input` the session's bytes are its standard input, and its output goes back.
+pub(crate) async fn run_script(
+    engine: &Engine,
+    image: &str,
+    mounts: &[String],
+    body: &str,
+    values: &[String],
+    input: bool,
+    session: &mut Session,
+) -> Reply<()> {
     let mut arguments = vec![
         "run",
         "--rm",
@@ -631,20 +737,45 @@ async fn files(
         "--user",
         USER,
         "--log-driver=none",
-        "--mount",
-        &data,
     ];
-    if matches!(
-        file,
-        FileCall::Backup { .. } | FileCall::Restore { .. } | FileCall::BackupRemove { .. }
-    ) {
-        arguments.extend(["--mount", kept.as_str()]);
+    for mount in mounts {
+        arguments.extend(["--mount", mount.as_str()]);
     }
-    let body = format!("set -eu\nset -o pipefail 2>/dev/null || true\n{body}");
+    let body = strict(body);
     arguments.extend(["--entrypoint=/bin/sh", image, "-c", &body, "jadro"]);
     arguments.extend(values.iter().map(String::as_str));
+    run_with(engine, &arguments, input, session).await
+}
+
+/// Stops at the first failure. Some shells don't know `pipefail`, and an unknown option ends a
+/// script on the spot, `|| true` or not, so it is tried in a shell of its own first.
+fn strict(body: &str) -> String {
+    format!("set -eu\nif (set -o pipefail) 2>/dev/null; then set -o pipefail; fi\n{body}")
+}
+
+/// As `run_script`, inside a container that already runs: much cheaper for work every few seconds.
+pub(crate) async fn exec_script(
+    engine: &Engine,
+    container: &str,
+    body: &str,
+    values: &[String],
+    input: bool,
+    session: &mut Session,
+) -> Reply<()> {
+    let body = strict(body);
+    let mut arguments = vec!["exec", "-i", container, "/bin/sh", "-c", &body, "jadro"];
+    arguments.extend(values.iter().map(String::as_str));
+    run_with(engine, &arguments, input, session).await
+}
+
+async fn run_with(
+    engine: &Engine,
+    arguments: &[&str],
+    input: bool,
+    session: &mut Session,
+) -> Reply<()> {
     let mut child = engine
-        .cli(&arguments)
+        .cli(arguments)
         .stdin(Stdio::piped())
         .spawn()
         .map_err(|_| no_cli())?;
@@ -656,7 +787,7 @@ async fn files(
         let _ = (&mut stderr).take(16 * 1024).read_to_end(&mut text).await;
         text
     });
-    if matches!(file, FileCall::Write { .. } | FileCall::Unpack { .. }) {
+    if input {
         // After an interrupted transfer the script sees an early end, and the checksum fails.
         while let Some(data) = session.next().await? {
             if let Some(stdin) = &mut stdin
@@ -676,9 +807,9 @@ async fn files(
 }
 
 /// Minecraft's own status request, as its server list sends it.
-async fn ping(port: u16) -> Option<Value> {
+async fn ping(address: IpAddr, port: u16) -> Option<Value> {
     let work = async {
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.ok()?;
+        let mut stream = TcpStream::connect((address, port)).await.ok()?;
         let mut hello = vec![0x00, 0xff, 0xff, 0xff, 0xff, 0x0f, 9];
         hello.extend(b"localhost");
         hello.extend(port.to_be_bytes());

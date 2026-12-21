@@ -178,6 +178,140 @@ pub enum Call {
         image: String,
         file: FileCall,
     },
+    /// The base image ARK maps and their installer run on, with its digest.
+    ArkImage,
+    /// Installs or updates the machine's one copy of ARK: Survival Evolved with SteamCMD.
+    ArkInstall {
+        image: String,
+    },
+    /// Downloads Workshop mods into the machine's copy of the game, replacing older ones.
+    ArkMods {
+        image: String,
+        mods: Vec<u64>,
+    },
+    /// A map's two configuration files.
+    ArkConfig {
+        id: String,
+        image: String,
+        file: ArkConfigFile,
+    },
+    ArkCreate {
+        map: ArkSpec,
+    },
+    ArkAction {
+        id: String,
+        action: String,
+    },
+    ArkDelete {
+        id: String,
+        data: bool,
+    },
+    Arks,
+    /// Work in a cluster's shared folder on this machine, so Core can copy transfers between machines.
+    ArkClusterFiles {
+        cluster: String,
+        image: String,
+        file: ArkFile,
+    },
+    /// A map's log from its start on, followed until the session closes, also over a restart.
+    ArkLogs {
+        id: String,
+        tail: u32,
+    },
+    /// Sends a map's world as a compressed archive, or takes one and puts it in its place.
+    ArkWorld {
+        id: String,
+        image: String,
+        /// The checksum of an archive that follows; without it the world is sent.
+        restore: Option<String>,
+    },
+    /// Listens on the ports of maps that are off, until the session closes. Sends a JSON line for
+    /// what happens: `{"open":[ids]}`, `{"knock":id}` when someone joins, `{"closed":id}`.
+    ArkDoors {
+        doors: Vec<ArkDoor>,
+    },
+    /// One RCON command to a running map, over its port on the machine's loopback address.
+    ArkRcon {
+        id: String,
+        password: String,
+        command: String,
+    },
+}
+
+/// A cluster folder's files. Paths are relative to it and checked on both sides.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "do", rename_all = "kebab-case")]
+pub enum ArkFile {
+    /// Size, whole-second modification time and path of every file, tab-separated, one per line.
+    List,
+    Read {
+        path: String,
+    },
+    /// Receives the bytes, checks them, replaces the file in one step and keeps `mtime`.
+    Write {
+        path: String,
+        sha512: String,
+        mtime: i64,
+    },
+    Remove {
+        path: String,
+    },
+}
+
+/// A map that is off, and its answers to Steam's server queries.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ArkDoor {
+    pub id: String,
+    /// The map's first port, for the game; two further is the one for queries.
+    pub port: u16,
+    pub network: String,
+    pub info: Vec<u8>,
+    pub rules: Vec<u8>,
+}
+
+pub const MOST_MODS: usize = 100;
+
+/// The files a map reads its rules from.
+pub const ARK_CONFIGS: [&str; 2] = ["GameUserSettings.ini", "Game.ini"];
+
+/// Work on a map's configuration. The game rewrites its files while it runs and when it stops,
+/// so a wanted version is kept beside each one and put in its place when the map starts.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "do", rename_all = "kebab-case")]
+pub enum ArkConfigFile {
+    /// One line per file: name, locked (0/1), waiting for a start (0/1) and its text in base64.
+    Read,
+    /// Receives the wanted version.
+    Write { name: String, sha512: String },
+    /// A locked file is read-only for the game and put back at every start.
+    Lock { name: String, locked: bool },
+}
+
+/// One ARK map. It uses four ports from `port`: game, raw socket and query over UDP on the
+/// chosen network, and RCON over TCP on loopback only.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ArkSpec {
+    pub id: String,
+    pub image: String,
+    /// The map's name in the game, such as `TheIsland`.
+    pub map: String,
+    /// The name in the server list.
+    pub session: String,
+    pub port: u16,
+    pub network: String,
+    pub memory_mb: u64,
+    /// Maps with the same cluster key and cluster volume pass characters, creatures and items.
+    pub cluster: String,
+    pub max_players: u32,
+    pub rcon_password: String,
+    /// Steam IDs allowed to join; nobody else can.
+    pub allowed: Vec<String>,
+    /// Steam IDs that are admins in the game, without the admin password.
+    #[serde(default)]
+    pub admins: Vec<String>,
+    /// Workshop mods in the order the game loads them.
+    #[serde(default)]
+    pub mods: Vec<u64>,
 }
 
 /// Work in a game's own folder. Paths are relative to it and checked on both sides.
@@ -312,6 +446,84 @@ pub fn valid_path(path: &str) -> bool {
                 .split('/')
                 .all(|part| !part.is_empty() && part != "." && part != ".." && part.len() <= 255))
 }
+/// The maps of ARK: Survival Evolved that come with the game.
+pub const ARK_MAPS: [&str; 12] = [
+    "TheIsland",
+    "TheCenter",
+    "ScorchedEarth_P",
+    "Ragnarok",
+    "Aberration_P",
+    "Extinction",
+    "Valguero_P",
+    "Genesis",
+    "CrystalIsles",
+    "Gen2",
+    "LostIsland",
+    "Fjordur",
+];
+
+/// A 17-digit SteamID64.
+pub fn valid_steam_id(id: &str) -> bool {
+    id.len() == 17 && id.starts_with("7656119") && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+impl ArkSpec {
+    /// The first thing that can't be accepted, as a sentence.
+    pub fn problem(&self) -> Option<&'static str> {
+        let plain = |text: &str, most: usize| {
+            !text.is_empty()
+                && text.len() <= most
+                && text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || " _-".contains(c))
+        };
+        if !valid_game(&self.id) {
+            return Some("The map's id is invalid");
+        }
+        if !ARK_MAPS.contains(&self.map.as_str()) {
+            return Some("Choose one of ARK's maps");
+        }
+        if !plain(&self.session, 63) {
+            return Some("The server name may use letters, digits, spaces, _ and -");
+        }
+        if !(1024..=65530).contains(&self.port) {
+            return Some("The port must be between 1024 and 65530");
+        }
+        if !(4096..=32768).contains(&self.memory_mb) {
+            return Some("An ARK map needs between 4 and 32 GB of memory");
+        }
+        if !(8..=64).contains(&self.cluster.len())
+            || !self.cluster.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            return Some("The cluster key is invalid");
+        }
+        if !(1..=127).contains(&self.max_players) {
+            return Some("Between 1 and 127 players can join a map");
+        }
+        if !(16..=64).contains(&self.rcon_password.len())
+            || !self
+                .rcon_password
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric())
+        {
+            return Some("The RCON password is invalid");
+        }
+        if self.allowed.is_empty()
+            || self.allowed.len() > 500
+            || !self.allowed.iter().all(|id| valid_steam_id(id))
+        {
+            return Some("Allow at least one player by Steam ID");
+        }
+        if self.admins.len() > 500 || !self.admins.iter().all(|id| valid_steam_id(id)) {
+            return Some("An admin's Steam ID is invalid");
+        }
+        if self.mods.len() > MOST_MODS || self.mods.contains(&0) {
+            return Some("The list of mods is invalid");
+        }
+        None
+    }
+}
+
 pub fn valid_game(id: &str) -> bool {
     (4..=40).contains(&id.len())
         && id

@@ -161,6 +161,19 @@ impl Inner {
                 | GameCommand { .. }
                 | GameInstall { .. }
                 | GameFiles { .. }
+                | ArkImage
+                | ArkInstall { .. }
+                | ArkMods { .. }
+                | ArkConfig { .. }
+                | ArkCreate { .. }
+                | ArkAction { .. }
+                | ArkDelete { .. }
+                | Arks
+                | ArkLogs { .. }
+                | ArkDoors { .. }
+                | ArkWorld { .. }
+                | ArkRcon { .. }
+                | ArkClusterFiles { .. }
         );
         if game {
             let games = self

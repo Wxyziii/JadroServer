@@ -1,0 +1,7 @@
+[Unit]
+Description=Jadro: follow a changed public address
+After=jadro-ark-network.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/jadro-ark-network check
