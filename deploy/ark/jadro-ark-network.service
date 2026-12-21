@@ -1,0 +1,15 @@
+[Unit]
+Description=Jadro: ARK maps reachable over Tailscale
+After=network-online.target tailscaled.service
+Wants=network-online.target tailscaled.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/jadro-ark-network start
+ExecStop=/usr/local/sbin/jadro-ark-network stop
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
