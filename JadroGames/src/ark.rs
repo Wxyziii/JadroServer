@@ -19,11 +19,11 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{collections::HashMap, time::Duration};
 
-/// Titles and the memory a map gets by default, in MB. Measured on The Island: 6 GB right after
-/// starting, so every map gets room above that.
+/// Titles and the memory a map gets by default, in MB. Measured: The Island and The Center use
+/// 5 to 6 GB right after starting; the bigger maps get more.
 const MAPS: [(&str, &str, u64); 12] = [
-    ("TheIsland", "The Island", 7168),
-    ("TheCenter", "The Center", 7168),
+    ("TheIsland", "The Island", 6144),
+    ("TheCenter", "The Center", 6144),
     ("ScorchedEarth_P", "Scorched Earth", 7168),
     ("Ragnarok", "Ragnarok", 8192),
     ("Aberration_P", "Aberration", 7168),
@@ -350,7 +350,8 @@ impl Games {
             .ark_maps(None)
             .await?
             .iter()
-            .filter(|m| m.machine == machine && m.id != besides)
+            // Only running maps hold memory: a cluster has more maps than run at once.
+            .filter(|m| m.machine == machine && m.id != besides && self.map_running(m))
             .map(|m| m.doc.memory_mb)
             .sum())
     }
@@ -1167,13 +1168,10 @@ async fn create_map(
             "An ARK map needs between 4 and 32 GB of memory",
         ));
     }
-    if memory_mb
-        > offer
-            .memory_mb
-            .saturating_sub(games.free_memory_used(&draft.machine_id).await?)
-    {
+    // Checked against what runs when the map starts; here only that it can ever fit.
+    if memory_mb > offer.memory_mb {
         return Err(Fault::invalid(
-            "The machine doesn't have that much memory left for games",
+            "The machine doesn't have that much memory for games",
         ));
     }
     let used: Vec<u16> = sqlx::query_scalar("SELECT port FROM ark_maps WHERE machine_id=?")
@@ -1284,8 +1282,7 @@ async fn edit_map(
         let offer = offers
             .get(&map.machine)
             .ok_or_else(|| Fault::invalid("This machine doesn't host games"))?;
-        let others = games.free_memory_used(&map.machine).await? - map.doc.memory_mb;
-        if !(4096..=32768).contains(&mb) || mb > offer.memory_mb.saturating_sub(others) {
+        if !(4096..=32768).contains(&mb) || mb > offer.memory_mb {
             return Err(Fault::invalid(
                 "The machine doesn't have that much memory left for games",
             ));

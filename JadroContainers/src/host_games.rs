@@ -86,7 +86,13 @@ impl Games {
         besides: &str,
     ) -> Reply<()> {
         let mut all = rows(engine).await?;
-        all.extend(crate::host_ark::rows(engine).await?);
+        // Stopped ARK maps hold no memory: a cluster switches between more maps than run at once.
+        all.extend(
+            crate::host_ark::rows(engine)
+                .await?
+                .into_iter()
+                .filter(|row| row["State"]["Running"] == true),
+        );
         let others: u64 = all
             .iter()
             .filter(|row| row["Name"].as_str().map(|n| n.trim_start_matches('/')) != Some(besides))
