@@ -10,6 +10,8 @@ mod host_ark;
 mod host_doors;
 #[cfg(unix)]
 mod host_games;
+#[cfg(unix)]
+mod host_playit;
 mod server;
 
 pub use docker::Docker;

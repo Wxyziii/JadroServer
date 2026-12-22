@@ -17,6 +17,7 @@ mod configs;
 mod content;
 mod hosts;
 mod packs;
+mod playit;
 mod routes;
 mod servers;
 mod software;
@@ -63,6 +64,8 @@ pub struct Inner {
     writing: tokio::sync::Mutex<()>,
     /// Held while an ARK map's configuration is read, changed and stored.
     configuring: tokio::sync::Mutex<()>,
+    playit: Mutex<playit::Live>,
+    playit_poke: tokio::sync::Notify,
     /// Held while an ARK map gets its ports.
     adding: tokio::sync::Mutex<()>,
     events: broadcast::Sender<Value>,
@@ -110,9 +113,13 @@ pub struct Doc {
     pub pending: BTreeMap<String, String>,
     pub schedules: Vec<backups::Schedule>,
     pub pack: Option<packs::Pack>,
-    /// Where people on the internet join, such as a playit.gg tunnel to this server's port.
-    /// Jadro only shows it; the tunnel is set up outside Jadro.
+    /// Where people on the internet join: the address playit gave it, or one its owner entered for
+    /// a tunnel that was set up outside Jadro.
     pub public_address: Option<String>,
+    /// Anyone on the internet can join through playit.
+    pub playit: bool,
+    /// Its tunnel there.
+    pub tunnel: Option<String>,
 }
 
 impl Game {
@@ -175,6 +182,8 @@ impl Games {
             live: Mutex::default(),
             ark: Mutex::default(),
             configuring: tokio::sync::Mutex::default(),
+            playit: Mutex::default(),
+            playit_poke: tokio::sync::Notify::new(),
             adding: tokio::sync::Mutex::default(),
             busy: Mutex::default(),
             newest: Mutex::default(),
@@ -189,6 +198,7 @@ impl Games {
         tokio::spawn(games.clone().keep_worlds());
         tokio::spawn(games.clone().keep_versions());
         tokio::spawn(games.clone().keep_schedules());
+        tokio::spawn(games.clone().keep_playit());
         Ok(Some(games))
     }
 

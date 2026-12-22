@@ -199,6 +199,9 @@ impl Games {
             Call::GameFiles { id, image, file } => {
                 return files(engine, &id, &image, file, session).await;
             }
+            Call::Playit { secret, games } => {
+                crate::host_playit::run(engine, secret.as_deref(), &games).await?
+            }
             _ => return Err(Fault::internal()),
         };
         session.send(value.to_string().as_bytes()).await
@@ -333,7 +336,7 @@ fn private(address: IpAddr) -> bool {
     }
 }
 
-fn container(id: &str) -> String {
+pub(crate) fn container(id: &str) -> String {
     format!("jadro-game-{id}")
 }
 
@@ -443,6 +446,7 @@ async fn delete(engine: &Engine, id: &str, data: bool) -> Reply<Value> {
         Err(fault) if fault.status != 404 => Err(fault),
         _ => Ok(()),
     };
+    crate::host_playit::leave(engine, &name).await;
     gone(engine.delete(&format!("/networks/{name}")).await)?;
     if data {
         for suffix in ["data", "backups"] {

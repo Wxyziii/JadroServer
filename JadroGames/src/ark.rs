@@ -1279,8 +1279,8 @@ impl Drop for MapBusy {
 type Answer = Reply<Json<Value>>;
 
 pub fn routes<S: Clone + Send + Sync + 'static>(games: Games) -> Router<S> {
-    crate::hosts::routes(crate::ark_backups::routes(crate::ark_setup::routes(
-        Router::new(),
+    crate::playit::routes(crate::hosts::routes(crate::ark_backups::routes(
+        crate::ark_setup::routes(Router::new()),
     )))
     .route("/v1/games/ark", get(overview))
     .route("/v1/games/ark/clusters", post(create_cluster))

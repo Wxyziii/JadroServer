@@ -230,6 +230,11 @@ impl Games {
             let old = old.ok_or_else(|| Fault::invalid(format!("“{key}” can't be set here")))?;
             check_property(key, old, value)?;
         }
+        if game.doc.playit && changes.get("online-mode").is_some_and(|v| v != "true") {
+            return Err(Fault::conflict(
+                "This server is open to the internet through playit, so online-mode stays on",
+            ));
+        }
         self.change(&game.id, |g| {
             remember(g, &changes);
             g.doc.pending.extend(changes.clone());

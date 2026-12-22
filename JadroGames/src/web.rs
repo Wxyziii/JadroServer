@@ -12,7 +12,7 @@ use std::{
 };
 use tokio::io::AsyncWriteExt;
 
-const HOSTS: [&str; 28] = [
+const HOSTS: [&str; 29] = [
     "piston-meta.mojang.com",
     "piston-data.mojang.com",
     "launcher.mojang.com",
@@ -39,6 +39,7 @@ const HOSTS: [&str; 28] = [
     "maven.creeperhost.net",
     "api.steampowered.com",
     "api.tailscale.com",
+    "api.playit.gg",
     "steamcommunity.com",
     "images.steamusercontent.com",
 ];
@@ -310,6 +311,52 @@ impl Web {
             };
         }
         keep_secret(&self.key_file, key.as_bytes()).await
+    }
+
+    /// One call to playit.gg. Its own refusals are the inner error; the key is never logged.
+    pub async fn playit(
+        &self,
+        path: &str,
+        key: Option<&str>,
+        body: &Value,
+    ) -> Reply<Result<Value, Value>> {
+        let silent = || Fault::new(502, "playit.gg doesn't answer");
+        let mut request = self.playit_request(path)?.json(body);
+        if let Some(key) = key {
+            request = request.header("authorization", format!("Agent-Key {key}"));
+        }
+        // Its refusals carry their reason whatever the status is.
+        let mut response = request.send().await.map_err(|_| silent())?;
+        if response.status().as_u16() == 429 {
+            return Err(Fault::new(
+                503,
+                "playit.gg wants fewer requests. Try again shortly",
+            ));
+        }
+        let mut data = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| silent())? {
+            if data.len() + chunk.len() > 4 << 20 {
+                return Err(Fault::new(502, "playit.gg's answer is too large"));
+            }
+            data.extend_from_slice(&chunk);
+        }
+        let answer: Value = serde_json::from_slice(&data)
+            .map_err(|_| Fault::new(502, "playit.gg's answer is invalid"))?;
+        match answer["status"].as_str() {
+            Some("success") => Ok(Ok(answer["data"].clone())),
+            Some("fail" | "error") => Ok(Err(answer["data"].clone())),
+            _ => Err(Fault::new(502, "playit.gg's answer is invalid")),
+        }
+    }
+
+    fn playit_request(&self, path: &str) -> Reply<RequestBuilder> {
+        // Tests run against a stand-in on loopback; released builds know only the real one.
+        #[cfg(debug_assertions)]
+        if let Ok(base) = std::env::var("JADRO_TEST_PLAYIT") {
+            return Ok(Client::new().post(format!("{base}{path}")));
+        }
+        let url = format!("https://api.playit.gg{path}");
+        self.request(Method::POST, &url).map(|r| r.1)
     }
 
     /// A short-lived token for an OAuth client of the owner's tailnet.

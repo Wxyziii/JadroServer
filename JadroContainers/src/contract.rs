@@ -178,6 +178,12 @@ pub enum Call {
         image: String,
         file: FileCall,
     },
+    /// Runs playit.gg's agent with this key for exactly these servers. No servers stops it; no key
+    /// also removes what it kept.
+    Playit {
+        secret: Option<String>,
+        games: Vec<String>,
+    },
     /// The base image ARK maps and their installer run on, with its digest.
     ArkImage,
     /// Installs or updates the machine's one copy of ARK: Survival Evolved with SteamCMD.

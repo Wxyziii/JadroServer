@@ -10975,7 +10975,11 @@
                   },
                   "public_address": {
                     "type": "string",
-                    "description": "Where people on the internet join, such as a playit.gg tunnel to this server's home-network address and port. Shown as the address of the public network. An empty text removes it. Needs no restart."
+                    "description": "Where people on the internet join when the owner runs a tunnel of their own. Refused while playit is on, which decides the address itself. An empty text removes it. Needs no restart."
+                  },
+                  "playit": {
+                    "type": "boolean",
+                    "description": "Whether anyone on the internet can join through playit. Switching it on needs the server stopped, playit connected on its machine and online-mode on; it turns the whitelist on. Switching it off works at any time."
                   }
                 }
               }
@@ -17071,6 +17075,243 @@
           }
         }
       }
+    },
+    "/v1/games/playit": {
+      "get": {
+        "operationId": "listPlayit",
+        "description": "Each game machine's connection to playit.gg. Never contains its key. Requires administrator access.",
+        "responses": {
+          "200": {
+            "description": "Connections",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "machine_id",
+                          "state",
+                          "url",
+                          "servers",
+                          "status"
+                        ],
+                        "properties": {
+                          "machine_id": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": "string",
+                            "enum": [
+                              "off",
+                              "waiting",
+                              "connected",
+                              "expired",
+                              "rejected",
+                              "failed"
+                            ]
+                          },
+                          "url": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "The link to approve on playit.gg while waiting."
+                          },
+                          "servers": {
+                            "type": "integer",
+                            "description": "Servers open to the internet."
+                          },
+                          "status": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "description": "Null until the first look after connecting.",
+                            "properties": {
+                              "program": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "premium": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "verified": {
+                                "type": "boolean"
+                              },
+                              "notices": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "tunnels": {
+                                "type": "integer"
+                              },
+                              "error": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or malformed credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/games/playit/{machine}": {
+      "post": {
+        "operationId": "connectPlayit",
+        "description": "Make a link the owner approves on playit.gg within 15 minutes. Core then collects the key itself. Requires administrator access.",
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The link",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "url"
+                  ],
+                  "properties": {
+                    "url": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or malformed credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already connected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The machine doesn't host games",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "disconnectPlayit",
+        "description": "Call off a waiting link, or close every public server on the machine, delete Jadro's tunnels and forget the key. Requires administrator access.",
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "401": {
+            "description": "Missing or malformed credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -21126,6 +21367,11 @@
           },
           "accept_eula": {
             "type": "boolean"
+          },
+          "playit": {
+            "type": "boolean",
+            "default": false,
+            "description": "Anyone on the internet can join through playit, on top of the network. Turns the whitelist on."
           }
         }
       },
@@ -21346,6 +21592,29 @@
                 "type": "null"
               }
             ]
+          },
+          "playit": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Set while the server is open through playit; its address is the one of the public network.",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "waiting",
+                  "ready"
+                ]
+              },
+              "detail": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Why there is no address yet."
+              }
+            }
           }
         }
       },
@@ -21439,6 +21708,10 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "playit": {
+                  "type": "boolean",
+                  "description": "Whether playit is connected on this machine."
                 }
               }
             }

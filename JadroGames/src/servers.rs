@@ -38,6 +38,9 @@ pub struct Draft {
     whitelist: bool,
     online_mode: bool,
     networks: Vec<String>,
+    /// Anyone on the internet can join, through playit.
+    #[serde(default)]
+    playit: bool,
     #[serde(default)]
     accept_eula: bool,
 }
@@ -50,6 +53,7 @@ pub struct Edit {
     networks: Option<Vec<String>>,
     /// An empty text removes it.
     public_address: Option<String>,
+    playit: Option<bool>,
 }
 
 /// A host name or IP address with an optional port, as players type it into Minecraft.
@@ -157,6 +161,19 @@ impl Games {
         Ok(minecraft + self.ark_memory(machine, "").await?)
     }
 
+    /// A server strangers can reach needs real accounts, or anyone could take any player's name.
+    async fn check_public(&self, machine: &str, online_mode: bool) -> Reply<()> {
+        if !online_mode {
+            return Err(Fault::conflict(
+                "Turn on online-mode first. Without real Minecraft accounts, anyone on the internet could join under any player's name",
+            ));
+        }
+        if !self.playit_connected(machine).await? {
+            return Err(Fault::conflict("Connect playit on this machine first"));
+        }
+        Ok(())
+    }
+
     async fn check_place(
         &self,
         machine: &str,
@@ -247,6 +264,11 @@ impl Games {
         let memory_mb = draft.memory_bytes >> 20;
         self.check_place(&draft.machine_id, "", memory_mb, port, &draft.networks)
             .await?;
+        if draft.playit {
+            self.check_public(&draft.machine_id, draft.online_mode)
+                .await?;
+        }
+        let whitelist = draft.whitelist || draft.playit;
         let text = |value: &dyn ToString| value.to_string();
         let pending = [
             ("level-name", world.name.clone()),
@@ -256,8 +278,8 @@ impl Games {
             ("hardcore", text(&world.hardcore)),
             ("max-players", text(&draft.max_players)),
             ("motd", draft.motd.clone()),
-            ("white-list", text(&draft.whitelist)),
-            ("enforce-whitelist", text(&draft.whitelist)),
+            ("white-list", text(&whitelist)),
+            ("enforce-whitelist", text(&whitelist)),
             ("online-mode", text(&draft.online_mode)),
         ];
         let doc = Doc {
@@ -268,7 +290,8 @@ impl Games {
             world: draft.world.name,
             max_players: draft.max_players,
             motd: draft.motd,
-            whitelist: draft.whitelist,
+            whitelist,
+            playit: draft.playit,
             online_mode: draft.online_mode,
             pending: pending
                 .into_iter()
@@ -287,6 +310,7 @@ impl Games {
             .execute(&self.jobs.db)
             .await
             .map_err(port_taken)?;
+        self.playit_poke.notify_one();
         self.find(&id).await
     }
 
@@ -442,6 +466,10 @@ impl Games {
         ] {
             text = set_property(&text, key, value);
         }
+        if game.doc.playit {
+            // Also when the file was edited by hand.
+            text = set_property(&text, "online-mode", "true");
+        }
         if text.as_bytes() != before {
             self.write(game, "server.properties", text.as_bytes())
                 .await?;
@@ -586,6 +614,20 @@ impl Games {
                 ));
             }
         };
+        let playit = edit.playit.filter(|on| *on != game.doc.playit);
+        if playit == Some(true) {
+            // The whitelist it needs is read when the server starts.
+            if self.running(game) {
+                return Err(Fault::conflict("Stop the server first"));
+            }
+            self.check_public(&game.machine, game.doc.online_mode)
+                .await?;
+        }
+        if public.is_some() && edit.playit.unwrap_or(game.doc.playit) {
+            return Err(Fault::invalid(
+                "playit decides this server's public address",
+            ));
+        }
         let container =
             edit.memory_bytes.is_some() || edit.port.is_some() || edit.networks.is_some();
         let _busy = self.claim(&game.id, "updating")?;
@@ -613,8 +655,22 @@ impl Games {
                 if let Some(public) = public {
                     g.doc.public_address = public;
                 }
+                if let Some(on) = playit {
+                    g.doc.playit = on;
+                    g.doc.tunnel = None;
+                    g.doc.public_address = None;
+                    if on {
+                        g.doc.whitelist = true;
+                        for key in ["white-list", "enforce-whitelist"] {
+                            g.doc.pending.insert(key.into(), "true".into());
+                        }
+                    }
+                }
             })
             .await?;
+        if playit.is_some() {
+            self.playit_poke.notify_one();
+        }
         if container && next.doc.installed {
             self.make_container(&next).await?;
         }
@@ -646,6 +702,8 @@ impl Games {
                 .await?;
         }
         crate::lock(&self.live).remove(&game.id);
+        // Its tunnel goes with it.
+        self.playit_poke.notify_one();
         Ok(())
     }
 
@@ -734,7 +792,7 @@ impl Games {
             "players_online":if state == "running" { row["status"]["online"].clone() } else { Value::Null },
             "max_players":game.doc.max_players,"motd":game.doc.motd,"cpu_percent":number("cpu_percent"),
             "memory_bytes":number("memory_bytes"),"memory_limit_bytes":game.doc.memory_mb << 20,
-            "tps":null,"started_at":number("started_at"),"world_bytes":live.world_bytes,
+            "playit":self.playit_state(game),"tps":null,"started_at":number("started_at"),"world_bytes":live.world_bytes,
             "last_backup_at":last,"online_mode":game.doc.online_mode,"whitelist":game.doc.whitelist,
             "can_manage":true,"icon":self.web.icon(pack.and_then(|p| p.icon.as_deref())),
         })
