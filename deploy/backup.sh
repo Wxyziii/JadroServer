@@ -105,6 +105,25 @@ if [[ -n "${JADRO_BACKUP_GAME_VOLUMES:-}" ]]; then
         selection+=(--files-from-verbatim "$stage/game-volumes.txt")
     fi
 fi
+# Disks backed up whole, such as Drive's. An unmounted one is an empty folder: everything else is
+# still saved, but the run fails and no older snapshot is removed.
+missing_disks=()
+if [[ -n "${JADRO_BACKUP_DISKS:-}" ]]; then
+    IFS=: read -ra disks <<< "$JADRO_BACKUP_DISKS"
+    : > "$stage/disks.txt"
+    for disk in "${disks[@]}"; do
+        [[ "$disk" == /* ]]
+        if mountpoint -q "$disk"; then
+            printf '%s\n' "$disk" >> "$stage/disks.txt"
+            selection+=(--exclude "$disk/lost+found")
+        else
+            missing_disks+=("$disk")
+        fi
+    done
+    if [[ -s "$stage/disks.txt" ]]; then
+        selection+=(--files-from-verbatim "$stage/disks.txt")
+    fi
+fi
 check_options=()
 case "${JADRO_BACKUP_CHECK_PERCENT:-0}" in
     0) ;;
@@ -138,6 +157,11 @@ restic check "${check_options[@]}"
 # A successful backup can still omit SQLite due to an exclusion rule.
 # Require a byte-identical readback before expiring any older snapshot.
 restic dump "$snapshot_id" "$snapshot" | cmp -s -- "$snapshot" -
+if (( ${#missing_disks[@]} )); then
+    phase=drive
+    echo "Not mounted, so not backed up: ${missing_disks[*]}" >&2
+    exit 1
+fi
 phase=retention
 publish_status running null null
 # Pruning frees the space of forgotten snapshots; without it the repository only grows.

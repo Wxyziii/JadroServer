@@ -1,0 +1,19 @@
+[Unit]
+Description=Copy the newest Jadro backup outside the home
+Wants=network-online.target
+After=network-online.target jadro-backup.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/jadro/backup.env
+EnvironmentFile=/etc/jadro/offsite.env
+Environment=RESTIC_CACHE_DIR=/var/cache/jadro-offsite
+CacheDirectory=jadro-offsite
+CacheDirectoryMode=0700
+ExecStart=/opt/jadro/tools/backup-offsite
+UMask=0077
+Nice=10
+CPUWeight=25
+IOWeight=25
+MemoryHigh=50%
+NoNewPrivileges=yes

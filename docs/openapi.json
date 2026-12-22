@@ -6088,6 +6088,74 @@
         }
       }
     },
+    "/v1/backups/offsite": {
+      "get": {
+        "operationId": "getOffsiteBackup",
+        "description": "Read how the last copy to a repository outside the home went. Requires administrator access.",
+        "responses": {
+          "200": {
+            "description": "Whether an off-site copy is set up, and its last run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "configured",
+                    "last"
+                  ],
+                  "properties": {
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "last": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/BackupStatus"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or malformed credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Backup status is unreadable or invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/backups/inventory": {
       "get": {
         "summary": "Read the latest verified local backup inventory",
@@ -15544,7 +15612,16 @@
               "machine.offline",
               "machine.online",
               "job.failed",
-              "service.failed"
+              "service.failed",
+              "disk.full",
+              "disk.failing",
+              "disk.errors",
+              "backup.failed",
+              "backup.overdue",
+              "backup.recovered",
+              "offsite.failed",
+              "offsite.overdue",
+              "offsite.recovered"
             ]
           },
           "target": {
@@ -16249,8 +16326,10 @@
               "database",
               "backup",
               "repository_check",
+              "drive",
               "retention",
-              "complete"
+              "complete",
+              "offsite"
             ]
           },
           "destination": {
