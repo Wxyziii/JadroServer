@@ -416,6 +416,17 @@ impl Ini {
         self
     }
 
+    /// With the version line of `GameUserSettings.ini`. The game deletes a file without it at the
+    /// start and makes one with its own defaults, so a new map would lose every setting.
+    pub fn with_version(mut self) -> Self {
+        const SECTION: &str = "/Script/ShooterGame.ShooterGameUserSettings";
+        let empty = self.0.iter().all(|line| line.trim().is_empty());
+        if !empty && self.get(SECTION, "Version").is_none() {
+            self.set(SECTION, "Version", &["5".into()]);
+        }
+        self
+    }
+
     pub fn text(&self) -> String {
         let mut text = self.0.join("\n");
         if !text.is_empty() {
@@ -861,6 +872,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_first_settings_file_has_the_line_the_game_looks_for() {
+        let line = "[/Script/ShooterGame.ShooterGameUserSettings]\nVersion=5\n";
+        let made = Ini::parse("[ServerSettings]\nHarvestAmountMultiplier=4\n").with_version();
+        assert!(made.text().ends_with(line));
+        assert_eq!(
+            made.get("ServerSettings", "HarvestAmountMultiplier")
+                .as_deref(),
+            Some("4")
+        );
+        // Once there, it is the game's.
+        let once = made.text();
+        assert_eq!(Ini::parse(&once).with_version().text(), once);
+        let theirs = line.replace('5', "6");
+        assert_eq!(Ini::parse(&theirs).with_version().text(), theirs);
+        assert_eq!(Ini::parse("").with_version().text(), "");
     }
 
     #[test]
