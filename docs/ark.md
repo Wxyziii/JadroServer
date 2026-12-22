@@ -12,7 +12,7 @@ Maps belong to a cluster and may run on several machines. All routes are for adm
 
 **Mods** come from the Steam Workshop without a key and belong to the cluster. **Rules** are edited in a wanted copy beside each configuration file, put in place at every start; a locked file is also read-only for the game.
 
-**Backups** of `SavedArks` are kept in `JADRO_GAMES_ROOT/ark-backups` on Core's machine: every six hours while a map runs and at each stop, the newest ten and one a day for two weeks.
+**Backups** of `SavedArks` are kept in `JADRO_GAMES_ROOT/ark-backups` on Core's machine: every six hours while a map runs and at each stop, the newest ten and one a day for two weeks. The nightly backup takes these copies and each map's `jadro-ark-*-saved` volume on the server itself, so a world is covered before its first copy exists.
 
 ## Friends' PCs
 

@@ -96,10 +96,12 @@ if [[ -n "${JADRO_BACKUP_EXCLUDES:-}" ]]; then
     selection+=(--exclude-file "$JADRO_BACKUP_EXCLUDES")
 fi
 # Game servers come and go, and each has volumes of its own: those there are tonight.
+# An ARK world is taken as it lies too: Jadro's own copies of it only exist once its map has run.
 if [[ -n "${JADRO_BACKUP_GAME_VOLUMES:-}" ]]; then
     volumes=$(realpath "$JADRO_BACKUP_GAME_VOLUMES")
     find "$volumes" -mindepth 1 -maxdepth 1 -type d \
-        \( -name 'jadro-game-*-data' -o -name 'jadro-game-*-backups' -o -name 'jadro-ark-cluster-*' \) \
+        \( -name 'jadro-game-*-data' -o -name 'jadro-game-*-backups' \
+        -o -name 'jadro-ark-*-saved' -o -name 'jadro-ark-cluster-*' \) \
         -print > "$stage/game-volumes.txt"
     if [[ -s "$stage/game-volumes.txt" ]]; then
         selection+=(--files-from-verbatim "$stage/game-volumes.txt")
