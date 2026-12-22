@@ -11,13 +11,41 @@ use jadro_link::{Fault, Reply};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Duration};
 
-const LARGEST: u64 = 1 << 20;
+pub(crate) const LARGEST: u64 = 1 << 20;
 const PLAYER_FILES: [&str; 4] = [
     "usercache.json",
     "ops.json",
     "whitelist.json",
     "banned-players.json",
 ];
+
+/// Files that are text by their name, wherever they are.
+pub(crate) fn editable(path: &str) -> bool {
+    let kind = path
+        .rsplit_once('.')
+        .map(|(_, kind)| kind.to_ascii_lowercase());
+    configures(path)
+        || matches!(
+            kind.as_deref(),
+            Some(
+                "log"
+                    | "md"
+                    | "xml"
+                    | "csv"
+                    | "sh"
+                    | "js"
+                    | "zs"
+                    | "mcfunction"
+                    | "mcmeta"
+                    | "lang"
+                    | "html"
+                    | "css"
+                    | "sk"
+                    | "kts"
+                    | "lua"
+            )
+        )
+}
 
 fn configures(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -130,7 +158,18 @@ impl Games {
             .collect())
     }
 
-    async fn config_raw(&self, game: &Game, path: &str) -> Reply<Vec<u8>> {
+    /// With `any` it may be any file of the server that isn't Jadro's.
+    async fn config_raw(&self, game: &Game, path: &str, any: bool) -> Reply<Vec<u8>> {
+        if any {
+            if path.is_empty() || !crate::files::open_path(path) || game.doc.image.is_empty() {
+                return Err(Fault::missing());
+            }
+            let data = self.read(game, path).await?.ok_or_else(Fault::missing)?;
+            if data.len() as u64 > LARGEST {
+                return Err(Fault::new(413, "The file is too large to edit here"));
+            }
+            return Ok(data);
+        }
         // Only what the list offers, so this can't read player data or anything else.
         let listed = valid_path(path)
             && configures(path)
@@ -145,8 +184,8 @@ impl Games {
         self.read(game, path).await?.ok_or_else(Fault::missing)
     }
 
-    pub(crate) async fn config(&self, game: &Game, path: &str) -> Reply<Value> {
-        let data = self.config_raw(game, path).await?;
+    pub(crate) async fn config(&self, game: &Game, path: &str, any: bool) -> Reply<Value> {
+        let data = self.config_raw(game, path, any).await?;
         let text = String::from_utf8(data).map_err(|_| Fault::invalid("This isn't a text file"))?;
         Ok(json!({"text":mask(&text),"revision":revision(text.as_bytes())}))
     }
@@ -157,6 +196,7 @@ impl Games {
         path: &str,
         text: &str,
         expected: &str,
+        any: bool,
     ) -> Reply<Value> {
         if text.len() as u64 > LARGEST || text.contains('\0') {
             return Err(Fault::new(413, "The file is too large"));
@@ -165,7 +205,15 @@ impl Games {
             return Err(Fault::conflict(reason));
         }
         let _busy = self.claim(&game.id, "saving")?;
-        let old = self.config_raw(game, path).await?;
+        if any && expected.is_empty() {
+            // A new file. It may not take another one's place.
+            if self.read(game, path).await?.is_some() {
+                return Err(Fault::conflict("There is a file with this name already"));
+            }
+            self.write(game, path, text.as_bytes()).await?;
+            return Ok(json!({"text":mask(text),"revision":revision(text.as_bytes())}));
+        }
+        let old = self.config_raw(game, path, any).await?;
         if revision(&old) != expected {
             return Err(Fault::conflict(
                 "The file changed meanwhile. Reload it and try again",
@@ -538,7 +586,7 @@ fn player_name(name: &str) -> bool {
 }
 
 /// Keeps what the list of servers shows in step with server.properties.
-fn remember(game: &mut Game, values: &BTreeMap<String, String>) {
+pub(crate) fn remember(game: &mut Game, values: &BTreeMap<String, String>) {
     let doc = &mut game.doc;
     if let Some(value) = values.get("max-players").and_then(|v| v.parse().ok()) {
         doc.max_players = value;

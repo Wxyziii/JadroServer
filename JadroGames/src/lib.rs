@@ -16,6 +16,7 @@ mod ark_sync;
 mod backups;
 mod configs;
 mod content;
+mod files;
 mod hosts;
 mod packs;
 mod playit;

@@ -96,7 +96,7 @@ impl Games {
     }
 
     /// Waits until the running server has written its world and stopped writing.
-    async fn quiet(&self, game: &Game) -> Reply<()> {
+    pub(crate) async fn quiet(&self, game: &Game) -> Reply<()> {
         let since: i64 = chrono::Utc::now().timestamp();
         self.command(game, "save-off").await?;
         self.command(game, "save-all flush").await?;

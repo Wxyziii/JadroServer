@@ -44,7 +44,18 @@ pub fn routes<S: Clone + Send + Sync + 'static>(games: Games) -> Router<S> {
         .route(&at("/telemetry"), get(telemetry))
         .route(&at("/players"), get(players).post(add_player))
         .route(&at("/players/{player}/actions"), post(act_on_player))
-        .route(&at("/worlds"), get(worlds))
+        .route(&at("/worlds"), get(worlds).post(bring_world))
+        .route(&at("/worlds/check"), post(check_world))
+        .route(&at("/worlds/{world}"), delete(delete_world))
+        .route(&at("/worlds/{world}/download"), get(download_world))
+        .route(&at("/files"), get(files))
+        .route(&at("/files/text"), get(text).put(save_text))
+        .route(&at("/files/content"), get(download))
+        .route(&at("/files/folder"), post(make_folder))
+        .route(&at("/files/move"), post(move_file))
+        .route(&at("/files/delete"), post(delete_files))
+        .route(&at("/files/upload"), post(place_upload))
+        .route(&at("/files/unpack"), post(unpack_upload))
         .route(&at("/worlds/{world}/activate"), post(activate))
         .route(&at("/properties"), get(properties).patch(set_properties))
         .route(&at("/config"), get(configs))
@@ -552,7 +563,7 @@ async fn config(
 ) -> Answer {
     let (_, game) = games.open(&headers, &id).await?;
     let path = query.get("path").ok_or_else(Fault::missing)?;
-    Ok(Json(games.config(&game, path).await?))
+    Ok(Json(games.config(&game, path, false).await?))
 }
 #[derive(Deserialize)]
 struct Save {
@@ -568,7 +579,7 @@ async fn save_config(
 ) -> Answer {
     let (actor, game) = games.open(&headers, &id).await?;
     let saved = games
-        .save_config(&game, &input.path, &input.text, &input.revision)
+        .save_config(&game, &input.path, &input.text, &input.revision, false)
         .await?;
     games
         .record(&actor, "games.config", &format!("{id}: {}", input.path))
@@ -793,6 +804,9 @@ async fn remove_addon(
 struct NewUpload {
     path: String,
     size: u64,
+    /// For the server's folder or a world, not as a mod or modpack.
+    #[serde(default)]
+    files: bool,
 }
 async fn upload(
     State(games): State<Games>,
@@ -801,7 +815,9 @@ async fn upload(
     Json(input): Json<NewUpload>,
 ) -> Answer {
     games.open(&headers, &id).await?;
-    let upload = games.upload_start(&id, &input.path, input.size).await?;
+    let upload = games
+        .upload_start(&id, &input.path, input.size, input.files)
+        .await?;
     games.upload_json(&id, &upload).await
 }
 async fn upload_state(
@@ -941,21 +957,47 @@ async fn export(
     let (_, game) = games.open(&headers, &id).await?;
     let _busy = games.claim(&id, "changing mods")?;
     let (scratch, path, name) = games.export_pack(&game).await?;
+    send(scratch, path, &name, "application/x-modrinth-modpack+zip").await
+}
+
+/// A file for the person's Downloads folder.
+async fn send(
+    scratch: crate::web::Scratch,
+    path: std::path::PathBuf,
+    name: &str,
+    kind: &str,
+) -> Reply<Response> {
     let file = tokio::fs::File::open(&path)
         .await
         .map_err(crate::web::disk)?;
     let size = file.metadata().await.map_err(crate::web::disk)?.len();
     // The open file outlives its folder.
     drop(scratch);
+    let plain: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && !matches!(c, '"' | '\\' | '%') || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut exact = String::new();
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            exact.push(byte.into());
+        } else {
+            exact.push_str(&format!("%{byte:02X}"));
+        }
+    }
     let headers = [
-        (
-            header::CONTENT_TYPE,
-            "application/x-modrinth-modpack+zip".to_owned(),
-        ),
+        (header::CONTENT_TYPE, kind.to_owned()),
         (header::CONTENT_LENGTH, size.to_string()),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
         (
             header::CONTENT_DISPOSITION,
-            format!("attachment; filename=\"{name}\""),
+            format!("attachment; filename=\"{plain}\"; filename*=UTF-8''{exact}"),
         ),
     ];
     Ok((
@@ -963,4 +1005,222 @@ async fn export(
         Body::from_stream(tokio_util::io::ReaderStream::new(file)),
     )
         .into_response())
+}
+
+const BINARY: &str = "application/octet-stream";
+
+fn path_of(query: &HashMap<String, String>) -> &str {
+    query.get("path").map(String::as_str).unwrap_or_default()
+}
+async fn files(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Query(query): Queries,
+) -> Answer {
+    let (_, game) = games.open(&headers, &id).await?;
+    let items = games.folder(&game, path_of(&query)).await?;
+    Ok(Json(json!({"items":items,"next_after":null})))
+}
+async fn text(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Query(query): Queries,
+) -> Answer {
+    let (_, game) = games.open(&headers, &id).await?;
+    Ok(Json(games.config(&game, path_of(&query), true).await?))
+}
+async fn save_text(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<Save>,
+) -> Answer {
+    let (actor, game) = games.open(&headers, &id).await?;
+    installed(&game)?;
+    games.may_change(&game, &input.path)?;
+    let saved = games
+        .save_config(&game, &input.path, &input.text, &input.revision, true)
+        .await?;
+    games
+        .record(&actor, "games.file.edit", &format!("{id}: {}", input.path))
+        .await?;
+    Ok(Json(saved))
+}
+async fn download(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Query(query): Queries,
+) -> Reply<Response> {
+    let (actor, game) = games.open(&headers, &id).await?;
+    let path = path_of(&query);
+    let (scratch, file, name) = games.take(&game, path).await?;
+    games
+        .record(&actor, "games.file.download", &format!("{id}: {path}"))
+        .await?;
+    send(scratch, file, &name, BINARY).await
+}
+#[derive(Deserialize)]
+struct Folder {
+    path: String,
+}
+async fn make_folder(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<Folder>,
+) -> Reply<StatusCode> {
+    let (actor, game) = games.open(&headers, &id).await?;
+    installed(&game)?;
+    games.make_folder(&game, &input.path).await?;
+    games
+        .record(
+            &actor,
+            "games.file.folder",
+            &format!("{id}: {}", input.path),
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+#[derive(Deserialize)]
+struct Move {
+    from: String,
+    to: String,
+}
+async fn move_file(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<Move>,
+) -> Reply<StatusCode> {
+    let (actor, game) = games.open(&headers, &id).await?;
+    installed(&game)?;
+    games.move_file(&game, &input.from, &input.to).await?;
+    let what = format!("{id}: {} to {}", input.from, input.to);
+    games.record(&actor, "games.file.move", &what).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+#[derive(Deserialize)]
+struct Delete {
+    paths: Vec<String>,
+}
+async fn delete_files(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<Delete>,
+) -> Reply<StatusCode> {
+    let (actor, game) = games.open(&headers, &id).await?;
+    installed(&game)?;
+    let shown: Vec<_> = input.paths.iter().take(10).cloned().collect();
+    let what = format!("{id}: {} ({})", shown.join(", "), input.paths.len());
+    games.delete_files(&game, input.paths).await?;
+    games.record(&actor, "games.file.delete", &what).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+#[derive(Deserialize)]
+struct Place {
+    upload: String,
+    path: String,
+    #[serde(default)]
+    replace: bool,
+}
+async fn place_upload(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<Place>,
+) -> Reply<StatusCode> {
+    let (actor, game) = games.open(&headers, &id).await?;
+    installed(&game)?;
+    games
+        .place_upload(&game, &input.upload, &input.path, input.replace)
+        .await?;
+    games
+        .record(
+            &actor,
+            "games.file.upload",
+            &format!("{id}: {}", input.path),
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn unpack_upload(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<Place>,
+) -> Started {
+    let (actor, game) = games.open(&headers, &id).await?;
+    installed(&game)?;
+    let me = games.clone();
+    job!(
+        games,
+        actor,
+        game,
+        "games.file.unpack",
+        "saving",
+        20,
+        async move { me.unpack_upload(&game, &input.upload, &input.path).await }
+    )
+}
+async fn check_world(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<crate::files::WorldOrder>,
+) -> Answer {
+    let (_, game) = games.open(&headers, &id).await?;
+    installed(&game)?;
+    Ok(Json(games.check_world(&game, &input.upload).await?))
+}
+async fn bring_world(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<crate::files::WorldOrder>,
+) -> Started {
+    let (actor, game) = games.open(&headers, &id).await?;
+    installed(&game)?;
+    if games.running(&game) {
+        return Err(Fault::conflict("Stop the server first"));
+    }
+    let me = games.clone();
+    job!(
+        games,
+        actor,
+        game,
+        "games.world.upload",
+        "updating",
+        20,
+        async move { me.bring_world(&game, &input).await }
+    )
+}
+async fn download_world(
+    State(games): State<Games>,
+    Path((id, world)): At<(String, String)>,
+    headers: HeaderMap,
+) -> Reply<Response> {
+    let (actor, game) = games.open(&headers, &id).await?;
+    installed(&game)?;
+    let (scratch, file, name) = games.take_world(&game, &world).await?;
+    games
+        .record(&actor, "games.world.download", &format!("{id}: {world}"))
+        .await?;
+    send(scratch, file, &name, "application/zip").await
+}
+async fn delete_world(
+    State(games): State<Games>,
+    Path((id, world)): At<(String, String)>,
+    headers: HeaderMap,
+) -> Reply<StatusCode> {
+    let (actor, game) = games.open(&headers, &id).await?;
+    installed(&game)?;
+    games.delete_world(&game, &world).await?;
+    games
+        .record(&actor, "games.world.delete", &format!("{id}: {world}"))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }

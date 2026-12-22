@@ -663,6 +663,17 @@ rm -f "$in.tar"; cp -a --remove-destination "$in/." /data/; rm -rf "$in""#,
                 .map(|p| at(p))
                 .collect::<Option<_>>()?,
         ),
+        FileCall::Pack { paths } => (
+            // The first name is always there, so an empty list never means everything.
+            r#"cd /data; first="$1"; [ -e "$first" ] || exit 44; shift
+for path; do shift; [ ! -e "$path" ] || set -- "$@" "$path"; done; code=0
+tar --warning=no-file-changed -cf - -- "$first" "$@" || code=$?; [ "$code" -le 1 ]"#,
+            paths
+                .iter()
+                .map(|p| (valid_path(p) && !p.is_empty() && !p.starts_with('-')).then(|| p.clone()))
+                .collect::<Option<Vec<_>>>()
+                .filter(|p| !p.is_empty())?,
+        ),
         FileCall::Size { path } => (
             r#"[ -e "$1" ] || exit 44; du -sb -- "$1" | cut -f1"#,
             vec![at(path)?],

@@ -348,6 +348,10 @@ pub enum FileCall {
     Remove {
         paths: Vec<String>,
     },
+    /// Sends these files and folders as a tar archive; those that aren't there are left out.
+    Pack {
+        paths: Vec<String>,
+    },
     Size {
         path: String,
     },
