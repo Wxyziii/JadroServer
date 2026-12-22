@@ -126,20 +126,30 @@ JADRO_GAMES_MEMORY_MB=$games
 JADRO_GAMES_NETWORKS=$networks
 EOF
 chmod 0640 /etc/jadro/agent.env; chown root:jadro-agent /etc/jadro/agent.env
+# /run/user is made again at every start of Linux, and the socket at every start of Docker. This is
+# a service of its own because the Agent's sees that folder read-only, even in its "+" commands.
+cat > /etc/systemd/system/jadro-agent-access.service <<EOF
+[Unit]
+Description=Let the Jadro Agent use rootless Docker
+After=user@$uid.service
+Wants=user@$uid.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c "i=0; while ! test -S $runtime/docker.sock && test \$\$i -lt 60; do i=\$\$((i+1)); sleep 1; done; setfacl -m u:jadro-agent:x $runtime && setfacl -m u:jadro-agent:rw $runtime/docker.sock"
+EOF
 cat > /etc/systemd/system/jadro-agent.service <<EOF
 [Unit]
 Description=Jadro Agent
-After=network-online.target user@$uid.service
-Wants=network-online.target user@$uid.service
+After=network-online.target user@$uid.service jadro-agent-access.service
+Wants=network-online.target user@$uid.service jadro-agent-access.service
 
 [Service]
 User=jadro-agent
 Group=jadro-agent
 EnvironmentFile=/etc/jadro/agent.env
-ExecStartPre=/bin/sh -c "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do test -S $runtime/docker.sock && exit 0; sleep 1; done; exit 0"
-# /run/user is made again at every start of WSL, and the socket at every start of Docker.
-ExecStartPre=+/usr/bin/setfacl -m u:jadro-agent:x $runtime
-ExecStartPre=+/usr/bin/setfacl -m u:jadro-agent:rw $runtime/docker.sock
+# Not ready yet: it fails here and tries again, with jadro-agent-access.service before it.
+ExecStartPre=/bin/sh -c "test -r $runtime/docker.sock && test -w $runtime/docker.sock"
 ExecStart=/opt/jadro/current/jadro-agent
 Restart=on-failure
 RestartSec=10
