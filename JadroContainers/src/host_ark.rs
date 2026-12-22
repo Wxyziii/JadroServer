@@ -456,9 +456,7 @@ async fn create(games: &Games, engine: &Engine, map: &ArkSpec) -> Reply<Value> {
         }
         engine.delete(&format!("/containers/{name}")).await?;
     }
-    games
-        .check_memory(engine, map.memory_mb << 20, &name)
-        .await?;
+    games.check_size(map.memory_mb)?;
     let labels = json!({"org.jadro.ark": map.id, "org.jadro.ark.cluster": map.cluster});
     let saved = format!("{name}-saved");
     let cluster = format!("jadro-ark-cluster-{}", map.cluster);

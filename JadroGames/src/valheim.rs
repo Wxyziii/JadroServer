@@ -252,7 +252,6 @@ impl Games {
         self.check_valheim_port(&draft.machine_id, "", port).await?;
         self.check_place(
             &draft.machine_id,
-            "",
             (memory_mb, LEAST_MB),
             port,
             &draft.networks,

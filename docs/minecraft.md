@@ -68,7 +68,7 @@ This replaces the host-approved templates above for Java servers: no image has t
 
 | Setting | Where | Meaning |
 | --- | --- | --- |
-| `JADRO_GAMES_MEMORY_MB` | Agent | Turns it on, and is the most memory all game servers get together |
+| `JADRO_GAMES_MEMORY_MB` | Agent | Turns it on, and is the most memory all running game servers get together. One server can be given all of it; whether it is free is checked when the server starts |
 | `JADRO_GAMES_NETWORKS` | Agent | `lan=ADDRESS,tailnet=ADDRESS`: the machine's private addresses to listen on. Public addresses are refused. Without it nobody can join. Each server listens on one of them: rootless Docker forwards every published address to the same address inside its namespace, so a port can be published on one address only |
 | `JADRO_DOCKER_SOCKET` | Agent | The rootless daemon, as in [docker.md](docker.md) |
 | `JADRO_GAMES_ROOT` | Core | A private folder for uploads, modpack archives, the CurseForge key and playit's keys, such as `/var/lib/jadro-core/games` |
@@ -85,7 +85,7 @@ Each server is the container `jadro-game-ID` with its own network, the volume `â
 
 **Starting and stopping.** Stopping sends the game's own `stop`, which saves the world, and waits 90 seconds. `stop` in Jadro's console ends the server for good; `/stop` typed by an operator in the game starts it again, because the container is meant to run. After three crashes within ten minutes Jadro stops trying and says so.
 
-**Mods and modpacks** come from Modrinth, from CurseForge with the owner's key, or from uploaded files. Required dependencies are added, and the wrong loader or version is refused. Modpacks are `.mrpack` files and CurseForge's manifest zips; Quilt packs and CurseForge's separate server packs aren't supported. What the owner changes is kept when a pack is updated, and what can't be kept is listed in `problems`. Paths in archives are checked, links are refused and their unpacked size is limited.
+**Mods and modpacks** come from Modrinth, from CurseForge with the owner's key, or from uploaded files. Required dependencies are added, and the wrong loader or version is refused. Modpacks are `.mrpack` files and CurseForge's manifest zips; Ready-made server packs work too: ZIP files with a server's folder, without an index. Core finds Minecraft and the loader from the loader's libraries, its installer or the start scripts, installs that loader itself, and leaves out the pack's own loader, scripts, player lists, world and `server.properties`, except that `allow-flight` is taken over. Quilt packs aren't supported. What the owner changes is kept when a pack is updated, and what can't be kept is listed in `problems`. Paths in archives are checked, links are refused and their unpacked size is limited.
 
 **Backups** are kept beside the server on the same machine. While one is made the running server stops writing, then continues. Jadro makes one before updates, modpack changes and restores, keeps the newest 14 automatic ones, and never removes manual ones by itself. They don't protect against a lost disk: add the Docker volumes to the host's own backup for that.
 

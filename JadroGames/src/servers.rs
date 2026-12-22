@@ -180,7 +180,6 @@ impl Games {
     pub(crate) async fn check_place(
         &self,
         machine: &str,
-        id: &str,
         (memory_mb, least): (u64, u64),
         port: u16,
         networks: &[String],
@@ -195,10 +194,12 @@ impl Games {
                 least / 1024
             )));
         }
-        if memory_mb > self.free_memory(machine, offer, id).await? {
-            return Err(Fault::invalid(
-                "The machine doesn't have that much memory left for games",
-            ));
+        // What runs right now doesn't matter yet: only a start needs the memory to be free.
+        if memory_mb > offer.memory_mb {
+            return Err(Fault::invalid(format!(
+                "This machine gives games {} GB of memory in all",
+                offer.memory_mb / 1024
+            )));
         }
         if port < 1024 {
             return Err(Fault::invalid("The port must be between 1024 and 65535"));
@@ -268,14 +269,8 @@ impl Games {
             .port
             .unwrap_or_else(|| (25565..26565).find(|p| !used.contains(p)).unwrap_or(25565));
         let memory_mb = draft.memory_bytes >> 20;
-        self.check_place(
-            &draft.machine_id,
-            "",
-            (memory_mb, 1024),
-            port,
-            &draft.networks,
-        )
-        .await?;
+        self.check_place(&draft.machine_id, (memory_mb, 1024), port, &draft.networks)
+            .await?;
         if draft.playit {
             self.check_public(&draft.machine_id, draft.online_mode)
                 .await?;
@@ -681,7 +676,6 @@ impl Games {
             }
             self.check_place(
                 &game.machine,
-                &game.id,
                 (memory_mb, game.least_memory()),
                 port,
                 &networks,
@@ -757,7 +751,6 @@ impl Games {
         let game = removed.into_iter().next().ok_or_else(Fault::missing)?;
         self.check_place(
             &game.machine,
-            id,
             (game.doc.memory_mb, game.least_memory()),
             game.port,
             &game.doc.networks,

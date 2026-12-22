@@ -22672,7 +22672,13 @@
                 },
                 "free_memory_bytes": {
                   "type": "integer",
-                  "format": "int64"
+                  "format": "int64",
+                  "description": "What running servers leave free now. A start needs that much; a server's settings don't."
+                },
+                "memory_bytes": {
+                  "type": "integer",
+                  "format": "int64",
+                  "description": "All memory this machine gives to games, which is the most one server can have."
                 },
                 "networks": {
                   "type": "array",
