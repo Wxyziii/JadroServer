@@ -97,6 +97,11 @@ impl Games {
 
     /// Waits until the running server has written its world and stopped writing.
     pub(crate) async fn quiet(&self, game: &Game) -> Reply<()> {
+        if game.is_valheim() {
+            // It can't be asked. It finishes each save, at most ten minutes ago, with a file of
+            // its own, so a copy taken meanwhile still has the save before.
+            return Ok(());
+        }
         let since: i64 = chrono::Utc::now().timestamp();
         self.command(game, "save-off").await?;
         self.command(game, "save-all flush").await?;
@@ -127,6 +132,14 @@ impl Games {
         ))
     }
 
+    /// Lets the running server write again.
+    pub(crate) async fn loud(&self, game: &Game) -> Reply<()> {
+        if game.is_valheim() {
+            return Ok(());
+        }
+        self.command(game, "save-on").await
+    }
+
     /// The caller has claimed the server.
     pub(crate) async fn back_up(&self, game: &Game, reason: &str) -> Reply<String> {
         let game = self.find(&game.id).await?;
@@ -145,7 +158,7 @@ impl Games {
         let made = made.await;
         if running {
             // Whatever happened, the server must write again.
-            self.command(&game, "save-on").await?;
+            self.loud(&game).await?;
         }
         let size: i64 = String::from_utf8_lossy(&made?)
             .trim()
@@ -276,6 +289,9 @@ impl Games {
                     "Schedules can back up, restart or send a command",
                 ));
             }
+            if item.action == "command" && game.is_valheim() {
+                return Err(Fault::invalid("Valheim's server takes no commands"));
+            }
             if due(&item.cron, None).is_none() {
                 return Err(Fault::invalid(format!(
                     "“{}” isn't a time Jadro understands",
@@ -344,7 +360,10 @@ impl Games {
                 "restart" => {
                     let minutes = item.warn_minutes.unwrap_or(0);
                     for left in (1..=minutes).rev() {
-                        if left == minutes || matches!(left, 1 | 2 | 5 | 10 | 15 | 30) {
+                        // Valheim has no way to tell players.
+                        if !game.is_valheim()
+                            && (left == minutes || matches!(left, 1 | 2 | 5 | 10 | 15 | 30))
+                        {
                             let unit = if left == 1 { "minute" } else { "minutes" };
                             games
                                 .command(

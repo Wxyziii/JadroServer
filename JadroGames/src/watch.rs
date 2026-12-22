@@ -71,7 +71,7 @@ impl Games {
             let games = self.load(None, false).await.unwrap_or_default();
             let kinds: std::collections::BTreeSet<_> =
                 games.into_iter().map(|g| g.doc.kind).collect();
-            for kind in kinds {
+            for kind in kinds.into_iter().filter(|k| k != crate::valheim::KIND) {
                 if let Ok(versions) = self.web.games(&kind).await {
                     self.note_newest(&kind, &versions);
                 }
@@ -156,12 +156,15 @@ impl Games {
             let _ = self.events.send(json!({"type":kind,"id":game.id}));
         }
         let up = live.row["status"].is_object();
+        if up && game.is_valheim() {
+            self.note_valheim(&game, &live.row["status"]).await;
+        }
         if up && !live.saving && !busy {
             // A backup that was cut off by a restart of Core leaves it turned off.
             if let Some(live) = lock(&self.live).get_mut(&game.id) {
                 live.saving = true;
             }
-            let _ = self.command(&game, "save-on").await;
+            let _ = self.loud(&game).await;
         }
         if up
             && live

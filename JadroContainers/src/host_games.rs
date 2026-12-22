@@ -119,7 +119,7 @@ impl Games {
     }
 
     pub fn offer(&self) -> Value {
-        json!({"memory_mb":self.memory_mb,"networks":self.networks})
+        json!({"memory_mb":self.memory_mb,"networks":self.networks,"steam":crate::host_steam::games()})
     }
 
     pub(crate) async fn perform(
@@ -203,9 +203,11 @@ impl Games {
             Call::GameFiles { id, image, file } => {
                 return files(engine, &id, &image, file, session).await;
             }
-            Call::SteamInstall { game, image } => {
-                crate::host_steam::install(engine, &game, &image).await?
-            }
+            Call::SteamInstall {
+                game,
+                image,
+                missing,
+            } => crate::host_steam::install(engine, &game, &image, missing).await?,
             Call::SteamCreate { server } => {
                 crate::host_steam::create(self, engine, &server).await?
             }
@@ -436,11 +438,7 @@ async fn act(engine: &Engine, id: &str, action: &str) -> Reply<Value> {
                 .await
         }
         // Without a time, Docker waits as long as the container was made to need.
-        "stop" => {
-            engine
-                .post(&format!("/containers/{name}/stop"), None)
-                .await
-        }
+        "stop" => engine.post(&format!("/containers/{name}/stop"), None).await,
         "kill" if details["State"]["Running"] == true => {
             engine
                 .post(&format!("/containers/{name}/stop?t=0"), None)

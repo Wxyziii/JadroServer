@@ -182,6 +182,8 @@ pub enum Call {
     SteamInstall {
         game: String,
         image: String,
+        /// Only if it isn't there yet.
+        missing: bool,
     },
     SteamCreate {
         server: SteamSpec,

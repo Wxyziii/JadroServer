@@ -105,6 +105,8 @@ fn public_address(text: &str) -> Value {
 pub struct Offer {
     pub memory_mb: u64,
     pub networks: BTreeMap<String, String>,
+    /// Games from Steam that the machine's Agent knows.
+    pub steam: Vec<String>,
 }
 
 impl Games {
@@ -126,6 +128,7 @@ impl Games {
                     Offer {
                         memory_mb,
                         networks,
+                        steam: serde_json::from_value(offer["steam"].clone()).unwrap_or_default(),
                     },
                 ))
             })
@@ -149,7 +152,7 @@ impl Games {
         Ok(offer.memory_mb.saturating_sub(used + ark))
     }
 
-    /// Memory promised to Minecraft servers and ARK maps on a machine, in MB.
+    /// Memory promised to servers and ARK maps on a machine, in MB.
     pub(crate) async fn free_memory_used(&self, machine: &str) -> Reply<u64> {
         let minecraft: u64 = self
             .load(None, false)
@@ -174,11 +177,11 @@ impl Games {
         Ok(())
     }
 
-    async fn check_place(
+    pub(crate) async fn check_place(
         &self,
         machine: &str,
         id: &str,
-        memory_mb: u64,
+        (memory_mb, least): (u64, u64),
         port: u16,
         networks: &[String],
     ) -> Reply<()> {
@@ -186,8 +189,11 @@ impl Games {
         let offer = offers
             .get(machine)
             .ok_or_else(|| Fault::invalid("This machine doesn't host games"))?;
-        if memory_mb < 1024 {
-            return Err(Fault::invalid("Minecraft needs at least 1 GB of memory"));
+        if memory_mb < least {
+            return Err(Fault::invalid(format!(
+                "The game needs at least {} GB of memory",
+                least / 1024
+            )));
         }
         if memory_mb > self.free_memory(machine, offer, id).await? {
             return Err(Fault::invalid(
@@ -262,8 +268,14 @@ impl Games {
             .port
             .unwrap_or_else(|| (25565..26565).find(|p| !used.contains(p)).unwrap_or(25565));
         let memory_mb = draft.memory_bytes >> 20;
-        self.check_place(&draft.machine_id, "", memory_mb, port, &draft.networks)
-            .await?;
+        self.check_place(
+            &draft.machine_id,
+            "",
+            (memory_mb, 1024),
+            port,
+            &draft.networks,
+        )
+        .await?;
         if draft.playit {
             self.check_public(&draft.machine_id, draft.online_mode)
                 .await?;
@@ -326,6 +338,9 @@ impl Games {
     /// Downloads the server software and makes the container. The server must be stopped.
     pub(crate) async fn install(&self, id: &str) -> Reply<Game> {
         let game = self.find(id).await?;
+        if game.is_valheim() {
+            return self.install_valheim(id).await;
+        }
         let build = self
             .web
             .build(
@@ -436,6 +451,9 @@ impl Games {
     }
 
     pub(crate) async fn make_container(&self, game: &Game) -> Reply<()> {
+        if game.is_valheim() {
+            return self.make_valheim(game).await;
+        }
         let spec = GameSpec {
             id: game.id.clone(),
             image: game.doc.image.clone(),
@@ -513,7 +531,15 @@ impl Games {
                     )));
                 }
             }
-            self.apply_settings(&game).await?;
+            // The game from Steam mustn't change while a server starts from it.
+            let _turn = if game.is_valheim() {
+                let turn = self.steam.lock().await;
+                self.ready_valheim(&game).await?;
+                Some(turn)
+            } else {
+                self.apply_settings(&game).await?;
+                None
+            };
             self.change(id, |g| {
                 g.doc.wanted = true;
                 g.doc.crashed = false;
@@ -614,6 +640,14 @@ impl Games {
                 ));
             }
         };
+        if let (Some(name), Some(rules)) = (name, &game.doc.valheim) {
+            crate::valheim::check_password(&rules.password, name)?;
+        }
+        if game.is_valheim() && (edit.playit == Some(true) || public.is_some()) {
+            return Err(Fault::conflict(
+                "Only Minecraft servers can use this for now",
+            ));
+        }
         let playit = edit.playit.filter(|on| *on != game.doc.playit);
         if playit == Some(true) {
             // The whitelist it needs is read when the server starts.
@@ -641,8 +675,18 @@ impl Games {
             if networks.is_empty() {
                 return Err(Fault::invalid("Choose at least one network"));
             }
-            self.check_place(&game.machine, &game.id, memory_mb, port, &networks)
-                .await?;
+            if game.is_valheim() {
+                self.check_valheim_port(&game.machine, &game.id, port)
+                    .await?;
+            }
+            self.check_place(
+                &game.machine,
+                &game.id,
+                (memory_mb, game.least_memory()),
+                port,
+                &networks,
+            )
+            .await?;
         }
         let next = self
             .change(&game.id, |g| {
@@ -714,7 +758,7 @@ impl Games {
         self.check_place(
             &game.machine,
             id,
-            game.doc.memory_mb,
+            (game.doc.memory_mb, game.least_memory()),
             game.port,
             &game.doc.networks,
         )
@@ -728,6 +772,11 @@ impl Games {
     }
 
     pub(crate) async fn command(&self, game: &Game, text: &str) -> Reply<()> {
+        if game.is_valheim() {
+            return Err(Fault::conflict(
+                "Valheim's server takes no commands. Admins can use them in the game with F5",
+            ));
+        }
         let call = Call::GameCommand {
             id: game.id.clone(),
             text: text.into(),
@@ -785,9 +834,18 @@ impl Games {
             .filter(|v| software::compare(v, &game.doc.version).is_gt())
             .cloned();
         let pack = game.doc.pack.as_ref();
+        let valheim = game.doc.valheim.as_ref().map(|v| {
+            let code = if on {
+                row["status"]["code"].clone()
+            } else {
+                Value::Null
+            };
+            json!({"world":game.doc.world,"crossplay":v.crossplay,"join_code":code,
+                "password":v.password})
+        });
         json!({
             "id":game.id,"revision":game.revision,"name":game.name,"machine_id":game.machine,
-            "game":"minecraft","type":game.doc.kind,"version":game.doc.version,"update_available":update,
+            "game":if game.is_valheim() { "valheim" } else { "minecraft" },"valheim":valheim,"type":game.doc.kind,"version":game.doc.version,"update_available":update,
             "state":state,"detail":detail,"container_id":row["container_id"],"addresses":addresses,
             "players_online":if state == "running" { row["status"]["online"].clone() } else { Value::Null },
             "max_players":game.doc.max_players,"motd":game.doc.motd,"cpu_percent":number("cpu_percent"),
@@ -823,6 +881,9 @@ impl Games {
     }
 
     pub(crate) async fn world_size(&self, game: &Game) -> Reply<u64> {
+        if game.is_valheim() {
+            return self.valheim_size(game, &game.doc.world).await;
+        }
         let path = game.doc.world.clone();
         let data = self.files(game, FileCall::Size { path }).await?;
         String::from_utf8_lossy(&data)

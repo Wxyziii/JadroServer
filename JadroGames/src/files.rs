@@ -368,6 +368,14 @@ impl Games {
         if !self.running(game) {
             return Ok(());
         }
+        if game.is_valheim() {
+            if crate::valheim::played(&game.doc.world, path) {
+                return Err(Fault::conflict(
+                    "The server uses this world while it runs. Stop it first",
+                ));
+            }
+            return Ok(());
+        }
         let top = path.split('/').next().unwrap_or(path);
         let world = game.doc.world.split('/').next().unwrap_or_default();
         let theirs = top == world || SIDES.iter().any(|s| top.strip_suffix(s) == Some(world));
@@ -619,7 +627,7 @@ impl Games {
         Ok((scratch, target, name.into()))
     }
 
-    async fn zipped(
+    pub(crate) async fn zipped(
         &self,
         game: &Game,
         paths: Vec<String>,
@@ -640,6 +648,9 @@ impl Games {
 
     /// A world with its other dimensions, as a ZIP. A running server saves first and waits.
     pub(crate) async fn take_world(&self, game: &Game, name: &str) -> Reply<Ready> {
+        if game.is_valheim() {
+            return self.take_valheim_world(game, name).await;
+        }
         if !world_folder(name) || self.entry(game, name).await?.is_none_or(|e| !e.folder) {
             return Err(Fault::missing());
         }
@@ -656,7 +667,7 @@ impl Games {
         }
         .await;
         // Whatever happened, the server must write again.
-        self.command(game, "save-on").await?;
+        self.loud(game).await?;
         made
     }
 
@@ -763,6 +774,9 @@ impl Games {
     }
 
     pub(crate) async fn delete_world(&self, game: &Game, name: &str) -> Reply<()> {
+        if game.is_valheim() {
+            return self.delete_valheim_world(game, name).await;
+        }
         if !world_folder(name)
             || self
                 .entry(game, &format!("{name}/level.dat"))

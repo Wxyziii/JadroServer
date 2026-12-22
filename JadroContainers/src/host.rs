@@ -161,6 +161,8 @@ impl Inner {
                 | GameCommand { .. }
                 | GameInstall { .. }
                 | GameFiles { .. }
+                | SteamInstall { .. }
+                | SteamCreate { .. }
                 | Playit { .. }
                 | ArkImage
                 | ArkInstall { .. }

@@ -25,6 +25,7 @@ mod servers;
 mod software;
 mod sources;
 mod transfer;
+mod valheim;
 mod watch;
 mod web;
 
@@ -72,6 +73,8 @@ pub struct Inner {
     configuring: tokio::sync::Mutex<()>,
     playit: Mutex<playit::Live>,
     playit_poke: tokio::sync::Notify,
+    /// Held while a machine's copy of a Steam game changes or a server starts from it.
+    steam: tokio::sync::Mutex<()>,
     /// Held while an ARK map gets its ports.
     adding: tokio::sync::Mutex<()>,
     events: broadcast::Sender<Value>,
@@ -126,6 +129,7 @@ pub struct Doc {
     pub playit: bool,
     /// Its tunnel there.
     pub tunnel: Option<String>,
+    pub valheim: Option<valheim::Valheim>,
 }
 
 impl Game {
@@ -190,6 +194,7 @@ impl Games {
             configuring: tokio::sync::Mutex::default(),
             playit: Mutex::default(),
             playit_poke: tokio::sync::Notify::new(),
+            steam: tokio::sync::Mutex::default(),
             adding: tokio::sync::Mutex::default(),
             busy: Mutex::default(),
             newest: Mutex::default(),

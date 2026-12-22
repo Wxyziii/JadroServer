@@ -5,7 +5,7 @@
 //! backups and deleting are the same code.
 
 use crate::{
-    contract::{SteamSpec, valid_token_line},
+    contract::SteamSpec,
     engine::Engine,
     host_ark::official,
     host_games::{Games, container, find},
@@ -23,9 +23,9 @@ struct Title {
     app: &'static str,
     /// UDP ports it uses, from its own port on.
     ports: u16,
-    /// Libraries that Ubuntu's base image lacks; the installer puts them beside the game.
+    /// Libraries its program needs that Ubuntu's base image lacks; the installer puts them beside the game.
     packages: &'static [&'static str],
-    /// Starts the game in /game with the port in `$1`; its arguments are lines of a file.
+    /// Runs the game in /game with the port in `$1`; its arguments are lines of a file.
     entry: &'static str,
     smallest_mb: u64,
     read: fn(&mut Players, &str),
@@ -36,7 +36,7 @@ const TITLES: [Title; 1] = [Title {
     name: "Valheim",
     app: "896660",
     ports: 2,
-    packages: &["libatomic1", "libpulse0"],
+    packages: &["libatomic1", "libpulse0", "libpulse-mainloop-glib0"],
     entry: VALHEIM,
     smallest_mb: 2048,
     read: valheim,
@@ -54,6 +54,7 @@ fn title(id: &str) -> Reply<&'static Title> {
 const VALHEIM: &str = r#"
 set -eu
 port=$1; set --
+mkdir -p /data/.jadro/home
 while IFS= read -r line; do set -- "$@" "$line"; done < /data/.jadro/arguments
 cd /game
 export SteamAppId=892970 LD_LIBRARY_PATH=/game/linux64:/game/.jadro-lib
@@ -64,11 +65,15 @@ exec ./valheim_server.x86_64 -nographics -batchmode -savedir /data -port "$port"
 /// SteamCMD from Valve, then the game `$1` into `$2`, and the libraries of the packages after that.
 /// SteamCMD's first run often stops with "Missing configuration" while it updates itself, so it
 /// gets three tries.
+///
+/// With packages, `/system` becomes the `/etc` of the game's servers: Valheim's crossplay needs
+/// certificates, and crashes when its user isn't in `passwd`.
 pub(crate) const INSTALL: &str = r#"
 set -eu
 app=$1; to=$2; shift 2
 export DEBIAN_FRONTEND=noninteractive
 libraries=/usr/lib/x86_64-linux-gnu
+[ $# -eq 0 ] || { cp -a /etc /tmp/etc; rm -f /tmp/etc/shadow* /tmp/etc/gshadow*; }
 ls "$libraries" > /tmp/before
 dpkg --add-architecture i386
 apt-get update -qq >/dev/null
@@ -80,6 +85,10 @@ if [ $# -gt 0 ]; then
         grep -qxF "${file##*/}" /tmp/before || cp -L "$file" "$new/"
     done
     rm -rf "$to/.jadro-lib"; mv "$new" "$to/.jadro-lib"
+    echo 'jadro:x:65532:65532::/data/.jadro/home:/usr/sbin/nologin' >> /tmp/etc/passwd
+    mkdir -p /tmp/etc/ssl/certs
+    cp -L /etc/ssl/certs/ca-certificates.crt /tmp/etc/ssl/certs/
+    cp -a /tmp/etc/. /system/
 fi
 mkdir -p /tmp/steamcmd && cd /tmp/steamcmd
 curl -sSfL https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz | tar -xz
@@ -88,7 +97,10 @@ for try in 1 2 3; do
         && grep -q "Success! App '$app'" /tmp/steamcmd.log; then
         chown -R 65532:65532 "$to"
         tail -n 3 /tmp/steamcmd.log
-        sed -n 's/^[[:space:]]*"buildid"[[:space:]]*"\([0-9]*\)".*/build=\1/p' "$to/steamapps/appmanifest_$app.acf" | head -n 1
+        # SteamCMD's last line has no end.
+        echo
+        sed -n 's/^[[:space:]]*"buildid"[[:space:]]*"\([0-9]*\)".*/build=\1/p' "$to/steamapps/appmanifest_$app.acf" | head -n 1 > "$to/.jadro-build"
+        cat "$to/.jadro-build"
         exit 0
     fi
 done
@@ -99,12 +111,50 @@ exit 1
 fn copy(title: &Title) -> String {
     format!("jadro-steam-{}", title.id)
 }
+fn system(title: &Title) -> String {
+    format!("{}-system", copy(title))
+}
 
-/// Installs or updates a game. Its servers must be stopped: they run from this copy.
-pub(crate) async fn install(engine: &Engine, game: &str, image: &str) -> Reply<Value> {
+/// The games this Agent can host, for Core.
+pub(crate) fn games() -> Vec<&'static str> {
+    TITLES.iter().map(|t| t.id).collect()
+}
+
+fn build(output: &[u8]) -> Option<String> {
+    let log = String::from_utf8_lossy(output);
+    let line = log.lines().rev().find_map(|l| l.strip_prefix("build="))?;
+    Some(line.trim().to_owned())
+}
+
+/// The build that is there, if the game was installed completely.
+async fn installed(engine: &Engine, title: &Title, image: &str) -> Option<String> {
+    let mount = format!("type=volume,src={},dst=/game,readonly", copy(title));
+    for name in [copy(title), system(title)] {
+        engine.get(&format!("/volumes/{name}")).await.ok()?;
+    }
+    let mut arguments = crate::host_ark::installer(&mount, image);
+    arguments.push("cat /game/.jadro-build");
+    let output = engine
+        .run(&arguments, None, 4096, Duration::from_secs(60))
+        .await
+        .ok()?;
+    build(&output)
+}
+
+/// Installs or updates a game. Its servers must be stopped: they run from this copy. With
+/// `missing`, a copy that is there is left as it is.
+pub(crate) async fn install(
+    engine: &Engine,
+    game: &str,
+    image: &str,
+    missing: bool,
+) -> Reply<Value> {
     let title = title(game)?;
     if !official(image) {
         return Err(Fault::invalid("The installer's image is invalid"));
+    }
+    if missing && let Some(build) = installed(engine, title, image).await {
+        return Ok(json!({"build": build}));
     }
     let running = crate::host_games::rows(engine).await?.iter().any(|row| {
         row["Config"]["Labels"]["org.jadro.steam"] == title.id && row["State"]["Running"] == true
@@ -115,23 +165,27 @@ pub(crate) async fn install(engine: &Engine, game: &str, image: &str) -> Reply<V
             title.name
         )));
     }
-    let name = copy(title);
-    let body = json!({"Name":name,"Driver":"local","Labels":{"org.jadro.steam":title.id}});
-    let made = engine.post("/volumes/create", Some(&body)).await?;
-    if made["Labels"]["org.jadro.steam"] != title.id {
-        return Err(Fault::conflict(
-            "A volume with this name belongs to something else",
-        ));
+    for name in [copy(title), system(title)] {
+        let body = json!({"Name":name,"Driver":"local","Labels":{"org.jadro.steam":title.id}});
+        let made = engine.post("/volumes/create", Some(&body)).await?;
+        if made["Labels"]["org.jadro.steam"] != title.id {
+            return Err(Fault::conflict(
+                "A volume with this name belongs to something else",
+            ));
+        }
     }
-    let mount = format!("type=volume,src={name},dst=/game");
+    let mount = format!("type=volume,src={},dst=/game", copy(title));
+    let etc = format!("--mount=type=volume,src={},dst=/system", system(title));
     let mut arguments = crate::host_ark::installer(&mount, image);
+    // SteamCMD exists for Intel processors only, and options come before the image.
+    arguments.splice(2..2, ["--platform=linux/amd64", etc.as_str()]);
     arguments.extend([INSTALL, "install", title.app, "/game"]);
     arguments.extend(title.packages);
     let output = engine
         .run(&arguments, None, 64 * 1024, Duration::from_secs(4 * 3600))
         .await?;
-    let log = String::from_utf8_lossy(&output);
-    let build = log.lines().find_map(|line| line.strip_prefix("build="));
+    let build =
+        build(&output).ok_or_else(|| Fault::new(502, "Steam didn't say what it installed"))?;
     Ok(json!({"build": build}))
 }
 
@@ -151,12 +205,14 @@ pub(crate) async fn create(games: &Games, engine: &Engine, server: &SteamSpec) -
             server.network
         ))
     })?;
-    let source = copy(title);
-    if engine.get(&format!("/volumes/{source}")).await.is_err() {
-        return Err(Fault::conflict(format!(
-            "Install {} on this machine first",
-            title.name
-        )));
+    let (source, etc) = (copy(title), system(title));
+    for name in [&source, &etc] {
+        if engine.get(&format!("/volumes/{name}")).await.is_err() {
+            return Err(Fault::conflict(format!(
+                "Install {} on this machine first",
+                title.name
+            )));
+        }
     }
     let name = container(&server.id);
     if let Some(old) = find(engine, &server.id).await? {
@@ -167,7 +223,8 @@ pub(crate) async fn create(games: &Games, engine: &Engine, server: &SteamSpec) -
     }
     let memory = server.memory_mb << 20;
     games.check_memory(engine, memory, &name).await?;
-    let ports = || (server.port..server.port + title.ports).map(|port| (format!("{port}/udp"), port));
+    let ports =
+        || (server.port..server.port + title.ports).map(|port| (format!("{port}/udp"), port));
     let exposed: serde_json::Map<_, _> = ports().map(|(key, _)| (key, json!({}))).collect();
     let bindings: serde_json::Map<_, _> = ports()
         .map(|(key, port)| {
@@ -187,7 +244,10 @@ pub(crate) async fn create(games: &Games, engine: &Engine, server: &SteamSpec) -
             "PortBindings": bindings, "NetworkMode": name,
             "Mounts": [
                 {"Type":"volume","Source":source,"Target":"/game","ReadOnly":true},
-                {"Type":"volume","Source":format!("{name}-data"),"Target":"/data"},
+                {"Type":"volume","Source":etc,"Target":"/etc","ReadOnly":true},
+                // Without NoCopy, Docker gives a folder that is still empty back to root.
+                {"Type":"volume","Source":format!("{name}-data"),"Target":"/data",
+                    "VolumeOptions":{"NoCopy":true}},
             ],
             "ReadonlyRootfs": true, "Tmpfs": {"/tmp":"rw,nosuid,size=64m"},
             "CapDrop": ["ALL"], "SecurityOpt": ["no-new-privileges"],
@@ -205,4 +265,193 @@ pub(crate) async fn create(games: &Games, engine: &Engine, server: &SteamSpec) -
         )
         .await?;
     Ok(json!({"id": made["Id"]}))
+}
+
+/// Who plays, as far as a game's log tells.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Players {
+    ready: bool,
+    version: Option<String>,
+    /// What players enter to join from anywhere, with crossplay.
+    code: Option<String>,
+    /// Account and, once in the world, the character's name.
+    people: Vec<(String, Option<String>)>,
+}
+
+impl Players {
+    fn status(&self) -> Option<Value> {
+        let here = self
+            .people
+            .iter()
+            .filter_map(|(id, name)| Some((id, name.as_ref()?)));
+        let sample: Vec<_> = here
+            .map(|(id, name)| json!({"id":id,"name":name}))
+            .collect();
+        self.ready.then(|| {
+            json!({"online":sample.len(),"max":null,"sample":sample,"version":self.version,
+                "code":self.code})
+        })
+    }
+}
+
+/// Reads a line of Valheim's log. The server answers no questions while it isn't public.
+fn valheim(players: &mut Players, line: &str) {
+    // "12/22/2026 21:12:55: " comes before most lines.
+    let text = match line.split_once(": ") {
+        Some((time, rest)) if time.len() == 19 && time.as_bytes()[2] == b'/' => rest,
+        _ => line,
+    };
+    let text = text.trim();
+    if text == "Game server connected" {
+        players.ready = true;
+    } else if let Some(version) = text.strip_prefix("Valheim version: ") {
+        let version = version.split(' ').next().unwrap_or(version);
+        players.version = Some(version.trim_start_matches("l-").into());
+    } else if let Some((_, code)) = text.split_once(" registered with join code ") {
+        players.code = Some(code.chars().filter(char::is_ascii_digit).collect());
+    } else if let Some((_, count)) = text.split_once(", now ")
+        && text.contains(" that has join code ")
+    {
+        // Only this is certain about players who come through the relay.
+        if count.starts_with("0 ") {
+            players.people.clear();
+        }
+    } else if let Some(id) = text.strip_prefix("Got handshake from client ") {
+        players.people.retain(|p| p.0 != id);
+        players.people.push((id.into(), None));
+    } else if let Some(rest) = text.strip_prefix("Got character ZDOID from ") {
+        // It comes again after every death.
+        let name = rest.rsplit_once(" : ").map_or(rest, |r| r.0).trim();
+        if !players.people.iter().any(|p| p.1.as_deref() == Some(name))
+            && let Some(person) = players.people.iter_mut().find(|p| p.1.is_none())
+        {
+            person.1 = Some(name.into());
+        }
+    } else if let Some(id) = text.strip_prefix("Closing socket ") {
+        players.people.retain(|p| p.0 != id.trim());
+    }
+}
+
+struct Seen {
+    /// The container and when it started: another start is another story.
+    run: String,
+    until: String,
+    players: Players,
+}
+
+/// What the logs of running servers told so far.
+#[derive(Default)]
+pub(crate) struct Watched(Mutex<HashMap<String, Seen>>);
+
+impl Watched {
+    /// What `ping` answers for Minecraft, or None while the game still starts.
+    pub(crate) async fn look(&self, engine: &Engine, game: &str, row: &Value) -> Option<Value> {
+        let title = TITLES.iter().find(|t| t.id == game)?;
+        let (id, started) = (row["Id"].as_str()?, row["State"]["StartedAt"].as_str()?);
+        let run = format!("{id} {started}");
+        let known = {
+            let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            all.remove(id).filter(|seen| seen.run == run)
+        };
+        let mut seen = known.unwrap_or_else(|| Seen {
+            run,
+            until: started.into(),
+            players: Players::default(),
+        });
+        let arguments = [
+            "container",
+            "logs",
+            "--timestamps",
+            "--since",
+            &seen.until,
+            id,
+        ];
+        let log = engine
+            .run(&arguments, None, 40 << 20, Duration::from_secs(15))
+            .await;
+        for line in String::from_utf8_lossy(&log.unwrap_or_default()).lines() {
+            let Some((time, text)) = line.split_once(' ') else {
+                continue;
+            };
+            // Docker gives the last line again.
+            if time > seen.until.as_str() {
+                (title.read)(&mut seen.players, text);
+                seen.until = time.into();
+            }
+        }
+        let status = seen.players.status();
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        all.insert(id.into(), seen);
+        status
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(lines: &[&str]) -> Players {
+        let mut players = Players::default();
+        for line in lines {
+            valheim(&mut players, line);
+        }
+        players
+    }
+
+    #[test]
+    fn valheims_log_says_who_plays() {
+        let start = [
+            "12/22/2026 21:12:55: Valheim version: l-1.0.32 (network version 42)",
+            "12/22/2026 21:19:48: Opened Steam server",
+        ];
+        assert_eq!(read(&start).status(), None, "it still starts");
+        let mut lines = start.to_vec();
+        lines.extend([
+            "12/22/2026 21:19:48: Game server connected",
+            "12/22/2026 21:20:01: Got handshake from client 11",
+            "12/22/2026 21:20:02: Got handshake from client 22",
+            "12/22/2026 21:20:03: Peer 22 has wrong password",
+            "12/22/2026 21:20:03: Closing socket 22",
+            "12/22/2026 21:20:09: Got character ZDOID from Ragnar the : Red : 12345:1",
+            "12/22/2026 21:25:09: Got character ZDOID from Ragnar the : Red : 0:0",
+            "12/22/2026 21:26:00: Got handshake from client 33",
+        ]);
+        let status = read(&lines).status().unwrap();
+        assert_eq!(status["online"], 1, "one is still connecting");
+        assert_eq!(status["version"], "1.0.32");
+        assert_eq!(
+            status["sample"][0],
+            json!({"id":"11","name":"Ragnar the : Red"})
+        );
+        lines.push("12/22/2026 21:30:00: Closing socket 11");
+        assert_eq!(read(&lines).status().unwrap()["online"], 0);
+    }
+
+    #[test]
+    fn crossplay_has_a_join_code() {
+        let players = read(&[
+            "12/22/2026 21:17:44: Game server connected",
+            "12/22/2026 21:17:50: New session server \"A\" that has join code , now 0 player(s)",
+            "12/22/2026 21:17:53: Session \"A\" registered with join code 646260",
+            "12/22/2026 21:18:00: Got handshake from client playfab/AB",
+            "12/22/2026 21:18:05: Got character ZDOID from Freya : 1:1",
+        ]);
+        assert_eq!(players.status().unwrap()["code"], "646260");
+        assert_eq!(players.status().unwrap()["online"], 1);
+        let mut players = players;
+        valheim(
+            &mut players,
+            "Player connection lost server \"A\" that has join code 646260, now 0 player(s)",
+        );
+        assert_eq!(players.status().unwrap()["online"], 0);
+    }
+
+    #[test]
+    fn the_build_is_found_behind_steams_colours() {
+        assert_eq!(
+            build(b"\x1b[0mOK\n\x1b[0m\nbuild=27032955\n").as_deref(),
+            Some("27032955")
+        );
+        assert_eq!(build(b"nothing"), None);
+    }
 }
