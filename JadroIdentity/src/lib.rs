@@ -39,7 +39,8 @@ pub struct Identity {
     login: LoginState,
 }
 impl Identity {
-    /// Initializes identity policy with the database, bootstrap digest and exact browser origin.
+    /// Initializes identity policy with the database, bootstrap digest and exact browser origins,
+    /// separated by commas.
     pub fn new(db: SqlitePool, admin_hash: String, origin: Option<String>) -> Result<Self> {
         Ok(Self {
             db,
@@ -166,7 +167,7 @@ const COOKIE_FLAGS: &str = "Path=/; Secure; HttpOnly; SameSite=Strict";
 
 #[derive(Clone)]
 struct LoginState {
-    pub origin: Option<String>,
+    origins: Vec<String>,
     hashing: std::sync::Arc<Semaphore>,
     unknown_hash: String,
     attempts: std::sync::Arc<tokio::sync::Mutex<LoginAttempts>>,
@@ -184,8 +185,13 @@ const FAILURES_PER_ACCOUNT: u32 = 10;
 const TRACKED_ACCOUNTS: usize = 4096;
 
 impl LoginState {
-    pub fn new(origin: Option<String>) -> Result<Self> {
-        if let Some(value) = &origin {
+    pub fn new(origins: Option<String>) -> Result<Self> {
+        let origins: Vec<String> = origins
+            .iter()
+            .flat_map(|list| list.split(','))
+            .map(|value| value.trim().to_owned())
+            .collect();
+        for value in &origins {
             let uri: axum::http::Uri = value.parse()?;
             ensure!(
                 uri.scheme_str() == Some("https")
@@ -194,11 +200,11 @@ impl LoginState {
                         .is_some_and(|authority| !authority.as_str().contains('@'))
                     && uri.path_and_query().is_none_or(|path| path.as_str() == "/")
                     && !value.ends_with('/'),
-                "JADRO_BROWSER_ORIGIN must be an HTTPS origin without a trailing slash"
+                "JADRO_BROWSER_ORIGIN must be HTTPS origins without a trailing slash, separated by commas"
             );
         }
         Ok(Self {
-            origin,
+            origins,
             hashing: std::sync::Arc::new(Semaphore::new(2)),
             unknown_hash: hash_password(&token())
                 .map_err(|_| anyhow::anyhow!("cannot initialize password hasher"))?,
@@ -266,15 +272,11 @@ fn cookie_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 fn check_origin(state: &LoginState, headers: &HeaderMap) -> Api<()> {
-    match (
-        state.origin.as_deref(),
-        headers
-            .get(header::ORIGIN)
-            .and_then(|value| value.to_str().ok()),
-    ) {
-        (Some(expected), Some(actual)) if expected == actual => Ok(()),
-        _ => Err(ApiError(StatusCode::FORBIDDEN)),
-    }
+    let known = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|actual| state.origins.iter().any(|origin| origin == actual));
+    known.then_some(()).ok_or(ApiError(StatusCode::FORBIDDEN))
 }
 
 /// A same-site page can open a WebSocket with the session cookie, and WebSockets skip CORS, so
@@ -711,5 +713,41 @@ mod tests {
         assert!(needs_origin(&Method::GET, "/v1/drive/events", &plain));
         assert!(needs_origin(&Method::POST, "/v1/session", &plain));
         assert!(!needs_origin(&Method::GET, "/v1/account", &plain));
+    }
+
+    #[test]
+    fn only_listed_origins_count() {
+        let list = "https://192.0.2.1:8443, https://jadro.example:8443";
+        let state = LoginState::new(Some(list.into())).unwrap();
+        let from = |origin: Option<&'static str>| {
+            let mut headers = HeaderMap::new();
+            if let Some(origin) = origin {
+                headers.insert(header::ORIGIN, HeaderValue::from_static(origin));
+            }
+            headers
+        };
+        for good in ["https://192.0.2.1:8443", "https://jadro.example:8443"] {
+            assert!(check_origin(&state, &from(Some(good))).is_ok(), "{good}");
+        }
+        for bad in [
+            None,
+            Some("null"),
+            Some("https://192.0.2.1"),
+            Some("http://jadro.example:8443"),
+            Some("https://jadro.example:8443.evil.example"),
+            Some(list),
+        ] {
+            assert!(check_origin(&state, &from(bad)).is_err(), "{bad:?}");
+        }
+        let nobody = LoginState::new(None).unwrap();
+        assert!(check_origin(&nobody, &from(Some("https://192.0.2.1:8443"))).is_err());
+        for wrong in [
+            "",
+            "https://a.example,",
+            "http://a.example",
+            "https://a.example/",
+        ] {
+            assert!(LoginState::new(Some(wrong.into())).is_err(), "{wrong}");
+        }
     }
 }
