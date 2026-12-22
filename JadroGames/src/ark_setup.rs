@@ -723,7 +723,11 @@ impl Games {
         {
             return Err(Fault::invalid("The file may only hold text"));
         }
-        let data = ini::encode(&Ini::parse(text).without_password().text());
+        let mut next = Ini::parse(text).without_password();
+        if file == 0 {
+            next = next.with_version();
+        }
+        let data = ini::encode(&next.text());
         let call = ArkConfigFile::Write {
             name: FILES[file].into(),
             sha512: sha512(&data),
@@ -802,6 +806,9 @@ impl Games {
                 if !shared {
                     next.put(index, key, lines);
                 }
+            }
+            if index == 0 {
+                next = next.with_version();
             }
             let next = next.text();
             if next != file.stored {
