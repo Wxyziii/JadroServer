@@ -59,29 +59,6 @@ cd /ark/ShooterGame/Binaries/Linux
 exec ./ShooterGameServer "$@"
 "#;
 
-/// Runs as root in its own container, because apt needs it: Ubuntu's 32-bit runtime for
-/// SteamCMD, SteamCMD from Valve, then the game. SteamCMD's first run often stops with
-/// "Missing configuration" while it updates itself, so it gets three tries.
-const INSTALL: &str = r#"
-set -eu
-export DEBIAN_FRONTEND=noninteractive
-dpkg --add-architecture i386
-apt-get update -qq >/dev/null
-apt-get install -y -qq --no-install-recommends lib32gcc-s1 ca-certificates curl >/dev/null
-mkdir -p /tmp/steamcmd && cd /tmp/steamcmd
-curl -sSfL https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz | tar -xz
-for try in 1 2 3; do
-    if ./steamcmd.sh +force_install_dir /ark +login anonymous +app_update "$1" validate +quit > /tmp/steamcmd.log 2>&1 \
-        && grep -q "Success! App '$1'" /tmp/steamcmd.log; then
-        chown -R 65532:65532 /ark
-        tail -n 3 /tmp/steamcmd.log
-        exit 0
-    fi
-done
-tail -n 20 /tmp/steamcmd.log
-exit 1
-"#;
-
 /// Downloads mods with SteamCMD beside the game, then unpacks them into it. The download is
 /// deleted again: SteamCMD would otherwise keep a second copy of every mod.
 const MODS: &str = r#"
@@ -215,8 +192,8 @@ async fn volume(engine: &Engine, name: &str, labels: &Value) -> Reply<()> {
     Ok(())
 }
 
-/// A container that runs SteamCMD as root with the game's copy at /ark; a script follows.
-fn installer<'a>(mount: &'a str, image: &'a str) -> Vec<&'a str> {
+/// A container that runs SteamCMD as root with the game's copy mounted; a script follows.
+pub(crate) fn installer<'a>(mount: &'a str, image: &'a str) -> Vec<&'a str> {
     vec![
         "run",
         "--rm",
@@ -259,7 +236,7 @@ async fn install(engine: &Engine, image: &str) -> Reply<Value> {
     volume(engine, GAME, &json!({"org.jadro.ark": "game"})).await?;
     let mount = format!("type=volume,src={GAME},dst=/ark");
     let mut arguments = installer(&mount, image);
-    arguments.extend([INSTALL, "install", APP]);
+    arguments.extend([crate::host_steam::INSTALL, "install", APP, "/ark"]);
     let output = engine
         .run(&arguments, None, 64 * 1024, Duration::from_secs(4 * 3600))
         .await?;

@@ -45,6 +45,8 @@ pub struct Games {
     networks: BTreeMap<String, IpAddr>,
     /// Ports held for ARK maps that are off.
     pub(crate) doors: crate::host_doors::Doors,
+    /// Who plays on servers that say so only in their log.
+    pub(crate) players: std::sync::Arc<crate::host_steam::Watched>,
 }
 
 impl Games {
@@ -74,6 +76,7 @@ impl Games {
             memory_mb,
             networks,
             doors: Default::default(),
+            players: Default::default(),
         }))
     }
 
@@ -146,6 +149,7 @@ impl Games {
         }
         let id = match &call {
             Call::GameCreate { game } => Some(&game.id),
+            Call::SteamCreate { server } => Some(&server.id),
             Call::GameDelete { id, .. }
             | Call::GamePrepare { id, .. }
             | Call::GameAction { id, .. }
@@ -198,6 +202,12 @@ impl Games {
             Call::GameInstall { id, image, jar } => install(engine, &id, &image, &jar).await?,
             Call::GameFiles { id, image, file } => {
                 return files(engine, &id, &image, file, session).await;
+            }
+            Call::SteamInstall { game, image } => {
+                crate::host_steam::install(engine, &game, &image).await?
+            }
+            Call::SteamCreate { server } => {
+                crate::host_steam::create(self, engine, &server).await?
             }
             Call::Playit { secret, games } => {
                 crate::host_playit::run(engine, secret.as_deref(), &games).await?
@@ -304,6 +314,9 @@ impl Games {
                 }
             };
             let status = async {
+                if running && let Some(game) = row["Config"]["Labels"]["org.jadro.steam"].as_str() {
+                    return self.players.look(&host.engine, game, row).await;
+                }
                 match (address, port) {
                     (Some(address), Some(port)) if running => ping(address, port).await,
                     _ => None,
@@ -340,13 +353,18 @@ pub(crate) fn container(id: &str) -> String {
     format!("jadro-game-{id}")
 }
 
+/// An image whose tools may work on a server's folder.
+fn known(image: &str) -> bool {
+    official(image) || crate::host_ark::official(image)
+}
+
 fn official(image: &str) -> bool {
     image
         .strip_prefix("eclipse-temurin@sha256:")
         .is_some_and(jadro_common::valid_token)
 }
 
-async fn rows(engine: &Engine) -> Reply<Vec<Value>> {
+pub(crate) async fn rows(engine: &Engine) -> Reply<Vec<Value>> {
     let filters = crate::engine::encode(r#"{"label":["org.jadro.game"]}"#);
     let list = engine
         .get(&format!("/containers/json?all=1&filters={filters}"))
@@ -369,7 +387,7 @@ pub const ONE_NETWORK: &str =
     "A game server listens on one network. Choose your home network or Tailscale";
 
 /// The game's container, only if it really is that.
-async fn find(engine: &Engine, id: &str) -> Reply<Option<Value>> {
+pub(crate) async fn find(engine: &Engine, id: &str) -> Reply<Option<Value>> {
     match engine
         .get(&format!("/containers/{}/json", container(id)))
         .await
@@ -417,9 +435,10 @@ async fn act(engine: &Engine, id: &str, action: &str) -> Reply<Value> {
                 .post(&format!("/containers/{name}/start"), None)
                 .await
         }
+        // Without a time, Docker waits as long as the container was made to need.
         "stop" => {
             engine
-                .post(&format!("/containers/{name}/stop?t=90"), None)
+                .post(&format!("/containers/{name}/stop"), None)
                 .await
         }
         "kill" if details["State"]["Running"] == true => {
@@ -437,7 +456,7 @@ async fn delete(engine: &Engine, id: &str, data: bool) -> Reply<Value> {
     if let Some(details) = find(engine, id).await? {
         if details["State"]["Running"] == true {
             engine
-                .post(&format!("/containers/{name}/stop?t=90"), None)
+                .post(&format!("/containers/{name}/stop"), None)
                 .await?;
         }
         engine.delete(&format!("/containers/{name}")).await?;
@@ -458,7 +477,7 @@ async fn delete(engine: &Engine, id: &str, data: bool) -> Reply<Value> {
 
 /// Makes the volumes and the network, and hands the volumes to the user the game runs as.
 async fn prepare(engine: &Engine, id: &str, image: &str) -> Reply<Value> {
-    if !official(image) {
+    if !known(image) {
         return Err(Fault::invalid("The game's image is invalid"));
     }
     let name = container(id);
@@ -707,7 +726,7 @@ async fn files(
     file: FileCall,
     session: &mut Session,
 ) -> Reply<()> {
-    if !official(image) {
+    if !known(image) {
         return Err(Fault::invalid("The game's image is invalid"));
     }
     let (body, values) = script(&file).ok_or_else(Fault::missing)?;

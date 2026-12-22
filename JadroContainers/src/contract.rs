@@ -178,6 +178,14 @@ pub enum Call {
         image: String,
         file: FileCall,
     },
+    /// Installs or updates the machine's one copy of a Steam game's dedicated server.
+    SteamInstall {
+        game: String,
+        image: String,
+    },
+    SteamCreate {
+        server: SteamSpec,
+    },
     /// Runs playit.gg's agent with this key for exactly these servers. No servers stops it; no key
     /// also removes what it kept.
     Playit {
@@ -475,6 +483,20 @@ pub const ARK_MAPS: [&str; 12] = [
 /// A 17-digit SteamID64.
 pub fn valid_steam_id(id: &str) -> bool {
     id.len() == 17 && id.starts_with("7656119") && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A server of a game that comes from Steam. How it is played is in its folder, line by line in
+/// `.jadro/arguments`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SteamSpec {
+    pub id: String,
+    /// Such as `valheim`; the Agent knows what belongs to it.
+    pub game: String,
+    /// From ArkImage, with its digest.
+    pub image: String,
+    pub memory_mb: u64,
+    pub port: u16,
+    pub network: String,
 }
 
 impl ArkSpec {
