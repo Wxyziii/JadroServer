@@ -15500,7 +15500,7 @@
     "/v1/games/ark/maps/{id}/log": {
       "get": {
         "operationId": "streamArkLog",
-        "description": "The game's log, live, without the admin password. Requires administrator access.",
+        "description": "A WebSocket with the game's log, live, without the admin password. Requires administrator access.",
         "parameters": [
           {
             "name": "id",
@@ -15512,15 +15512,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "Done",
-            "content": {
-              "text/event-stream": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
+          "101": {
+            "description": "Switching to WebSocket"
           },
           "401": {
             "description": "Missing or malformed credential",
