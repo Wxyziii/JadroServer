@@ -24,10 +24,13 @@ mod routes;
 mod servers;
 mod software;
 mod sources;
+mod steam;
 mod transfer;
 mod valheim;
 mod watch;
 mod web;
+mod zomboid;
+mod zomboid_files;
 
 use jadro_identity::Identity;
 use jadro_link::{Fault, Hub, Jobs, Reply};
@@ -75,6 +78,8 @@ pub struct Inner {
     playit_poke: tokio::sync::Notify,
     /// Held while a machine's copy of a Steam game changes or a server starts from it.
     steam: tokio::sync::Mutex<()>,
+    /// Zomboid servers whose new mods are being looked into.
+    learning: Mutex<std::collections::BTreeSet<String>>,
     /// Held while an ARK map gets its ports.
     adding: tokio::sync::Mutex<()>,
     events: broadcast::Sender<Value>,
@@ -130,6 +135,9 @@ pub struct Doc {
     /// Its tunnel there.
     pub tunnel: Option<String>,
     pub valheim: Option<valheim::Valheim>,
+    pub zomboid: Option<zomboid::Zomboid>,
+    /// When the machine's copy of a game from Steam was last compared with Steam.
+    pub steam_checked: i64,
 }
 
 impl Game {
@@ -195,6 +203,7 @@ impl Games {
             playit: Mutex::default(),
             playit_poke: tokio::sync::Notify::new(),
             steam: tokio::sync::Mutex::default(),
+            learning: Mutex::default(),
             adding: tokio::sync::Mutex::default(),
             busy: Mutex::default(),
             newest: Mutex::default(),

@@ -43,6 +43,19 @@ pub fn routes<S: Clone + Send + Sync + 'static>(games: Games) -> Router<S> {
             get(valheim_options).post(create_valheim),
         )
         .route(&at("/valheim"), get(valheim).put(set_valheim))
+        .route(
+            "/v1/games/zomboid",
+            get(zomboid_options).post(create_zomboid),
+        )
+        .route("/v1/games/zomboid/mods/search", get(search_zomboid))
+        .route(&at("/zomboid"), get(zomboid).put(set_zomboid))
+        .route(&at("/zomboid/world"), post(new_zomboid_world))
+        .route(
+            &at("/zomboid/mods"),
+            get(zomboid_mods)
+                .post(add_zomboid_mods)
+                .put(set_zomboid_mods),
+        )
         .route(&at(""), get(server).patch(edit).delete(remove))
         .route(&at("/actions"), post(act))
         .route(&at("/console"), get(console))
@@ -108,7 +121,7 @@ impl Games {
     /// For what only Minecraft has.
     async fn minecraft(&self, headers: &HeaderMap, id: &str) -> Reply<(String, Game)> {
         let (actor, game) = self.open(headers, id).await?;
-        if game.is_valheim() {
+        if game.steam().is_some() {
             return Err(Fault::missing());
         }
         Ok((actor, game))
@@ -341,6 +354,121 @@ async fn set_valheim(
     games.record(&actor, "games.settings", &id).await?;
     Ok(Json(games.valheim_settings(&next)))
 }
+async fn zomboid_options(State(games): State<Games>, headers: HeaderMap) -> Answer {
+    games.admin(&headers).await?;
+    Ok(Json(Games::zomboid_options()))
+}
+async fn create_zomboid(
+    State(games): State<Games>,
+    headers: HeaderMap,
+    Json(draft): Json<crate::zomboid::Draft>,
+) -> Started {
+    let actor = games.admin(&headers).await?;
+    let game = games.create_zomboid(draft).await?;
+    let (me, id) = (games.clone(), game.id.clone());
+    job!(
+        games,
+        actor,
+        game,
+        "games.create",
+        "installing",
+        0,
+        async move {
+            let result = me.install(&id).await;
+            me.explain(&id, result).await.map(|g| json!({"id":g.id}))
+        }
+    )
+}
+async fn search_zomboid(
+    State(games): State<Games>,
+    headers: HeaderMap,
+    Query(query): Queries,
+) -> Answer {
+    games.admin(&headers).await?;
+    let words = query.get("q").map(|q| q.trim()).unwrap_or_default();
+    let words: String = words.chars().take(100).collect();
+    Ok(Json(json!({"items": games.zomboid_search(&words).await?})))
+}
+impl Games {
+    async fn a_zomboid(&self, headers: &HeaderMap, id: &str) -> Reply<(String, Game)> {
+        let (actor, game) = self.open(headers, id).await?;
+        if !game.is_zomboid() {
+            return Err(Fault::missing());
+        }
+        Ok((actor, game))
+    }
+}
+async fn zomboid(State(games): State<Games>, Path(id): At<String>, headers: HeaderMap) -> Answer {
+    let (_, game) = games.a_zomboid(&headers, &id).await?;
+    Ok(Json(games.zomboid_settings(&game).await?))
+}
+async fn set_zomboid(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<crate::zomboid::Change>,
+) -> Answer {
+    let (actor, game) = games.a_zomboid(&headers, &id).await?;
+    let next = games.set_zomboid(&game, input).await?;
+    games.record(&actor, "games.settings", &id).await?;
+    Ok(Json(games.zomboid_settings(&next).await?))
+}
+#[derive(Deserialize)]
+struct NewWorld {
+    preset: String,
+}
+async fn new_zomboid_world(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<NewWorld>,
+) -> Started {
+    let (actor, game) = games.a_zomboid(&headers, &id).await?;
+    let me = games.clone();
+    job!(
+        games,
+        actor,
+        game,
+        "games.world.new",
+        "saving",
+        2,
+        async move { me.restart_zomboid(&id, &input.preset).await }
+    )
+}
+async fn zomboid_mods(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+) -> Answer {
+    let (_, game) = games.a_zomboid(&headers, &id).await?;
+    Ok(Json(games.zomboid_mods(&game).await?))
+}
+#[derive(Deserialize)]
+struct AddMods {
+    mods: String,
+}
+async fn add_zomboid_mods(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<AddMods>,
+) -> Answer {
+    let (actor, game) = games.a_zomboid(&headers, &id).await?;
+    let next = games.add_zomboid_mods(&game, &input.mods).await?;
+    games.record(&actor, "games.mods", &id).await?;
+    Ok(Json(games.zomboid_mods(&next).await?))
+}
+async fn set_zomboid_mods(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<crate::zomboid::Mods>,
+) -> Answer {
+    let (actor, game) = games.a_zomboid(&headers, &id).await?;
+    let next = games.set_zomboid_mods(&game, input).await?;
+    games.record(&actor, "games.mods", &id).await?;
+    Ok(Json(games.zomboid_mods(&next).await?))
+}
 async fn edit(
     State(games): State<Games>,
     Path(id): At<String>,
@@ -432,9 +560,9 @@ async fn act(
             me.halt(&id, "stop").await?;
             me.start(&id).await
         }),
-        "update" if game.is_valheim() => {
+        "update" if game.steam().is_some() => {
             job!(games, actor, game, &kind, "updating", 2, async move {
-                let result = me.update_valheim(&id).await;
+                let result = me.update_steam(&id).await;
                 me.explain(&id, result).await
             })
         }

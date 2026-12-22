@@ -314,6 +314,9 @@ impl Games {
         if game.is_valheim() {
             return self.valheim_players(game).await;
         }
+        if game.is_zomboid() {
+            return self.zomboid_players(game).await;
+        }
         if game.doc.image.is_empty() {
             return Ok(Vec::new());
         }
@@ -440,6 +443,9 @@ impl Games {
         if game.is_valheim() {
             return self.act_in_valheim(game, uuid, action).await;
         }
+        if game.is_zomboid() {
+            return self.act_in_zomboid(game, uuid, action).await;
+        }
         let players = self.players(game).await?;
         let same = |p: &&Value| {
             p["uuid"]
@@ -531,6 +537,9 @@ impl Games {
         if game.is_valheim() {
             return self.valheim_worlds(game).await;
         }
+        if game.is_zomboid() {
+            return self.zomboid_worlds(game).await;
+        }
         if game.doc.image.is_empty() {
             return Ok(Vec::new());
         }
@@ -576,6 +585,9 @@ impl Games {
     pub(crate) async fn activate(&self, game: &Game, name: &str) -> Reply<()> {
         if game.is_valheim() {
             return self.activate_valheim(game, name).await;
+        }
+        if game.is_zomboid() {
+            return Err(Fault::missing());
         }
         if self.running(game) {
             return Err(Fault::conflict("Stop the server first"));

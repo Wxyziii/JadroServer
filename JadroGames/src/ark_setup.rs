@@ -420,6 +420,11 @@ impl Games {
 
     /// Steam's public details, in the order asked for; what isn't an ARK mod is left out.
     async fn mod_details(&self, ids: &[u64]) -> Reply<Vec<Value>> {
+        self.workshop_details(ids, GAME).await
+    }
+
+    /// The same for the mods of any game on Steam.
+    pub(crate) async fn workshop_details(&self, ids: &[u64], game: u64) -> Reply<Vec<Value>> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -441,13 +446,13 @@ impl Games {
                     .find(|r| number(&r["publishedfileid"]) == Some(*id))
             })
             .filter(|r| {
-                r["result"] == 1 && number(&r["consumer_app_id"]) == Some(GAME) && r["banned"] != 1
+                r["result"] == 1 && number(&r["consumer_app_id"]) == Some(game) && r["banned"] != 1
             })
             .cloned()
             .collect())
     }
 
-    fn describe_mod(&self, row: &Value) -> Value {
+    pub(crate) fn describe_mod(&self, row: &Value) -> Value {
         let about: String = row["description"]
             .as_str()
             .unwrap_or_default()
@@ -463,18 +468,48 @@ impl Games {
         })
     }
 
+    pub(crate) async fn search_workshop(&self, game: u64, words: &str) -> Reply<Vec<Value>> {
+        let sort = if words.is_empty() {
+            "totaluniquesubscribers"
+        } else {
+            "textsearch"
+        };
+        let url = format!(
+            "https://steamcommunity.com/workshop/browse/?appid={game}&section=readytouseitems&browsesort={sort}&searchtext={}",
+            crate::web::encode(words)
+        );
+        let page = self.web.page(&url, 4 << 20).await?;
+        let ids: Vec<u64> = listed(&page).into_iter().take(30).collect();
+        let items: Vec<Value> = self
+            .workshop_details(&ids, game)
+            .await?
+            .iter()
+            .map(|r| self.describe_mod(r))
+            .collect();
+        Ok(items)
+    }
+
     /// Mods and collections named by `text`, collections opened up.
     async fn resolve_mods(&self, text: &str) -> Reply<Vec<u64>> {
+        self.resolve_workshop(text, GAME, MOST_MODS, "ARK: Survival Evolved")
+            .await
+    }
+
+    pub(crate) async fn resolve_workshop(
+        &self,
+        text: &str,
+        game: u64,
+        most: usize,
+        name: &str,
+    ) -> Reply<Vec<u64>> {
         let named = mod_ids(text);
         if named.is_empty() {
             return Err(Fault::invalid(
                 "Give a mod's number or its Steam Workshop address",
             ));
         }
-        if named.len() > MOST_MODS {
-            return Err(Fault::invalid(format!(
-                "A cluster takes up to {MOST_MODS} mods"
-            )));
+        if named.len() > most {
+            return Err(Fault::invalid(format!("Add up to {most} mods")));
         }
         let answer = self
             .web
@@ -503,13 +538,13 @@ impl Games {
             }
         }
         let found: Vec<u64> = self
-            .mod_details(&ids)
+            .workshop_details(&ids, game)
             .await?
             .iter()
             .filter_map(|r| number(&r["publishedfileid"]))
             .collect();
         if found.is_empty() {
-            return Err(Fault::invalid("That isn't a mod for ARK: Survival Evolved"));
+            return Err(Fault::invalid(format!("That isn't a mod for {name}")));
         }
         Ok(found)
     }
@@ -1076,23 +1111,7 @@ async fn search(
         .get("q")
         .map(|q| q.trim().chars().take(100).collect())
         .unwrap_or_default();
-    let sort = if words.is_empty() {
-        "totaluniquesubscribers"
-    } else {
-        "textsearch"
-    };
-    let url = format!(
-        "https://steamcommunity.com/workshop/browse/?appid={GAME}&section=readytouseitems&browsesort={sort}&searchtext={}",
-        crate::web::encode(&words)
-    );
-    let page = games.web.page(&url, 4 << 20).await?;
-    let ids: Vec<u64> = listed(&page).into_iter().take(30).collect();
-    let items: Vec<Value> = games
-        .mod_details(&ids)
-        .await?
-        .iter()
-        .map(|r| games.describe_mod(r))
-        .collect();
+    let items = games.search_workshop(GAME, &words).await?;
     Ok(Json(json!({"items": items})))
 }
 

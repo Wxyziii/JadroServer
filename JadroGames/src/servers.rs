@@ -338,8 +338,8 @@ impl Games {
     /// Downloads the server software and makes the container. The server must be stopped.
     pub(crate) async fn install(&self, id: &str) -> Reply<Game> {
         let game = self.find(id).await?;
-        if game.is_valheim() {
-            return self.install_valheim(id).await;
+        if game.steam().is_some() {
+            return self.install_steam(id).await;
         }
         let build = self
             .web
@@ -451,8 +451,8 @@ impl Games {
     }
 
     pub(crate) async fn make_container(&self, game: &Game) -> Reply<()> {
-        if game.is_valheim() {
-            return self.make_valheim(game).await;
+        if game.steam().is_some() {
+            return self.make_steam(game).await;
         }
         let spec = GameSpec {
             id: game.id.clone(),
@@ -532,9 +532,9 @@ impl Games {
                 }
             }
             // The game from Steam mustn't change while a server starts from it.
-            let _turn = if game.is_valheim() {
+            let _turn = if game.steam().is_some() {
                 let turn = self.steam.lock().await;
-                self.ready_valheim(&game).await?;
+                self.ready_steam(&game).await?;
                 Some(turn)
             } else {
                 self.apply_settings(&game).await?;
@@ -643,7 +643,7 @@ impl Games {
         if let (Some(name), Some(rules)) = (name, &game.doc.valheim) {
             crate::valheim::check_password(&rules.password, name)?;
         }
-        if game.is_valheim() && (edit.playit == Some(true) || public.is_some()) {
+        if game.steam().is_some() && (edit.playit == Some(true) || public.is_some()) {
             return Err(Fault::conflict(
                 "Only Minecraft servers can use this for now",
             ));
@@ -675,9 +675,8 @@ impl Games {
             if networks.is_empty() {
                 return Err(Fault::invalid("Choose at least one network"));
             }
-            if game.is_valheim() {
-                self.check_valheim_port(&game.machine, &game.id, port)
-                    .await?;
+            if game.steam().is_some() {
+                self.check_steam_port(&game.machine, &game.id, port).await?;
             }
             self.check_place(
                 &game.machine,
@@ -843,9 +842,14 @@ impl Games {
             json!({"world":game.doc.world,"crossplay":v.crossplay,"join_code":code,
                 "password":v.password})
         });
+        let zomboid = game
+            .doc
+            .zomboid
+            .as_ref()
+            .map(|z| json!({"password":z.password,"mods":z.mods.len(),"restart":z.restart}));
         json!({
             "id":game.id,"revision":game.revision,"name":game.name,"machine_id":game.machine,
-            "game":if game.is_valheim() { "valheim" } else { "minecraft" },"valheim":valheim,"type":game.doc.kind,"version":game.doc.version,"update_available":update,
+            "game":game.steam().map_or("minecraft", |t| t.id),"valheim":valheim,"zomboid":zomboid,"type":game.doc.kind,"version":game.doc.version,"update_available":update,
             "state":state,"detail":detail,"container_id":row["container_id"],"addresses":addresses,
             "players_online":if state == "running" { row["status"]["online"].clone() } else { Value::Null },
             "max_players":game.doc.max_players,"motd":game.doc.motd,"cpu_percent":number("cpu_percent"),
@@ -883,6 +887,9 @@ impl Games {
     pub(crate) async fn world_size(&self, game: &Game) -> Reply<u64> {
         if game.is_valheim() {
             return self.valheim_size(game, &game.doc.world).await;
+        }
+        if game.is_zomboid() {
+            return self.zomboid_size(game).await;
         }
         let path = game.doc.world.clone();
         let data = self.files(game, FileCall::Size { path }).await?;

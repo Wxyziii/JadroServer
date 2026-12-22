@@ -25,22 +25,49 @@ struct Title {
     ports: u16,
     /// Libraries its program needs that Ubuntu's base image lacks; the installer puts them beside the game.
     packages: &'static [&'static str],
-    /// Runs the game in /game with the port in `$1`; its arguments are lines of a file.
+    /// Runs the game in /game with the port in `$1` and its memory in MB in `$2`; its arguments are
+    /// lines of a file.
     entry: &'static str,
+    /// Makes the game save its world and quit, and how many seconds that may take.
+    signal: &'static str,
+    patience: u32,
+    /// What /tmp holds at most, and whether programs may be loaded from there.
+    scratch: &'static str,
     smallest_mb: u64,
     read: fn(&mut Players, &str),
 }
 
-const TITLES: [Title; 1] = [Title {
-    id: "valheim",
-    name: "Valheim",
-    app: "896660",
-    ports: 2,
-    packages: &["libatomic1", "libpulse0", "libpulse-mainloop-glib0"],
-    entry: VALHEIM,
-    smallest_mb: 2048,
-    read: valheim,
-}];
+const TITLES: [Title; 2] = [
+    Title {
+        id: "valheim",
+        name: "Valheim",
+        app: "896660",
+        ports: 2,
+        packages: &["libatomic1", "libpulse0", "libpulse-mainloop-glib0"],
+        entry: VALHEIM,
+        signal: "SIGINT",
+        patience: 150,
+        scratch: "rw,nosuid,size=64m",
+        smallest_mb: 2048,
+        read: valheim,
+    },
+    Title {
+        id: "zomboid",
+        name: "Project Zomboid",
+        app: "380870",
+        ports: 2,
+        // It brings its own Java and libraries. The installer still leaves certificates, which it needs
+        // to reach Steam, and without which it waits forever.
+        packages: &["libatomic1"],
+        entry: ZOMBOID,
+        signal: "SIGTERM",
+        // It may be told to quit while it still loads, and quits only after that.
+        patience: 420,
+        scratch: "rw,nosuid,exec,size=256m",
+        smallest_mb: 4096,
+        read: zomboid,
+    },
+];
 
 fn title(id: &str) -> Reply<&'static Title> {
     TITLES
@@ -59,6 +86,50 @@ while IFS= read -r line; do set -- "$@" "$line"; done < /data/.jadro/arguments
 cd /game
 export SteamAppId=892970 LD_LIBRARY_PATH=/game/linux64:/game/.jadro-lib
 exec ./valheim_server.x86_64 -nographics -batchmode -savedir /data -port "$port" -public 0 "$@"
+"#;
+
+/// Commands come through a pipe, as for Minecraft. Java gets what the container has, less what the
+/// game needs besides its heap. Workshop mods, which the server downloads itself, land in the
+/// server's own folder through a link the installer made. Who comes and goes is only in the game's
+/// `user` log, so that is passed on to the container's.
+const ZOMBOID: &str = r#"
+set -eu
+port=$1; heap=$(($2 - 1400)); set --
+mkdir -p /data/.jadro/home /data/.jadro/workshop /tmp/jadro
+mkfifo -m 600 /tmp/jadro/console
+exec 3<>/tmp/jadro/console
+while IFS= read -r line; do set -- "$@" "$line"; done < /data/.jadro/arguments
+cd /game
+settings=/data/Server/jadro_SandboxVars.lua
+if [ ! -e "$settings" ] && [ -f /data/.jadro/preset ]; then
+    preset=media/lua/shared/Sandbox/$(tr -cd A-Za-z < /data/.jadro/preset).lua
+    mkdir -p /data/Server
+    [ ! -f "$preset" ] || tr -d '\r' < "$preset" | sed 's/^return {/SandboxVars = {/' > "$settings"
+fi
+pid=
+stop() { [ -n "$pid" ] || exit 0; printf 'quit\n' >&3; }
+trap stop TERM INT
+LD_LIBRARY_PATH=/game/linux64:/game:/game/jre64/lib LD_PRELOAD=libjsig.so \
+    ./jre64/bin/java -Djava.awt.headless=true "-Xmx${heap}m" -Dzomboid.steam=1 -Dzomboid.znetlog=1 \
+    -Djava.library.path=linux64/ -Djava.security.egd=file:/dev/urandom -XX:+UseZGC \
+    -XX:-OmitStackTraceInFastThrow -Duser.home=/data/.jadro/home \
+    -cp java/.:java/projectzomboid.jar zombie.network.GameServer \
+    -cachedir=/data -port "$port" -udpport "$((port + 1))" "$@" <&3 3>&- &
+pid=$!
+(
+    exec 3>&-
+    while kill -0 "$pid" 2>/dev/null; do
+        for file in /data/Logs/*_user.txt; do
+            [ "$file" -nt /tmp/jadro ] && exec tail -n +1 -f --pid="$pid" "$file"
+        done
+        sleep 2
+    done
+) &
+while :; do
+    code=0
+    wait "$pid" || code=$?
+    kill -0 "$pid" 2>/dev/null || exit "$code"
+done
 "#;
 
 /// Runs as root in its own container, because apt needs it: Ubuntu's 32-bit runtime for SteamCMD,
@@ -96,7 +167,12 @@ curl -sSfL https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.g
 for try in 1 2 3; do
     if ./steamcmd.sh +force_install_dir "$to" +login anonymous +app_update "$app" validate +quit > /tmp/steamcmd.log 2>&1 \
         && grep -q "Success! App '$app'" /tmp/steamcmd.log; then
-        chown -R 65532:65532 "$to"
+        # Each server's mods go to its own folder; the game itself is read-only for them.
+        if [ "$app" = 380870 ]; then
+            rm -rf "$to/steamapps/workshop"
+            ln -s /data/.jadro/workshop "$to/steamapps/workshop"
+        fi
+        chown -hR 65532:65532 "$to"
         tail -n 3 /tmp/steamcmd.log
         # SteamCMD's last line has no end.
         echo
@@ -237,10 +313,10 @@ pub(crate) async fn create(games: &Games, engine: &Engine, server: &SteamSpec) -
     let body = json!({
         "Image": server.image, "User": USER, "WorkingDir": "/data",
         "Labels": {"org.jadro.game": server.id, "org.jadro.steam": title.id},
-        "Entrypoint": ["/bin/sh", "-c", title.entry, "jadro"], "Cmd": [server.port.to_string()],
+        "Entrypoint": ["/bin/sh", "-c", title.entry, "jadro"],
+        "Cmd": [server.port.to_string(), server.memory_mb.to_string()],
         "Env": ["HOME=/data/.jadro/home"],
-        // Ctrl-C makes the game save its world and quit.
-        "StopSignal": "SIGINT", "StopTimeout": 150,
+        "StopSignal": title.signal, "StopTimeout": title.patience,
         "ExposedPorts": exposed,
         "HostConfig": {
             "PortBindings": bindings, "NetworkMode": name,
@@ -251,7 +327,7 @@ pub(crate) async fn create(games: &Games, engine: &Engine, server: &SteamSpec) -
                 {"Type":"volume","Source":format!("{name}-data"),"Target":"/data",
                     "VolumeOptions":{"NoCopy":true}},
             ],
-            "ReadonlyRootfs": true, "Tmpfs": {"/tmp":"rw,nosuid,size=64m"},
+            "ReadonlyRootfs": true, "Tmpfs": {"/tmp":title.scratch},
             "CapDrop": ["ALL"], "SecurityOpt": ["no-new-privileges"],
             "Ulimits": [{"Name":"nofile","Soft":100000,"Hard":100000}],
             "Memory": memory, "MemorySwap": memory, "PidsLimit": 1024,
@@ -332,6 +408,38 @@ fn valheim(players: &mut Players, line: &str) {
     } else if let Some(id) = text.strip_prefix("Closing socket ") {
         players.people.retain(|p| p.0 != id.trim());
     }
+}
+
+/// Reads a line of Project Zomboid's log, or of its `user` log.
+fn zomboid(players: &mut Players, line: &str) {
+    if line.ends_with("*** SERVER STARTED ****") {
+        players.ready = true;
+    } else if let Some((_, rest)) = line.split_once("> version=") {
+        players.version = rest.split(' ').next().map(str::to_owned);
+    } else if let Some(((id, name), come)) = visit(line) {
+        players
+            .people
+            .retain(|p| p.0 != id || p.1.as_deref() != Some(name));
+        if come {
+            players.people.push((id.into(), Some(name.into())));
+        }
+    }
+}
+
+/// `[22-12-26 22:01:11.123] 7656… "Freya" fully connected (1,2,0).`
+fn visit(line: &str) -> Option<((&str, &str), bool)> {
+    let text = line.strip_prefix('[')?.split_once("] ")?.1;
+    let (id, rest) = text.split_once(" \"")?;
+    let (name, what) = rest.rsplit_once("\" ")?;
+    if id.contains(' ') || name.is_empty() {
+        return None;
+    }
+    let come = match what {
+        w if w.starts_with("fully connected") => true,
+        w if w.starts_with("disconnected player") => false,
+        _ => return None,
+    };
+    Some(((id, name), come))
 }
 
 struct Seen {
@@ -446,6 +554,35 @@ mod tests {
             "Player connection lost server \"A\" that has join code 646260, now 0 player(s)",
         );
         assert_eq!(players.status().unwrap()["online"], 0);
+    }
+
+    #[test]
+    fn zomboids_user_log_says_who_plays() {
+        let mut players = Players::default();
+        for line in [
+            "LOG  : General      f:0 st:265,083,059> version=42.23.0 bda9fe80f6",
+            "LOG  : Network      f:0 st:265,251,342> *** SERVER STARTED ****",
+            "[22-12-26 22:01:11.123] 76561190000000001 \"Freya\" allowed to join.",
+            "[22-12-26 22:01:12.123] 76561190000000001 \"Freya\" fully connected (1,2,0).",
+            "[22-12-26 22:01:13.123] 76561190000000002 \"Red Axe\" fully connected (1,2,0).",
+            "[22-12-26 22:01:14.123] 76561190000000001 \"Freya\" fully connected (1,2,0).",
+        ] {
+            zomboid(&mut players, line);
+        }
+        let status = players.status().unwrap();
+        assert_eq!(
+            (&status["online"], &status["version"]),
+            (&json!(2), &json!("42.23.0"))
+        );
+        zomboid(
+            &mut players,
+            "[22-12-26 22:09:11.123] 76561190000000001 \"Freya\" disconnected player (1,2,0).",
+        );
+        let status = players.status().unwrap();
+        assert_eq!(
+            status["sample"],
+            json!([{"id":"76561190000000002","name":"Red Axe"}])
+        );
     }
 
     #[test]

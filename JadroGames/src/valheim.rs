@@ -2,8 +2,11 @@
 //! servers run from. The server takes no commands: its settings are arguments, and who may do what
 //! is in three text files that it reads again when they change.
 
-use crate::{Doc, Game, Games, lock, servers::port_taken};
-use jadro_containers::contract::{Call, FileCall, SteamSpec};
+use crate::{
+    Doc, Game, Games, lock,
+    steam::{self, Place},
+};
+use jadro_containers::contract::FileCall;
 use jadro_link::{Fault, Reply};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -11,9 +14,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const KIND: &str = "valheim";
 const WORLDS: &str = "worlds_local";
-const LEAST_MB: u64 = 2048;
-/// Players' games update by themselves and then don't fit an older server.
-const STALE: i64 = 12 * 3600;
 
 const PRESETS: [&str; 7] = [
     "normal",
@@ -60,8 +60,6 @@ pub struct Valheim {
     pub preset: String,
     pub modifiers: BTreeMap<String, String>,
     pub keys: BTreeSet<String>,
-    /// When the machine's copy was last compared with Steam.
-    pub checked: i64,
     /// Names of the characters that accounts came with.
     pub names: BTreeMap<String, String>,
 }
@@ -222,225 +220,37 @@ impl Game {
     pub fn is_valheim(&self) -> bool {
         self.doc.kind == KIND
     }
-    pub fn least_memory(&self) -> u64 {
-        if self.is_valheim() { LEAST_MB } else { 1024 }
-    }
 }
 
 impl Games {
     pub(crate) async fn create_valheim(&self, draft: Draft) -> Reply<Game> {
-        let name = draft.name.trim();
-        if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
-            return Err(Fault::invalid(
-                "Give the server a name of at most 64 characters",
-            ));
-        }
+        let name = steam::check_name(&draft.name)?;
         draft.rules.check(name)?;
         if !world_name(&draft.world) {
             return Err(Fault::invalid("Give the world a plain name"));
         }
-        if draft.networks.is_empty() {
-            return Err(Fault::invalid("Choose at least one network"));
-        }
-        self.offers_valheim(&draft.machine_id).await?;
-        let used = self.valheim_ports(&draft.machine_id, "").await?;
-        let free = |p: &u16| used.iter().all(|u| u.abs_diff(*p) > 1);
-        let port = draft
-            .port
-            .unwrap_or_else(|| (2456..3456).step_by(2).find(free).unwrap_or(2456));
-        let memory_mb = draft.memory_bytes >> 20;
-        self.check_valheim_port(&draft.machine_id, "", port).await?;
-        self.check_place(
-            &draft.machine_id,
-            "",
-            (memory_mb, LEAST_MB),
-            port,
-            &draft.networks,
-        )
-        .await?;
         let mut rules = Valheim::default();
         draft.rules.put(&mut rules);
-        let doc = Doc {
-            kind: KIND.into(),
-            memory_mb,
+        let place = Place {
+            machine: draft.machine_id,
+            memory_bytes: draft.memory_bytes,
+            port: draft.port,
             networks: draft.networks,
+        };
+        let doc = Doc {
             world: draft.world,
             // The game's own limit.
             max_players: 10,
-            online_mode: true,
             valheim: Some(rules),
             ..Default::default()
         };
-        let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
-        let document = serde_json::to_string(&doc).map_err(|_| Fault::internal())?;
-        sqlx::query("INSERT INTO games(id,machine_id,name,port,document) VALUES(?,?,?,?,?)")
-            .bind(&id)
-            .bind(&draft.machine_id)
-            .bind(name)
-            .bind(port)
-            .bind(document)
-            .execute(&self.jobs.db)
-            .await
-            .map_err(port_taken)?;
-        self.find(&id).await
+        let title = steam::title(KIND).ok_or_else(Fault::internal)?;
+        self.create_steam(title, name, place, doc).await
     }
 
-    async fn offers_valheim(&self, machine: &str) -> Reply<()> {
-        let offers = self.offers().await?;
-        let offer = offers
-            .get(machine)
-            .ok_or_else(|| Fault::invalid("This machine doesn't host games"))?;
-        if offer.steam.iter().any(|g| g == KIND) {
-            Ok(())
-        } else {
-            Err(Fault::conflict(
-                "Update the Jadro Agent on this machine first. This version can't host Valheim",
-            ))
-        }
-    }
-
-    async fn valheim_ports(&self, machine: &str, besides: &str) -> Reply<Vec<u16>> {
-        let all = self.load(None, false).await?;
-        Ok(all
-            .iter()
-            .filter(|g| g.is_valheim() && g.machine == machine && g.id != besides)
-            .map(|g| g.port)
-            .collect())
-    }
-
-    /// It uses this port and the next one.
-    pub(crate) async fn check_valheim_port(&self, machine: &str, id: &str, port: u16) -> Reply<()> {
-        let used = self.valheim_ports(machine, id).await?;
-        if used.iter().any(|u| u.abs_diff(port) < 2) {
-            return Err(Fault::conflict(
-                "Another Valheim server uses this port or the one after it",
-            ));
-        }
-        if port == u16::MAX || (7776..7905).contains(&port) {
-            return Err(Fault::invalid(
-                "Choose another port. ARK maps use 7777 to 7904",
-            ));
-        }
-        Ok(())
-    }
-
-    /// Makes the server's container, after the game itself if the machine lacks it.
-    pub(crate) async fn install_valheim(&self, id: &str) -> Reply<Game> {
-        let game = self.find(id).await?;
-        self.offers_valheim(&game.machine).await?;
-        let _turn = self.steam.lock().await;
-        let image = self.fetch_valheim(&game.machine, true).await?;
-        let game = self
-            .change(id, |g| {
-                g.doc.image = image;
-                if let Some(rules) = &mut g.doc.valheim {
-                    rules.checked = chrono::Utc::now().timestamp();
-                }
-            })
-            .await?;
-        self.ask::<Value>(
-            &game,
-            Call::GamePrepare {
-                id: id.into(),
-                image: game.doc.image.clone(),
-            },
-        )
-        .await?;
-        self.make_valheim(&game).await?;
-        self.change(id, |g| {
-            g.doc.installed = true;
-            g.doc.detail = None;
-        })
-        .await
-    }
-
-    /// Installs or updates the machine's copy and says which image its servers run in.
-    async fn fetch_valheim(&self, machine: &str, missing: bool) -> Reply<String> {
-        let image: Value = self.ask_ark(machine, Call::ArkImage, 900).await?;
-        let image = image["image"].as_str().ok_or_else(Fault::internal)?;
-        let call = Call::SteamInstall {
-            game: KIND.into(),
-            image: image.into(),
-            missing,
-        };
-        self.ask_ark::<Value>(machine, call, 4 * 3600).await?;
-        Ok(image.to_owned())
-    }
-
-    pub(crate) async fn make_valheim(&self, game: &Game) -> Reply<()> {
-        let server = SteamSpec {
-            id: game.id.clone(),
-            game: KIND.into(),
-            image: game.doc.image.clone(),
-            memory_mb: game.doc.memory_mb,
-            port: game.port,
-            network: game.doc.networks.first().cloned().unwrap_or_default(),
-        };
-        self.ask::<Value>(game, Call::SteamCreate { server })
-            .await
-            .map(drop)
-    }
-
-    /// Before a start: a current game, and the settings as they are now.
     pub(crate) async fn ready_valheim(&self, game: &Game) -> Reply<()> {
-        let all = self.load(None, false).await?;
-        let here = || {
-            all.iter()
-                .filter(|g| g.is_valheim() && g.machine == game.machine)
-        };
-        let now = chrono::Utc::now().timestamp();
-        let checked = here().filter_map(|g| Some(g.doc.valheim.as_ref()?.checked));
-        if checked.max().unwrap_or(0) < now - STALE && !here().any(|g| self.running(g)) {
-            // Without Steam the game that is there will do.
-            match self.fetch_valheim(&game.machine, false).await {
-                Ok(_) => self.note_checked(&game.id, now).await?,
-                Err(fault) => tracing::warn!(error = %fault.message, "cannot update Valheim"),
-            }
-        }
         self.write(game, ".jadro/arguments", arguments(game).as_bytes())
             .await
-    }
-
-    async fn note_checked(&self, id: &str, now: i64) -> Reply<()> {
-        self.change(id, |g| {
-            if let Some(rules) = &mut g.doc.valheim {
-                rules.checked = now;
-            }
-        })
-        .await
-        .map(drop)
-    }
-
-    /// Updates the machine's copy. Its other servers stop meanwhile, because they run from it.
-    pub(crate) async fn update_valheim(&self, id: &str) -> Reply<()> {
-        let game = self.find(id).await?;
-        self.offers_valheim(&game.machine).await?;
-        let mut stopped = Vec::new();
-        let mut claims = Vec::new();
-        for other in self.load(None, false).await? {
-            if other.is_valheim() && other.machine == game.machine && self.running(&other) {
-                // The caller has claimed this server itself.
-                if other.id != id {
-                    claims.push(self.claim(&other.id, "updating")?);
-                }
-                stopped.push(other.id);
-            }
-        }
-        let work = async {
-            for id in &stopped {
-                self.halt(id, "stop").await?;
-            }
-            let _turn = self.steam.lock().await;
-            self.fetch_valheim(&game.machine, false).await?;
-            self.note_checked(id, chrono::Utc::now().timestamp()).await
-        };
-        let mut result = work.await;
-        drop(claims);
-        for id in &stopped {
-            let started = self.start(id).await;
-            result = result.and(started);
-        }
-        result
     }
 
     pub(crate) fn valheim_options() -> Value {

@@ -368,8 +368,13 @@ impl Games {
         if !self.running(game) {
             return Ok(());
         }
-        if game.is_valheim() {
-            if crate::valheim::played(&game.doc.world, path) {
+        if game.steam().is_some() {
+            let used = if game.is_zomboid() {
+                crate::zomboid::played(path)
+            } else {
+                crate::valheim::played(&game.doc.world, path)
+            };
+            if used {
                 return Err(Fault::conflict(
                     "The server uses this world while it runs. Stop it first",
                 ));
@@ -409,7 +414,11 @@ impl Games {
     }
 
     /// What is there under this name, if anything.
-    async fn entry(&self, game: &Game, path: &str) -> Reply<Option<crate::transfer::Entry>> {
+    pub(crate) async fn entry(
+        &self,
+        game: &Game,
+        path: &str,
+    ) -> Reply<Option<crate::transfer::Entry>> {
         let all = self.list(game, parent(path), 1).await?;
         Ok(all.into_iter().find(|e| e.path == path))
     }
@@ -651,6 +660,9 @@ impl Games {
         if game.is_valheim() {
             return self.take_valheim_world(game, name).await;
         }
+        if game.is_zomboid() {
+            return self.take_zomboid_world(game).await;
+        }
         if !world_folder(name) || self.entry(game, name).await?.is_none_or(|e| !e.folder) {
             return Err(Fault::missing());
         }
@@ -776,6 +788,9 @@ impl Games {
     pub(crate) async fn delete_world(&self, game: &Game, name: &str) -> Reply<()> {
         if game.is_valheim() {
             return self.delete_valheim_world(game, name).await;
+        }
+        if game.is_zomboid() {
+            return Err(Fault::missing());
         }
         if !world_folder(name)
             || self

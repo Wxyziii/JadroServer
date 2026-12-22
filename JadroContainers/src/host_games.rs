@@ -701,7 +701,7 @@ tar --warning=no-file-changed -cf - -- "$first" "$@" || code=$?; [ "$code" -le 1
         ),
         FileCall::Backup { name } => (
             r#"part="/backups/$1.part"; code=0
-tar -C /data --exclude=./.jadro/tmp --warning=no-file-changed -czf "$part" . || code=$?
+tar -C /data --exclude=./.jadro/tmp --exclude=./.jadro/workshop --warning=no-file-changed -czf "$part" . || code=$?
 [ "$code" -le 1 ] || { rm -f -- "$part"; exit 47; }
 gzip -t "$part"; mv -f -- "$part" "/backups/$1.tar.gz"; stat -c %s "/backups/$1.tar.gz""#,
             vec![backup(name)?],

@@ -103,8 +103,14 @@ impl Games {
             return Ok(());
         }
         let since: i64 = chrono::Utc::now().timestamp();
-        self.command(game, "save-off").await?;
-        self.command(game, "save-all flush").await?;
+        // Zomboid can't hold its writing back; it only makes sure everything is written.
+        let (save, done) = if game.is_zomboid() {
+            ("save", ["Saving finish", "Saving took"])
+        } else {
+            self.command(game, "save-off").await?;
+            ("save-all flush", ["Saved the game", "Saved the world"])
+        };
+        self.command(game, save).await?;
         let start = Instant::now();
         let mut asked = start;
         let mut lines = Vec::new();
@@ -113,13 +119,13 @@ impl Games {
             // Saving twice does no harm, and a server that was busy may have missed the first.
             if asked.elapsed() >= Duration::from_secs(20) {
                 asked = Instant::now();
-                self.command(game, "save-all flush").await?;
+                self.command(game, save).await?;
             }
             lines = self.recent(game, 60).await?;
             let saved = |l: &Value| {
                 let line = l["line"].as_str().unwrap_or_default();
                 l["time"].as_i64().is_some_and(|t| t >= since)
-                    && (line.contains("Saved the game") || line.contains("Saved the world"))
+                    && done.iter().any(|d| line.contains(d))
             };
             if lines.iter().any(saved) {
                 return Ok(());
@@ -134,7 +140,7 @@ impl Games {
 
     /// Lets the running server write again.
     pub(crate) async fn loud(&self, game: &Game) -> Reply<()> {
-        if game.is_valheim() {
+        if game.steam().is_some() {
             return Ok(());
         }
         self.command(game, "save-on").await
@@ -365,12 +371,13 @@ impl Games {
                             && (left == minutes || matches!(left, 1 | 2 | 5 | 10 | 15 | 30))
                         {
                             let unit = if left == 1 { "minute" } else { "minutes" };
-                            games
-                                .command(
-                                    &game,
-                                    &format!("say The server restarts in {left} {unit}"),
-                                )
-                                .await?;
+                            let words = format!("The server restarts in {left} {unit}");
+                            let command = if game.is_zomboid() {
+                                format!("servermsg \"{words}\"")
+                            } else {
+                                format!("say {words}")
+                            };
+                            games.command(&game, &command).await?;
                         }
                         tokio::time::sleep(Duration::from_secs(60)).await;
                     }
