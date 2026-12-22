@@ -85,6 +85,8 @@ pub struct ClusterDoc {
     pub per_machine: u32,
     /// Workshop mods of every map, in load order.
     pub mods: Vec<u64>,
+    /// Game settings of every map that has no exception for them.
+    pub rules: std::collections::BTreeMap<String, String>,
     /// Joining a map that is off doesn't start it.
     pub no_wake: bool,
 }
@@ -110,6 +112,10 @@ pub struct MapDoc {
     pub crashed: bool,
     pub detail: Option<String>,
     pub role: Role,
+    /// The cluster's settings this map has its own value for.
+    pub own: std::collections::BTreeSet<String>,
+    /// The cluster's settings that are in this map's files.
+    pub applied: std::collections::BTreeSet<String>,
     pub keep: Option<Keep>,
     /// Closes once nobody has been on it for a few minutes: another map took its place.
     pub leaving: bool,
@@ -588,6 +594,9 @@ impl Games {
                 lock(&self.ark).busy.insert(id.to_owned(), "starting");
                 self.ark_changed(id);
             }
+            if !cluster.doc.rules.is_empty() || !map.doc.applied.is_empty() {
+                self.change_config(&map, &[]).await?;
+            }
             self.ask_ark::<Value>(
                 &map.machine,
                 Call::ArkCreate {
@@ -759,6 +768,7 @@ impl Games {
             "allowed": cluster.doc.allowed, "admins": cluster.doc.admins,
             "commands": cluster.doc.commands, "join_starts": !cluster.doc.no_wake, "per_machine": cluster.doc.per_machine, "maps": maps,
             "mods": cluster.doc.mods.iter().map(u64::to_string).collect::<Vec<_>>(),
+            "rules": cluster.doc.rules.len(),
         }))
     }
 
@@ -1383,6 +1393,7 @@ async fn create_cluster(
         commands: draft.commands,
         per_machine: draft.per_machine,
         mods: Vec::new(),
+        rules: std::collections::BTreeMap::new(),
         no_wake: false,
     };
     let id = random(6);

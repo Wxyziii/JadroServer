@@ -15018,6 +15018,139 @@
         }
       }
     },
+    "/v1/games/ark/clusters/{id}/rules": {
+      "get": {
+        "operationId": "getArkRules",
+        "description": "Game settings of the whole cluster, and which maps have a value of their own. Requires administrator access.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or malformed credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateArkRules",
+        "description": "Change settings of the whole cluster by key; null leaves one to each map again. Maps get them at their next start, unless they have a value of their own. Requires administrator access.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "values"
+                ],
+                "properties": {
+                  "values": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or malformed credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/games/ark/machines/{machine}/install": {
       "post": {
         "operationId": "installArk",
@@ -16058,7 +16191,7 @@
       },
       "patch": {
         "operationId": "updateArkConfig",
-        "description": "Change rules, on every map of the cluster with `everywhere`. Requires administrator access.",
+        "description": "Change rules, for the whole cluster with `everywhere`. Requires administrator access.",
         "parameters": [
           {
             "name": "id",
@@ -16537,7 +16670,7 @@
     "/v1/games/ark/presets/{id}/apply": {
       "post": {
         "operationId": "applyArkPreset",
-        "description": "Put a preset on maps. Requires administrator access.",
+        "description": "Put a preset on maps, or on a whole cluster as its settings. Requires administrator access.",
         "parameters": [
           {
             "name": "id",
@@ -16555,15 +16688,15 @@
               "schema": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": [
-                  "maps"
-                ],
                 "properties": {
                   "maps": {
                     "type": "array",
                     "items": {
                       "type": "string"
                     }
+                  },
+                  "cluster": {
+                    "type": "string"
                   }
                 }
               }

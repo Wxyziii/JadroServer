@@ -4,10 +4,13 @@
 //! each machine downloads them once for all its maps. Configuration belongs to a map. The game
 //! writes its files again while it runs and when it stops, so Jadro keeps the wanted version
 //! beside them and the Agent puts it in place at every start. A locked file is also read-only.
+//!
+//! A cluster can have settings for all its maps. They go into a map's files when it starts, so new
+//! maps and machines that were off get them too, unless the map has a value of its own.
 
 use crate::{
     Games,
-    ark::{Cluster, Map},
+    ark::{Cluster, ClusterDoc, Map, MapDoc},
     ark_ini::{self as ini, FILES, IN_MODE, IN_SERVER, Ini, Kind, READY},
     lock,
     transfer::sha512,
@@ -35,6 +38,9 @@ const GAME: u64 = 346110;
 
 /// One of a map's files as it will be at the next start.
 struct File {
+    /// As it is on the machine.
+    stored: String,
+    /// With the cluster's settings.
     text: String,
     locked: bool,
     waiting: bool,
@@ -73,6 +79,90 @@ pub fn listed(page: &str) -> Vec<u64> {
         }
     }
     ids
+}
+
+/// Whether two values mean the same to the game, which writes 2 as 2.000000.
+fn same(a: &str, b: &str) -> bool {
+    match (a.parse::<f64>(), b.parse::<f64>()) {
+        (Ok(a), Ok(b)) => (a - b).abs() < 1e-6,
+        _ => a.eq_ignore_ascii_case(b),
+    }
+}
+
+/// One of a map's files with the cluster's settings in it, and without those the cluster gave up.
+fn settle(cluster: &ClusterDoc, map: &MapDoc, at: usize, text: &str) -> String {
+    let here = |key: &str| !map.own.contains(key) && ini::known(key).is_some_and(|k| k.0 == at);
+    let mut file = Ini::parse(text);
+    for key in map.applied.iter().filter(|k| here(k)) {
+        if !cluster.rules.contains_key(key) {
+            file.set(ini::section(at), key, &[]);
+        }
+    }
+    for (key, value) in cluster.rules.iter().filter(|(k, _)| here(k)) {
+        if !file
+            .get(ini::section(at), key)
+            .is_some_and(|now| same(&now, value))
+        {
+            file.set(ini::section(at), key, std::slice::from_ref(value));
+        }
+    }
+    file.text()
+}
+
+/// Notes which of a map's new values differ from the cluster's. A setting without a value goes
+/// back to the cluster's.
+fn note_own(cluster: &ClusterDoc, map: &mut MapDoc, values: &[(usize, String, Vec<String>)]) {
+    for (_, key, lines) in values {
+        let Some(rule) = cluster.rules.get(key) else {
+            continue;
+        };
+        if lines.is_empty() || (lines.len() == 1 && same(&lines[0], rule)) {
+            map.own.remove(key);
+        } else {
+            map.own.insert(key.clone());
+        }
+    }
+}
+
+type Values = Vec<(usize, String, Vec<String>)>;
+
+/// Checked settings from a request; null has no lines.
+fn read_values(input: &Object<String, Value>) -> Reply<Values> {
+    let mut values = Vec::new();
+    for (key, value) in input {
+        let (file, setting) =
+            ini::known(key).ok_or_else(|| Fault::invalid(format!("There is no setting {key}")))?;
+        let lines = if value.is_null() {
+            Vec::new()
+        } else {
+            vec![ini::check(setting, value).map_err(Fault::invalid)?]
+        };
+        values.push((file, setting.key.to_owned(), lines));
+    }
+    Ok(values)
+}
+
+/// Every setting Jadro knows, with the value `value` finds for it.
+fn describe_settings(value: impl Fn(usize, &str) -> Value) -> Vec<Value> {
+    let mut settings = Vec::new();
+    for (at, list) in [IN_SERVER, IN_MODE].iter().enumerate() {
+        for s in list.iter() {
+            let (kind, low, high) = match s.kind {
+                Kind::Bool => ("bool", None, None),
+                Kind::Whole(low, high) => ("integer", Some(low), Some(high)),
+                Kind::Number(low, high) => ("number", Some(low), Some(high)),
+            };
+            let mut row = json!({
+                "key": s.key, "title": s.title, "group": s.group, "kind": kind, "min": low, "max": high,
+                "default": s.default, "hint": s.hint, "file": FILES[at],
+            });
+            if let (Some(row), Value::Object(more)) = (row.as_object_mut(), value(at, s.key)) {
+                row.extend(more);
+            }
+            settings.push(row);
+        }
+    }
+    settings
 }
 
 fn number(value: &Value) -> Option<u64> {
@@ -350,10 +440,11 @@ impl Games {
     }
 
     async fn read_config(&self, map: &Map) -> Reply<Vec<File>> {
+        let cluster = self.cluster(&map.cluster).await?;
         let data = self.config_call(map, ArkConfigFile::Read, None).await?;
         let text = String::from_utf8_lossy(&data);
         let mut files = Vec::new();
-        for name in FILES {
+        for (at, name) in FILES.into_iter().enumerate() {
             let line = text
                 .lines()
                 .find_map(|l| l.strip_prefix(name)?.strip_prefix('\t'))
@@ -364,11 +455,13 @@ impl Games {
             let data = STANDARD
                 .decode(parts.next().unwrap_or("").trim())
                 .map_err(|_| Fault::new(502, "The machine's answer is invalid"))?;
-            let text = Ini::parse(&ini::decode(&data)).without_password().text();
+            let stored = Ini::parse(&ini::decode(&data)).without_password().text();
+            let text = settle(&cluster.doc, &map.doc, at, &stored);
             files.push(File {
+                waiting: waiting || text != stored,
+                stored,
                 text,
                 locked,
-                waiting,
             });
         }
         Ok(files)
@@ -392,20 +485,52 @@ impl Games {
         self.config_call(map, call, Some(&data)).await.map(drop)
     }
 
-    /// Changes settings on a map, in whichever file each belongs to, leaving the rest alone.
-    async fn change_config(&self, map: &Map, values: &[(usize, String, Vec<String>)]) -> Reply<()> {
+    /// Remembers which settings the map's files now have from the cluster.
+    async fn note_config(&self, map: &Map, cluster: &Cluster) -> Reply<()> {
+        let own = map.doc.own.clone();
+        let applied = cluster
+            .doc
+            .rules
+            .keys()
+            .filter(|k| !own.contains(*k))
+            .cloned()
+            .collect();
+        let now = self.ark_map(&map.id).await?;
+        if now.doc.own != own || now.doc.applied != applied {
+            self.change_map(&map.id, |m| (m.doc.own, m.doc.applied) = (own, applied))
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Changes settings on a map, in whichever file each belongs to, leaving the rest alone but
+    /// for the cluster's settings, which are brought up to date. A value that differs from the
+    /// cluster's becomes the map's own.
+    pub(crate) async fn change_config(
+        &self,
+        map: &Map,
+        values: &[(usize, String, Vec<String>)],
+    ) -> Reply<()> {
         let _turn = self.configuring.lock().await;
+        let cluster = self.cluster(&map.cluster).await?;
+        let mut map = map.clone();
+        note_own(&cluster.doc, &mut map.doc, values);
+        let map = &map;
         let files = self.read_config(map).await?;
         for (index, file) in files.iter().enumerate() {
             let mut next = Ini::parse(&file.text);
             for (_, key, lines) in values.iter().filter(|(at, _, _)| *at == index) {
-                next.set(ini::section(index), key, lines);
+                let shared = cluster.doc.rules.contains_key(key) && !map.doc.own.contains(key);
+                if !shared {
+                    next.set(ini::section(index), key, lines);
+                }
             }
             let next = next.text();
-            if next != file.text {
+            if next != file.stored {
                 self.write_config(map, index, &next).await?;
             }
         }
+        self.note_config(map, &cluster).await?;
         self.ark_changed(&map.id);
         Ok(())
     }
@@ -413,38 +538,93 @@ impl Games {
     /// Puts a map's rules on another one, as if saved as a preset.
     pub(crate) async fn copy_rules(&self, from: &Map, to: &Map) -> Reply<()> {
         let files = self.read_config(from).await?;
+        let cluster = self.cluster(&to.cluster).await?;
         let mut values = Vec::new();
         for (at, file) in files.iter().enumerate() {
             for (key, lines) in Ini::parse(&file.text).portable(ini::section(at)) {
-                values.push((at, key, lines));
+                // An exception of the other map isn't one of this map.
+                if !cluster.doc.rules.contains_key(&key) {
+                    values.push((at, key, lines));
+                }
             }
         }
         self.change_config(to, &values).await
     }
 
-    async fn describe_config(&self, map: &Map) -> Reply<Value> {
-        let files = self.read_config(map).await?;
-        let settings: Vec<Value> = [IN_SERVER, IN_MODE]
+    /// Changes the cluster's settings; one without a value is given up. With `replace` the maps
+    /// lose their own values for them.
+    async fn change_rules(&self, id: &str, values: &Values, replace: bool) -> Reply<Cluster> {
+        let cluster = self
+            .change_cluster(id, |c| {
+                for (_, key, lines) in values {
+                    match lines.first() {
+                        Some(value) => c.doc.rules.insert(key.clone(), value.clone()),
+                        None => c.doc.rules.remove(key),
+                    };
+                }
+            })
+            .await?;
+        for map in self.ark_maps(Some(id)).await? {
+            let mut own = map.doc.own.clone();
+            own.retain(|key| {
+                cluster.doc.rules.contains_key(key)
+                    && !(replace && values.iter().any(|v| v.1 == *key))
+            });
+            if own != map.doc.own {
+                self.change_map(&map.id, |m| m.doc.own = own).await?;
+            }
+        }
+        Ok(cluster)
+    }
+
+    /// Puts settings on a whole cluster: those Jadro knows become the cluster's, the rest go into
+    /// each map's files. Says where that failed.
+    async fn put_everywhere(&self, id: &str, values: Values) -> Reply<Vec<String>> {
+        let (shared, rest): (Values, Values) = values.into_iter().partition(|(_, key, lines)| {
+            ini::known(key).is_some_and(|(_, setting)| {
+                lines.is_empty()
+                    || (lines.len() == 1 && ini::check(setting, &lines[0].as_str().into()).is_ok())
+            })
+        });
+        self.change_rules(id, &shared, true).await?;
+        // Back to the game's default also where a map had set it by itself.
+        let direct: Values = shared
+            .into_iter()
+            .filter(|(_, _, lines)| lines.is_empty())
+            .chain(rest)
+            .collect();
+        if direct.is_empty() {
+            return Ok(Vec::new());
+        }
+        let maps = self.ark_maps(Some(id)).await?;
+        Ok(put_on(self, &maps, &direct).await)
+    }
+
+    async fn describe_rules(&self, cluster: &Cluster) -> Reply<Value> {
+        let maps: Vec<Value> = self
+            .ark_maps(Some(&cluster.id))
+            .await?
             .iter()
-            .enumerate()
-            .flat_map(|(at, list)| {
-                let text = Ini::parse(&files[at].text);
-                list.iter()
-                    .map(move |s| {
-                        let (kind, low, high) = match s.kind {
-                            Kind::Bool => ("bool", None, None),
-                            Kind::Whole(low, high) => ("integer", Some(low), Some(high)),
-                            Kind::Number(low, high) => ("number", Some(low), Some(high)),
-                        };
-                        json!({
-                            "key": s.key, "title": s.title, "group": s.group, "kind": kind, "min": low, "max": high,
-                            "default": s.default, "hint": s.hint, "file": FILES[at],
-                            "value": text.get(ini::section(at), s.key),
-                        })
-                    })
-                    .collect::<Vec<_>>()
+            .map(|m| {
+                json!({"id": m.id, "name": m.name, "own": m.doc.own, "running": self.map_running(m)})
             })
             .collect();
+        Ok(json!({
+            "settings": describe_settings(|_, key| json!({"value": cluster.doc.rules.get(key)})),
+            "maps": maps,
+        }))
+    }
+
+    async fn describe_config(&self, map: &Map) -> Reply<Value> {
+        let files = self.read_config(map).await?;
+        let cluster = self.cluster(&map.cluster).await?;
+        let texts = [0, 1].map(|at| Ini::parse(&files[at].text));
+        let settings = describe_settings(|at, key| {
+            json!({
+                "value": texts[at].get(ini::section(at), key),
+                "cluster": cluster.doc.rules.get(key), "own": map.doc.own.contains(key),
+            })
+        });
         Ok(json!({
             "settings": settings,
             "files": files.iter().enumerate().map(|(at, f)| json!({
@@ -516,6 +696,10 @@ pub fn routes(router: Router<Games>) -> Router<Games> {
             get(show_mods).post(add_mods).put(order_mods),
         )
         .route("/v1/games/ark/clusters/{id}/mods/install", post(fetch_mods))
+        .route(
+            "/v1/games/ark/clusters/{id}/rules",
+            get(show_rules).patch(edit_rules),
+        )
         .route(
             "/v1/games/ark/maps/{id}/config",
             get(show_config).patch(edit_config),
@@ -674,6 +858,38 @@ async fn fetch_mods(
     Ok((StatusCode::ACCEPTED, Json(json!({"machines": machines}))))
 }
 
+async fn show_rules(
+    State(games): State<Games>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Answer {
+    games.identity.admin(&headers).await?;
+    let cluster = games.cluster(&id).await?;
+    Ok(Json(games.describe_rules(&cluster).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RulesEdit {
+    /// Settings by key; null leaves the setting to each map again.
+    values: Object<String, Value>,
+}
+
+/// Running maps get them at their next start, like every other change.
+async fn edit_rules(
+    State(games): State<Games>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<RulesEdit>,
+) -> Answer {
+    let actor = games.identity.admin(&headers).await?;
+    games.cluster(&id).await?;
+    let values = read_values(&input.values)?;
+    let cluster = games.change_rules(&id, &values, false).await?;
+    games.record(&actor, "ark.cluster.rules", &id).await?;
+    Ok(Json(games.describe_rules(&cluster).await?))
+}
+
 async fn show_config(
     State(games): State<Games>,
     Path(id): Path<String>,
@@ -689,7 +905,7 @@ async fn show_config(
 struct ConfigEdit {
     /// Settings by key; null goes back to the game's default.
     values: Object<String, Value>,
-    /// Also on the cluster's other maps.
+    /// For the whole cluster instead of this map alone.
     #[serde(default)]
     everywhere: bool,
 }
@@ -702,33 +918,19 @@ async fn edit_config(
 ) -> Answer {
     let actor = games.identity.admin(&headers).await?;
     let map = games.ark_map(&id).await?;
-    let mut values = Vec::new();
-    for (key, value) in &input.values {
-        let (file, setting) =
-            ini::known(key).ok_or_else(|| Fault::invalid(format!("There is no setting {key}")))?;
-        let lines = if value.is_null() {
-            Vec::new()
-        } else {
-            vec![ini::check(setting, value).map_err(Fault::invalid)?]
-        };
-        values.push((file, key.clone(), lines));
-    }
-    let mut maps = vec![map.clone()];
-    if input.everywhere {
-        maps.extend(
-            games
-                .ark_maps(Some(&map.cluster))
-                .await?
-                .into_iter()
-                .filter(|m| m.id != id),
-        );
-    }
-    let failed = put_on(&games, &maps, &values).await;
+    let values = read_values(&input.values)?;
+    let failed = if input.everywhere {
+        games.put_everywhere(&map.cluster, values).await?
+    } else {
+        put_on(&games, std::slice::from_ref(&map), &values).await
+    };
     games.record(&actor, "ark.config.edit", &id).await?;
     if let Some(reason) = failed.first() {
         return Err(Fault::conflict(format!("Not saved on {}", reason)));
     }
-    Ok(Json(games.describe_config(&map).await?))
+    Ok(Json(
+        games.describe_config(&games.ark_map(&id).await?).await?,
+    ))
 }
 
 /// Changes settings on several maps; says where that failed.
@@ -775,13 +977,34 @@ async fn save_file(
         if mark(&now[at].text) != input.revision {
             return Err(Fault::conflict("The file changed meanwhile; load it again"));
         }
+        // Where the person changed one of the cluster's settings, the map gets its own.
+        let cluster = games.cluster(&map.cluster).await?;
+        let (old, new) = (Ini::parse(&now[at].text), Ini::parse(&input.text));
+        let mut next = map.clone();
+        for (key, rule) in &cluster.doc.rules {
+            if ini::known(key).is_none_or(|k| k.0 != at) {
+                continue;
+            }
+            let value = new.get(ini::section(at), key);
+            if value == old.get(ini::section(at), key) {
+                continue;
+            }
+            if value.is_some_and(|v| same(&v, rule)) {
+                next.doc.own.remove(key);
+            } else {
+                next.doc.own.insert(key.clone());
+            }
+        }
         games.write_config(&map, at, &input.text).await?;
+        games.note_config(&next, &cluster).await?;
     }
     games
         .record(&actor, "ark.config.file", &format!("{id}: {name}"))
         .await?;
     games.ark_changed(&id);
-    Ok(Json(games.describe_config(&map).await?))
+    Ok(Json(
+        games.describe_config(&games.ark_map(&id).await?).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -892,7 +1115,10 @@ async fn remove_preset(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Apply {
+    #[serde(default)]
     maps: Vec<String>,
+    /// Instead of single maps: the settings of this cluster.
+    cluster: Option<String>,
 }
 
 async fn apply_preset(
@@ -927,19 +1153,39 @@ async fn apply_preset(
                 .collect()
         }
     };
-    if input.maps.is_empty() || input.maps.len() > 100 {
+    if input.cluster.is_none() && (input.maps.is_empty() || input.maps.len() > 100) {
         return Err(Fault::invalid("Choose the maps the preset goes on"));
     }
     let mut maps = Vec::new();
     for map in &input.maps {
         maps.push(games.ark_map(map).await?);
     }
-    let failed = put_on(&games, &maps, &values).await;
+    // All maps of a cluster mean the cluster.
+    let mut whole = input.cluster.clone();
+    if let (None, Some(first)) = (&whole, maps.first())
+        && maps.len() > 1
+        && games
+            .ark_maps(Some(&first.cluster))
+            .await?
+            .iter()
+            .all(|m| input.maps.contains(&m.id))
+        && maps.iter().all(|m| m.cluster == first.cluster)
+    {
+        whole = Some(first.cluster.clone());
+    }
+    let failed = match &whole {
+        Some(cluster) => {
+            games.cluster(cluster).await?;
+            maps = games.ark_maps(Some(cluster)).await?;
+            games.put_everywhere(cluster, values).await?
+        }
+        None => put_on(&games, &maps, &values).await,
+    };
     games
         .record(
             &actor,
             "ark.preset.apply",
-            &format!("{id}: {:?}", input.maps),
+            &format!("{id}: {:?} {:?}", input.maps, input.cluster),
         )
         .await?;
     Ok(Json(
@@ -976,6 +1222,43 @@ mod tests {
         assert_eq!(
             plain("[b]Building[/b]\r\n\r\n- Stackable"),
             "Building - Stackable"
+        );
+    }
+
+    #[test]
+    fn cluster_settings_reach_a_map_unless_it_has_its_own() {
+        let mut cluster = ClusterDoc::default();
+        let mut map = MapDoc::default();
+        let start = "[ServerSettings]\nXPMultiplier=1.000000\nMine=5\n";
+        assert_eq!(settle(&cluster, &map, 0, start), start);
+        cluster.rules.insert("XPMultiplier".into(), "3".into());
+        let text = settle(&cluster, &map, 0, start);
+        assert!(text.contains("XPMultiplier=3") && text.contains("Mine=5"));
+        // The other file and the game's way to write the number stay as they are.
+        assert_eq!(settle(&cluster, &map, 1, ""), "");
+        let written = "[ServerSettings]\nXPMultiplier=3.000000\n";
+        assert_eq!(settle(&cluster, &map, 0, written), written);
+        // A value of its own stays, and without one it follows the cluster again.
+        let value = |v: &[&str]| {
+            vec![(
+                0,
+                "XPMultiplier".to_owned(),
+                v.iter().map(|v| (*v).to_owned()).collect(),
+            )]
+        };
+        note_own(&cluster, &mut map, &value(&["5"]));
+        assert!(map.own.contains("XPMultiplier"));
+        assert_eq!(settle(&cluster, &map, 0, start), start);
+        note_own(&cluster, &mut map, &value(&[]));
+        assert!(map.own.is_empty());
+        note_own(&cluster, &mut map, &value(&["3.0"]));
+        assert!(map.own.is_empty());
+        // Given up by the cluster, it leaves the maps that had it from there.
+        map.applied.insert("XPMultiplier".into());
+        cluster.rules.clear();
+        assert_eq!(
+            settle(&cluster, &map, 0, written).trim(),
+            "[ServerSettings]"
         );
     }
 }
