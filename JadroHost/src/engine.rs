@@ -18,7 +18,7 @@ const IMAGE: &str = "ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz";
 /// WSL 2 with systemd needs at least Windows 10 version 21H2.
 const OLDEST_WINDOWS: u32 = 19044;
 
-const FILES: [(&str, &[u8]); 10] = [
+const FILES: [(&str, &[u8]); 11] = [
     ("jadro-agent", include_bytes!("../payload/jadro-agent")),
     ("release", include_bytes!("../payload/release")),
     ("host-setup.sh", include_bytes!("../linux/host-setup.sh")),
@@ -44,6 +44,7 @@ const FILES: [(&str, &[u8]); 10] = [
         "jadro-ark-network-check.timer",
         include_bytes!("../../deploy/ark/jadro-ark-network-check.timer"),
     ),
+    ("host-home.py", include_bytes!("../linux/host-home.py")),
 ];
 
 pub const STEPS: [&str; 7] = [
