@@ -42,7 +42,11 @@ pub use routes::routes as minecraft_routes;
 
 /// Every game route.
 pub fn routes<S: Clone + Send + Sync + 'static>(games: Games) -> axum::Router<S> {
-    minecraft_routes(games.clone()).merge(ark::routes(games))
+    minecraft_routes(games.clone())
+        .merge(ark::routes(games))
+        // Configuration files may have 1 MiB, and chunks of uploads 4 MiB. Without this, Core's own
+        // 8 KiB would hold.
+        .layer(axum::extract::DefaultBodyLimit::max(8 << 20))
 }
 
 #[derive(Clone)]

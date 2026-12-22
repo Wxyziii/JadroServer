@@ -9,7 +9,7 @@ use crate::{
 use axum::{
     Json, Router,
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, Path, Query, State, WebSocketUpgrade, ws::Message},
+    extract::{Path, Query, State, WebSocketUpgrade, ws::Message},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
@@ -78,8 +78,6 @@ pub fn routes<S: Clone + Send + Sync + 'static>(games: Games) -> Router<S> {
         )
         .route(&at("/modpack/changes/{change}"), delete(undo))
         .route(&at("/modpack/export"), get(export))
-        // Configuration files may have 1 MiB, and chunks of uploads 4 MiB.
-        .layer(DefaultBodyLimit::max(8 << 20))
         .with_state(games)
 }
 

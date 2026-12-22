@@ -32,6 +32,14 @@ const OWN: [&str; 5] = [
     "ServerPassword",
 ];
 
+/// Sections beside the rules that Jadro or the game fills in; every other one is a mod's.
+const NOT_MODS: [&str; 4] = [
+    "SessionSettings",
+    "MessageOfTheDay",
+    "ScalabilityGroups",
+    "ModInstaller",
+];
+
 const RATE: Kind = Kind::Number(0.0, 100_000.0);
 
 macro_rules! settings {
@@ -270,6 +278,55 @@ impl Ini {
         found
     }
 
+    /// The sections that belong to mods, each as `[Name]` with its lines. `set` takes them so.
+    pub fn mods(&self) -> Vec<(String, Vec<String>)> {
+        let mut found: Vec<(String, Vec<String>)> = Vec::new();
+        let mut current = None;
+        for line in &self.0 {
+            if let Some(name) = header(line) {
+                let theirs = !name.is_empty()
+                    && !name.to_ascii_lowercase().starts_with("/script/")
+                    && !name.eq_ignore_ascii_case(SERVER)
+                    && !NOT_MODS.iter().any(|n| n.eq_ignore_ascii_case(name));
+                let key = format!("[{name}]");
+                current = theirs.then(|| {
+                    found
+                        .iter()
+                        .position(|(k, _)| k.eq_ignore_ascii_case(&key))
+                        .unwrap_or_else(|| {
+                            found.push((key, Vec::new()));
+                            found.len() - 1
+                        })
+                });
+            } else if let Some(at) = current
+                && pair(line).is_some()
+            {
+                found[at].1.push(line.trim().to_owned());
+            }
+        }
+        found.retain(|(_, lines)| !lines.is_empty());
+        found
+    }
+
+    /// Replaces a whole section, or adds it at the end.
+    fn set_section(&mut self, name: &str, lines: &[String]) {
+        let mut inside = false;
+        self.0.retain(|line| {
+            if let Some(n) = header(line) {
+                inside = n.eq_ignore_ascii_case(name);
+            }
+            !inside
+        });
+        if lines.is_empty() {
+            return;
+        }
+        if self.0.last().is_some_and(|l| !l.trim().is_empty()) {
+            self.0.push(String::new());
+        }
+        self.0.push(format!("[{name}]"));
+        self.0.extend(lines.iter().cloned());
+    }
+
     pub fn has(&self, section: &str) -> bool {
         self.0
             .iter()
@@ -283,8 +340,12 @@ impl Ini {
             .collect()
     }
 
-    /// Replaces every line of `key` in the section; no values removes it.
+    /// Replaces every line of `key` in the section; no values removes it. A `[Name]` for a key
+    /// stands for that whole section, with its lines for values.
     pub fn set(&mut self, section: &str, key: &str, values: &[String]) {
+        if let Some(name) = header(key) {
+            return self.set_section(name, values);
+        }
         let old: Vec<usize> = self
             .within(section)
             .filter(|(_, k, _)| k.eq_ignore_ascii_case(key))
@@ -423,6 +484,27 @@ mod tests {
     use super::*;
 
     const TEXT: &str = "; mine\r\n[ServerSettings]\r\nXPMultiplier=1.0\r\nServerAdminPassword=secret\r\nActiveMods=1,2\r\n\r\n[SessionSettings]\r\nSessionName=X\r\nXPMultiplier=9\r\n";
+
+    #[test]
+    fn sections_of_mods_travel_whole() {
+        let theirs = Ini::parse(
+            "[ServerSettings]\nXPMultiplier=2\n[StructuresPlus]\n; note\nA=1\nA=2\n\n[/Script/Engine.GameSession]\nMaxPlayers=70\n[SessionSettings]\nSessionName=X\n[Empty]\n[structuresplus]\nB=3\n",
+        )
+        .mods();
+        assert_eq!(
+            theirs,
+            [(
+                "[StructuresPlus]".to_owned(),
+                vec!["A=1".to_owned(), "A=2".into(), "B=3".into()]
+            )]
+        );
+        let mut mine = Ini::parse("[STRUCTURESPLUS]\nOld=1\n\n[ServerSettings]\nXPMultiplier=1\n");
+        mine.set(SERVER, &theirs[0].0, &theirs[0].1);
+        assert_eq!(
+            mine.text(),
+            "[ServerSettings]\nXPMultiplier=1\n\n[StructuresPlus]\nA=1\nA=2\nB=3\n"
+        );
+    }
 
     #[test]
     fn changes_only_what_is_asked() {

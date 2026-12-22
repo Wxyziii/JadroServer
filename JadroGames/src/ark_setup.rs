@@ -188,6 +188,12 @@ fn read_upload(files: &[(String, Vec<u8>)]) -> Reply<Upload> {
             }
             upload.left_out.extend(file.left_out(ini::section(at)));
         }
+        let at = usize::from(!file.has(ini::section(0)));
+        for (key, lines) in file.mods() {
+            count += lines.len();
+            upload.values.retain(|v| !v.1.eq_ignore_ascii_case(&key));
+            upload.values.push((at, key, lines));
+        }
         if !file.has(ini::section(0)) && !file.has(ini::section(1)) {
             return Err(Fault::invalid(format!(
                 "{name} isn't one of ARK's settings files: it has neither [{}] nor [{}]",
