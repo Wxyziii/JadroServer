@@ -15151,6 +15151,101 @@
         }
       }
     },
+    "/v1/games/ark/import": {
+      "post": {
+        "operationId": "importArkSettings",
+        "description": "Take over the settings in a person's own GameUserSettings.ini and Game.ini, on one map or a whole cluster. With check it only says what they hold. Passwords, RCON and mods are left out. Requires administrator access.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "files"
+                ],
+                "properties": {
+                  "files": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 4,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "name",
+                        "data"
+                      ],
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "data": {
+                          "type": "string",
+                          "description": "The file, as base64"
+                        }
+                      }
+                    }
+                  },
+                  "map": {
+                    "type": "string"
+                  },
+                  "cluster": {
+                    "type": "string"
+                  },
+                  "check": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or malformed credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/games/ark/machines/{machine}/install": {
       "post": {
         "operationId": "installArk",

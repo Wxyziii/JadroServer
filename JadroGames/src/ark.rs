@@ -87,6 +87,8 @@ pub struct ClusterDoc {
     pub mods: Vec<u64>,
     /// Game settings of every map that has no exception for them.
     pub rules: std::collections::BTreeMap<String, String>,
+    /// Other lines from uploaded files and presets, with their file. Each map gets them once.
+    pub extra: std::collections::BTreeMap<String, (usize, Vec<String>)>,
     /// Joining a map that is off doesn't start it.
     pub no_wake: bool,
 }
@@ -116,6 +118,8 @@ pub struct MapDoc {
     pub own: std::collections::BTreeSet<String>,
     /// The cluster's settings that are in this map's files.
     pub applied: std::collections::BTreeSet<String>,
+    /// It has the cluster's extra lines.
+    pub given: bool,
     pub keep: Option<Keep>,
     /// Closes once nobody has been on it for a few minutes: another map took its place.
     pub leaving: bool,
@@ -594,9 +598,7 @@ impl Games {
                 lock(&self.ark).busy.insert(id.to_owned(), "starting");
                 self.ark_changed(id);
             }
-            if !cluster.doc.rules.is_empty() || !map.doc.applied.is_empty() {
-                self.change_config(&map, &[]).await?;
-            }
+            self.settle_map(&map, &cluster).await?;
             self.ask_ark::<Value>(
                 &map.machine,
                 Call::ArkCreate {
@@ -1394,6 +1396,7 @@ async fn create_cluster(
         per_machine: draft.per_machine,
         mods: Vec::new(),
         rules: std::collections::BTreeMap::new(),
+        extra: std::collections::BTreeMap::new(),
         no_wake: false,
     };
     let id = random(6);

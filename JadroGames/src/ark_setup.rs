@@ -142,6 +142,67 @@ fn read_values(input: &Object<String, Value>) -> Reply<Values> {
     Ok(values)
 }
 
+/// What uploaded configuration files hold.
+#[derive(Debug, Default)]
+struct Upload {
+    values: Values,
+    /// Settings by file.
+    files: Vec<(String, usize)>,
+    left_out: Vec<&'static str>,
+}
+
+/// Reads a person's own files. Their sections say which file each is, whatever it is called.
+fn read_upload(files: &[(String, Vec<u8>)]) -> Reply<Upload> {
+    let mut upload = Upload::default();
+    for (name, data) in files {
+        let text = ini::decode(data);
+        if data.len() > LARGEST
+            || text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        {
+            return Err(Fault::invalid(format!(
+                "{name} isn't a text file or is too large"
+            )));
+        }
+        let file = Ini::parse(&text);
+        let mut count = 0;
+        for at in [0, 1] {
+            for (key, mut lines) in file.portable(ini::section(at)) {
+                let key = match ini::spelled(at, &key) {
+                    // The game goes by the last one.
+                    Some(setting) => {
+                        lines = lines.split_off(lines.len() - 1);
+                        setting.key.to_owned()
+                    }
+                    None => key,
+                };
+                // Without a value it says nothing.
+                lines.retain(|l| !l.trim().is_empty());
+                if lines.is_empty() {
+                    continue;
+                }
+                upload.values.retain(|v| !(v.0 == at && v.1 == key));
+                upload.values.push((at, key, lines));
+                count += 1;
+            }
+            upload.left_out.extend(file.left_out(ini::section(at)));
+        }
+        if !file.has(ini::section(0)) && !file.has(ini::section(1)) {
+            return Err(Fault::invalid(format!(
+                "{name} isn't one of ARK's settings files: it has neither [{}] nor [{}]",
+                ini::section(0),
+                ini::section(1)
+            )));
+        }
+        upload.files.push((name.clone(), count));
+    }
+    if upload.values.is_empty() {
+        return Err(Fault::invalid("There are no settings to take over in it"));
+    }
+    Ok(upload)
+}
+
 /// Every setting Jadro knows, with the value `value` finds for it.
 fn describe_settings(value: impl Fn(usize, &str) -> Value) -> Vec<Value> {
     let mut settings = Vec::new();
@@ -596,8 +657,48 @@ impl Games {
         if direct.is_empty() {
             return Ok(Vec::new());
         }
+        // New maps and machines that are off get them at the next start.
+        let extra: Vec<_> = direct.iter().filter(|v| !v.2.is_empty()).collect();
+        if !extra.is_empty() {
+            self.change_cluster(id, |c| {
+                for (at, key, lines) in &extra {
+                    c.doc.extra.insert(key.clone(), (*at, lines.clone()));
+                }
+            })
+            .await?;
+        }
         let maps = self.ark_maps(Some(id)).await?;
-        Ok(put_on(self, &maps, &direct).await)
+        let mut failed = Vec::new();
+        for map in &maps {
+            let result = self.change_config(map, &direct).await;
+            if !extra.is_empty() {
+                let given = result.is_ok();
+                self.change_map(&map.id, |m| m.doc.given = given).await?;
+            }
+            if let Err(fault) = result {
+                failed.push(format!("{}: {}", map.name, fault.message));
+            }
+        }
+        Ok(failed)
+    }
+
+    /// Gives a map what it lacks of the cluster's settings, before it starts.
+    pub(crate) async fn settle_map(&self, map: &Map, cluster: &Cluster) -> Reply<()> {
+        let extra: Values = cluster
+            .doc
+            .extra
+            .iter()
+            .filter(|_| !map.doc.given)
+            .map(|(key, (at, lines))| (*at, key.clone(), lines.clone()))
+            .collect();
+        if cluster.doc.rules.is_empty() && map.doc.applied.is_empty() && extra.is_empty() {
+            return Ok(());
+        }
+        self.change_config(map, &extra).await?;
+        if !extra.is_empty() {
+            self.change_map(&map.id, |m| m.doc.given = true).await?;
+        }
+        Ok(())
     }
 
     async fn describe_rules(&self, cluster: &Cluster) -> Reply<Value> {
@@ -706,6 +807,7 @@ pub fn routes(router: Router<Games>) -> Router<Games> {
         )
         .route("/v1/games/ark/maps/{id}/config/{name}", put(save_file))
         .route("/v1/games/ark/maps/{id}/config/{name}/lock", put(lock_file))
+        .route("/v1/games/ark/import", post(import))
         .route("/v1/games/ark/presets", get(list_presets).post(save_preset))
         .route("/v1/games/ark/presets/{id}", delete(remove_preset))
         .route("/v1/games/ark/presets/{id}/apply", post(apply_preset))
@@ -1040,6 +1142,93 @@ async fn lock_file(
     Ok(Json(games.describe_config(&map).await?))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UploadedFile {
+    name: String,
+    /// Base64, because the game also writes UTF-16.
+    data: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Import {
+    files: Vec<UploadedFile>,
+    map: Option<String>,
+    /// Instead of one map: all maps of this cluster.
+    cluster: Option<String>,
+    /// Only says what is in the files.
+    #[serde(default)]
+    check: bool,
+}
+
+/// Takes over the settings in a person's own GameUserSettings.ini and Game.ini.
+async fn import(
+    State(games): State<Games>,
+    headers: HeaderMap,
+    Json(input): Json<Import>,
+) -> Answer {
+    let actor = games.identity.admin(&headers).await?;
+    if input.files.is_empty() || input.files.len() > 4 {
+        return Err(Fault::invalid(
+            "Choose GameUserSettings.ini, Game.ini or both",
+        ));
+    }
+    let mut files = Vec::new();
+    for file in input.files {
+        let name: String = file
+            .name
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(80)
+            .collect();
+        let data = STANDARD
+            .decode(&file.data)
+            .map_err(|_| Fault::invalid(format!("{name} didn't arrive whole")))?;
+        files.push((name, data));
+    }
+    let upload = read_upload(&files)?;
+    let settings: Vec<Value> = upload
+        .values
+        .iter()
+        .filter_map(|(_, key, lines)| {
+            let setting = ini::known(key)?.1;
+            Some(json!({"key": key, "title": setting.title, "value": lines[0]}))
+        })
+        .collect();
+    let mut answer = json!({
+        "files": upload.files.iter().map(|(name, n)| json!({"name": name, "settings": n})).collect::<Vec<_>>(),
+        "other": upload.values.len() - settings.len(), "settings": settings,
+        "left_out": upload.left_out, "failed": [],
+    });
+    let failed = match (&input.map, &input.cluster) {
+        (Some(id), None) => {
+            let map = games.ark_map(id).await?;
+            if input.check {
+                return Ok(Json(answer));
+            }
+            put_on(&games, &[map], &upload.values).await
+        }
+        (None, Some(id)) => {
+            games.cluster(id).await?;
+            if input.check {
+                return Ok(Json(answer));
+            }
+            games.put_everywhere(id, upload.values).await?
+        }
+        _ => return Err(Fault::invalid("Choose one map or one cluster")),
+    };
+    games
+        .record(
+            &actor,
+            "ark.config.import",
+            &format!("{:?} {:?}", input.map, input.cluster),
+        )
+        .await?;
+    answer["failed"] = json!(failed);
+    Ok(Json(answer))
+}
+
 async fn list_presets(State(games): State<Games>, headers: HeaderMap) -> Answer {
     games.identity.admin(&headers).await?;
     let mut items: Vec<Value> = READY
@@ -1223,6 +1412,42 @@ mod tests {
             plain("[b]Building[/b]\r\n\r\n- Stackable"),
             "Building - Stackable"
         );
+    }
+
+    #[test]
+    fn uploads_are_read_by_their_sections() {
+        let wide: Vec<u8> = [0xff, 0xfe]
+            .into_iter()
+            .chain("[ServerSettings]\r\nxpmultiplier=1\r\nXPMultiplier=4\r\nServerPassword=x\r\nServerAdminPassword=y\r\nMine=5\r\nEmpty=\r\n[SessionSettings]\r\nSessionName=Z\r\n".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        let game = b"[/Script/ShooterGame.ShooterGameMode]\nEggHatchSpeedMultiplier=9\nLevelExperienceRampOverrides=(a)\nLevelExperienceRampOverrides=(b)\n".to_vec();
+        let upload = read_upload(&[("my old file.ini".into(), wide), ("x".into(), game)]).unwrap();
+        let mut values = upload.values;
+        values.sort();
+        let row = |at: usize, key: &str, v: &[&str]| {
+            (
+                at,
+                key.to_owned(),
+                v.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            values,
+            [
+                row(0, "Mine", &["5"]),
+                row(1, "EggHatchSpeedMultiplier", &["9"]),
+                row(1, "LevelExperienceRampOverrides", &["(a)", "(b)"]),
+                row(0, "XPMultiplier", &["4"]),
+            ]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+        );
+        assert_eq!(upload.left_out, ["ServerAdminPassword", "ServerPassword"]);
+        assert!(read_upload(&[("a.txt".into(), b"hello".to_vec())]).is_err());
+        assert!(read_upload(&[("a.png".into(), vec![0, 1, 2])]).is_err());
+        assert!(read_upload(&[("e.ini".into(), b"[ServerSettings]\n".to_vec())]).is_err());
     }
 
     #[test]

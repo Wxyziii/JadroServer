@@ -133,6 +133,12 @@ pub fn known(key: &str) -> Option<(usize, &'static Setting)> {
         .find_map(|(file, list)| list.iter().find(|s| s.key == key).map(|s| (file, s)))
 }
 
+/// The same for one file as people write it: the game doesn't mind upper and lower case.
+pub fn spelled(file: usize, key: &str) -> Option<&'static Setting> {
+    let list = [IN_SERVER, IN_MODE][file];
+    list.iter().find(|s| s.key.eq_ignore_ascii_case(key))
+}
+
 pub fn section(file: usize) -> &'static str {
     [SERVER, MODE][file]
 }
@@ -262,6 +268,19 @@ impl Ini {
             }
         }
         found
+    }
+
+    pub fn has(&self, section: &str) -> bool {
+        self.0
+            .iter()
+            .any(|l| header(l).is_some_and(|n| n.eq_ignore_ascii_case(section)))
+    }
+
+    /// The settings of a section that Jadro sets itself and so doesn't take over.
+    pub fn left_out(&self, section: &str) -> Vec<&'static str> {
+        OWN.into_iter()
+            .filter(|own| self.get(section, own).is_some())
+            .collect()
     }
 
     /// Replaces every line of `key` in the section; no values removes it.
