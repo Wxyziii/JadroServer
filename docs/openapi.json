@@ -18068,6 +18068,197 @@
           }
         }
       }
+    },
+    "/v1/games/valheim": {
+      "get": {
+        "operationId": "valheimOptions",
+        "description": "Administrator only. The presets, modifiers and world rules there are.",
+        "tags": [
+          "Games"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "presets": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "keys": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "modifiers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "values": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createValheimServer",
+        "description": "Administrator only. The first server on a machine downloads the game. The machine's catalog entry must list `valheim` in `steam`.",
+        "tags": [
+          "Games"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ValheimDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveJob"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/games/servers/{id}/valheim": {
+      "get": {
+        "operationId": "valheimSettings",
+        "description": "Administrator only. 404 for other games.",
+        "tags": [
+          "Games"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValheimSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "saveValheimSettings",
+        "description": "Administrator only. They count from the next start. 409 when `revision` is old.",
+        "tags": [
+          "Games"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ValheimSettings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValheimSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -22371,6 +22562,30 @@
                 "description": "Why there is no address yet."
               }
             }
+          },
+          "valheim": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Only for Valheim.",
+            "properties": {
+              "world": {
+                "type": "string"
+              },
+              "crossplay": {
+                "type": "boolean"
+              },
+              "join_code": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "password": {
+                "type": "string"
+              }
+            }
           }
         }
       },
@@ -23567,6 +23782,143 @@
           "editable": {
             "type": "boolean",
             "description": "Text of at most 1 MiB, for /files/text."
+          }
+        }
+      },
+      "ValheimDraft": {
+        "type": "object",
+        "required": [
+          "name",
+          "machine_id",
+          "memory_bytes",
+          "networks",
+          "world",
+          "password"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "machine_id": {
+            "type": "string"
+          },
+          "memory_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "At least 2 GiB."
+          },
+          "port": {
+            "type": "integer",
+            "format": "int64",
+            "description": "UDP; the next port is used too. Left out, a free pair from 2456 on."
+          },
+          "networks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "world": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string",
+            "description": "5 to 64 characters, and not part of the server's name."
+          },
+          "crossplay": {
+            "type": "boolean",
+            "description": "Players join with a code through the game makers' relay instead of an address."
+          },
+          "preset": {
+            "type": "string"
+          },
+          "modifiers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ValheimSettings": {
+        "type": "object",
+        "required": [
+          "revision",
+          "world",
+          "password"
+        ],
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "world": {
+            "type": "string",
+            "description": "A name that isn't there yet makes a new world. Another world needs the server stopped."
+          },
+          "password": {
+            "type": "string",
+            "description": "5 to 64 characters, and not part of the server's name."
+          },
+          "crossplay": {
+            "type": "boolean",
+            "description": "Players join with a code through the game makers' relay instead of an address."
+          },
+          "preset": {
+            "type": "string"
+          },
+          "modifiers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "options": {
+            "type": "object",
+            "properties": {
+              "presets": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "keys": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "modifiers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "values": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "readOnly": true
           }
         }
       }

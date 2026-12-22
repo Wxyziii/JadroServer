@@ -77,7 +77,8 @@ libraries=/usr/lib/x86_64-linux-gnu
 ls "$libraries" > /tmp/before
 dpkg --add-architecture i386
 apt-get update -qq >/dev/null
-apt-get install -y -qq --no-install-recommends lib32gcc-s1 ca-certificates curl "$@" >/dev/null
+apt-get install -y -qq --no-install-recommends lib32gcc-s1 ca-certificates curl "$@" >/dev/null 2>/tmp/apt.log \
+    || { tail -n 3 /tmp/apt.log >&2; exit 1; }
 if [ $# -gt 0 ]; then
     new="$to/.jadro-lib.new"; rm -rf "$new"; mkdir "$new"
     for file in "$libraries"/*.so* "$libraries"/pulseaudio/*.so*; do
@@ -105,6 +106,7 @@ for try in 1 2 3; do
     fi
 done
 tail -n 20 /tmp/steamcmd.log
+echo "Steam didn't deliver the game. Try again later" >&2
 exit 1
 "#;
 
