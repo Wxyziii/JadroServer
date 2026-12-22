@@ -299,11 +299,15 @@ impl Games {
         .await?;
         Ok(rows
             .into_iter()
-            .map(|(id, name, revision, doc)| Cluster {
-                id,
-                name,
-                revision,
-                doc: serde_json::from_str(&doc).unwrap_or_default(),
+            .map(|(id, name, revision, doc)| {
+                let mut doc = serde_json::from_str(&doc).unwrap_or_default();
+                crate::ark_setup::adopt(&mut doc);
+                Cluster {
+                    id,
+                    name,
+                    revision,
+                    doc,
+                }
             })
             .collect())
     }

@@ -9,6 +9,7 @@ mod ark_backups;
 mod ark_doors;
 mod ark_ini;
 mod ark_roles;
+mod ark_settings;
 mod ark_setup;
 mod ark_start;
 mod ark_sync;

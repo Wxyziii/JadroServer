@@ -8,6 +8,8 @@ Maps belong to a cluster and may run on several machines. All routes are for adm
 
 **Chat.** `!map NAME` starts any map of the game and adds it when the cluster lacks it. `!maps`, `!keep 3h REASON` and `!release` do the rest. When a map starts, the machine's other maps close: empty ones at once, the rest three minutes after the last player left. Home maps and kept maps stay.
 
+**Settings.** `rules` (cluster) and `config` (map) list the game's settings and those of the cluster's mods. A mod's setting is named `Section::Name`, or `Game.ini::Section::Name` in the second file. They come from Jadro's own list (`ark_settings.rs`), from what the mod's Workshop page names, and from what the files already hold; any other can be set by its name. `area` says which mod a setting belongs to, and `unknown_mods` lists mods nothing is known about. An empty `default` means it isn't known.
+
 **Joining a map that is off.** The Agent answers Steam's queries for it as asleep and starts it when a client connects to its game port twice within ten seconds.
 
 **Mods** come from the Steam Workshop without a key and belong to the cluster. **Rules** are edited in a wanted copy beside each configuration file, put in place at every start; a locked file is also read-only for the game.

@@ -11,7 +11,7 @@
 use crate::{
     Games,
     ark::{Cluster, ClusterDoc, Map, MapDoc},
-    ark_ini::{self as ini, FILES, IN_MODE, IN_SERVER, Ini, Kind, READY},
+    ark_ini::{self as ini, AREAS, FILES, Ini, Kind, Named, READY},
     lock,
     transfer::sha512,
 };
@@ -28,7 +28,8 @@ use serde::Deserialize;
 use serde_json::{Map as Object, Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
-    time::Duration,
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
 };
 
 const LARGEST: usize = 512 * 1024;
@@ -89,21 +90,53 @@ fn same(a: &str, b: &str) -> bool {
     }
 }
 
+fn value_of<'a>(
+    index: &'a std::collections::HashMap<(String, String), String>,
+    at: usize,
+    key: &str,
+) -> Option<&'a String> {
+    let (section, name) = ini::place(at, key);
+    index.get(&(section.to_ascii_lowercase(), name.to_ascii_lowercase()))
+}
+
+/// Whether these lines are a value Jadro can keep as a setting.
+fn fits(key: &str, lines: &[String]) -> bool {
+    let [line] = lines else {
+        return false;
+    };
+    match ini::known(key) {
+        Some((_, setting)) => ini::check(setting, &line.as_str().into()).is_ok(),
+        None => ini::is_mods(key) && ini::is_line(line),
+    }
+}
+
+/// Lines kept from before Jadro knew their settings become the cluster's settings.
+pub fn adopt(doc: &mut ClusterDoc) {
+    for (key, (at, lines)) in std::mem::take(&mut doc.extra) {
+        for (key, lines) in ini::opened(at, key, lines) {
+            if fits(&key, &lines) {
+                let value = lines.into_iter().next().unwrap_or_default();
+                doc.rules.entry(key).or_insert(value);
+            } else {
+                doc.extra.insert(key, (at, lines));
+            }
+        }
+    }
+}
+
 /// One of a map's files with the cluster's settings in it, and without those the cluster gave up.
 fn settle(cluster: &ClusterDoc, map: &MapDoc, at: usize, text: &str) -> String {
-    let here = |key: &str| !map.own.contains(key) && ini::known(key).is_some_and(|k| k.0 == at);
+    let here = |key: &str| !map.own.contains(key) && ini::file_of(key) == Some(at);
     let mut file = Ini::parse(text);
     for key in map.applied.iter().filter(|k| here(k)) {
         if !cluster.rules.contains_key(key) {
-            file.set(ini::section(at), key, &[]);
+            file.put(at, key, &[]);
         }
     }
+    let now = file.index();
     for (key, value) in cluster.rules.iter().filter(|(k, _)| here(k)) {
-        if !file
-            .get(ini::section(at), key)
-            .is_some_and(|now| same(&now, value))
-        {
-            file.set(ini::section(at), key, std::slice::from_ref(value));
+        if !value_of(&now, at, key).is_some_and(|now| same(now, value)) {
+            file.put(at, key, std::slice::from_ref(value));
         }
     }
     file.text()
@@ -130,8 +163,21 @@ type Values = Vec<(usize, String, Vec<String>)>;
 fn read_values(input: &Object<String, Value>) -> Reply<Values> {
     let mut values = Vec::new();
     for (key, value) in input {
-        let (file, setting) =
-            ini::known(key).ok_or_else(|| Fault::invalid(format!("There is no setting {key}")))?;
+        let Some((file, setting)) = ini::known(key) else {
+            let text = match value {
+                Value::Null => None,
+                Value::Bool(on) => Some(if *on { "True" } else { "False" }.to_owned()),
+                Value::String(text) => Some(text.trim().to_owned()),
+                other => Some(other.to_string()),
+            };
+            let file = ini::file_of(key).filter(|_| ini::is_mods(key));
+            let file = file.ok_or_else(|| Fault::invalid(format!("There is no setting {key}")))?;
+            if text.as_ref().is_some_and(|t| !ini::is_line(t)) {
+                return Err(Fault::invalid(format!("{key} takes one line of text")));
+            }
+            values.push((file, key.clone(), text.into_iter().collect()));
+            continue;
+        };
         let lines = if value.is_null() {
             Vec::new()
         } else {
@@ -188,13 +234,17 @@ fn read_upload(files: &[(String, Vec<u8>)]) -> Reply<Upload> {
             }
             upload.left_out.extend(file.left_out(ini::section(at)));
         }
-        let at = usize::from(!file.has(ini::section(0)));
-        for (key, lines) in file.mods() {
+        let at = usize::from(file.has(ini::section(1)) && !file.has(ini::section(0)));
+        let mods = file.mods();
+        let empty = mods.is_empty();
+        for (name, lines) in mods {
             count += lines.len();
-            upload.values.retain(|v| !v.1.eq_ignore_ascii_case(&key));
-            upload.values.push((at, key, lines));
+            for (key, lines) in ini::opened(at, name, lines) {
+                upload.values.retain(|v| !v.1.eq_ignore_ascii_case(&key));
+                upload.values.push((at, key, lines));
+            }
         }
-        if !file.has(ini::section(0)) && !file.has(ini::section(1)) {
+        if empty && !file.has(ini::section(0)) && !file.has(ini::section(1)) {
             return Err(Fault::invalid(format!(
                 "{name} isn't one of ARK's settings files: it has neither [{}] nor [{}]",
                 ini::section(0),
@@ -209,27 +259,156 @@ fn read_upload(files: &[(String, Vec<u8>)]) -> Reply<Upload> {
     Ok(upload)
 }
 
-/// Every setting Jadro knows, with the value `value` finds for it.
-fn describe_settings(value: impl Fn(usize, &str) -> Value) -> Vec<Value> {
+/// What a mod is called and the settings its Workshop page names.
+#[derive(Clone)]
+pub struct ModPage {
+    id: u64,
+    title: String,
+    named: Vec<Named>,
+}
+
+/// Mods' pages from Steam, asked again after an hour.
+static PAGES: LazyLock<Mutex<HashMap<u64, (Instant, ModPage)>>> = LazyLock::new(Mutex::default);
+
+/// The settings of the game and of the cluster's mods, each with what `value` finds for it.
+/// `present` are the settings of mods that have a value, whether Jadro knows them or not.
+fn describe_settings(
+    mods: &[u64],
+    pages: &[ModPage],
+    present: &[String],
+    value: impl Fn(usize, &str) -> Value,
+) -> Vec<Value> {
     let mut settings = Vec::new();
-    for (at, list) in [IN_SERVER, IN_MODE].iter().enumerate() {
-        for s in list.iter() {
+    let row = |area: &str, key: &str, file: usize, mut row: Value| {
+        row["area"] = area.into();
+        row["key"] = key.into();
+        row["file"] = FILES[file].into();
+        if let (Some(row), Value::Object(more)) = (row.as_object_mut(), value(file, key)) {
+            row.extend(more);
+        }
+        row
+    };
+    let mut done = std::collections::HashSet::new();
+    for area in &AREAS {
+        let owner = area.owner;
+        if owner.is_some_and(|(section, id)| {
+            !mods.contains(&id)
+                && !present
+                    .iter()
+                    .any(|k| ini::file_of(k) == Some(area.file) && ini::place(0, k).0 == section)
+        }) {
+            continue;
+        }
+        for s in area.settings {
             let (kind, low, high) = match s.kind {
                 Kind::Bool => ("bool", None, None),
+                Kind::Text => ("text", None, None),
                 Kind::Whole(low, high) => ("integer", Some(low), Some(high)),
                 Kind::Number(low, high) => ("number", Some(low), Some(high)),
             };
-            let mut row = json!({
-                "key": s.key, "title": s.title, "group": s.group, "kind": kind, "min": low, "max": high,
-                "default": s.default, "hint": s.hint, "file": FILES[at],
+            done.insert(s.key.to_ascii_lowercase());
+            let about = json!({
+                "title": s.title, "group": s.group, "kind": kind,
+                "min": low, "max": high, "default": s.default, "hint": s.hint,
             });
-            if let (Some(row), Value::Object(more)) = (row.as_object_mut(), value(at, s.key)) {
-                row.extend(more);
-            }
-            settings.push(row);
+            settings.push(row(area.title, s.key, area.file, about));
         }
     }
+    // What the pages name comes in their order, then whatever else is there.
+    let named = pages.iter().flat_map(|p| {
+        p.named
+            .iter()
+            .map(|n| (format!("{}::{}", n.section, n.name), n.text.as_str()))
+    });
+    let rest = present.iter().map(|k| (k.clone(), ""));
+    let mut found: Vec<(String, Vec<Value>)> = Vec::new();
+    for (key, text) in named.chain(rest) {
+        let lower = key.to_ascii_lowercase();
+        let Some(file) = ini::file_of(&key).filter(|_| done.insert(lower.clone())) else {
+            continue;
+        };
+        // The cluster's or map's own spelling.
+        let key = present
+            .iter()
+            .find(|k| k.eq_ignore_ascii_case(&key))
+            .cloned()
+            .unwrap_or(key);
+        let (section, name) = ini::place(file, &key);
+        let known = AREAS
+            .iter()
+            .find(|a| a.file == file && a.owner.is_some_and(|o| o.0.eq_ignore_ascii_case(section)));
+        let area = match known {
+            Some(area) => area.title.to_owned(),
+            None => pages
+                .iter()
+                .find(|p| {
+                    p.named
+                        .iter()
+                        .any(|n| n.section.eq_ignore_ascii_case(section))
+                })
+                .map_or_else(|| section.to_owned(), |p| p.title.clone()),
+        };
+        let mut about = row(
+            &area,
+            &key,
+            file,
+            json!({
+                "title": ini::words(name), "group": if known.is_some() { "More" } else { "Settings" },
+                "min": null, "max": null, "default": "",
+                "hint": hint(text),
+            }),
+        );
+        let sample = about["value"].as_str().or(about["cluster"].as_str());
+        about["kind"] = kind_of(sample.unwrap_or(text)).into();
+        match found.iter_mut().find(|(a, _)| *a == area) {
+            Some((_, rows)) => rows.push(about),
+            None => found.push((area, vec![about])),
+        }
+    }
+    for (area, rows) in found {
+        // Settings Jadro didn't know of a mod it knows stand with the others.
+        let at = settings
+            .iter()
+            .rposition(|s: &Value| s["area"] == area.as_str());
+        let at = at.map_or(settings.len(), |i| i + 1);
+        settings.splice(at..at, rows);
+    }
     settings
+}
+
+/// Names of the mods without a settings page.
+fn unknown_mods(pages: &[ModPage], settings: &[Value]) -> Vec<String> {
+    pages
+        .iter()
+        .filter(|p| {
+            let built_in = AREAS.iter().any(|a| a.owner.is_some_and(|o| o.1 == p.id));
+            !built_in && !settings.iter().any(|s| s["area"] == p.title.as_str())
+        })
+        .map(|p| p.title.clone())
+        .collect()
+}
+
+fn kind_of(sample: &str) -> &'static str {
+    let first = sample
+        .split(|c: char| c.is_whitespace() || c == '/')
+        .next()
+        .unwrap_or_default();
+    if first.eq_ignore_ascii_case("true") || first.eq_ignore_ascii_case("false") {
+        "bool"
+    } else if first.parse::<f64>().is_ok() {
+        "number"
+    } else {
+        "text"
+    }
+}
+
+/// What a mod's page says about a setting.
+fn hint(text: &str) -> String {
+    if text.is_empty() {
+        String::new()
+    } else {
+        format!("On the mod's page: {text}")
+    }
 }
 
 fn number(value: &Value) -> Option<u64> {
@@ -570,6 +749,38 @@ impl Games {
         Ok(())
     }
 
+    /// What the pages of these mods say. Without Steam it is what was known before.
+    async fn mod_pages(&self, ids: &[u64]) -> Vec<ModPage> {
+        let have = |fresh: bool| -> Vec<ModPage> {
+            let pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
+            ids.iter()
+                .filter_map(|id| pages.get(id))
+                .filter(|(at, _)| !fresh || at.elapsed() < Duration::from_secs(3600))
+                .map(|(_, page)| page.clone())
+                .collect()
+        };
+        if have(true).len() == ids.len() {
+            return have(false);
+        }
+        let asked = tokio::time::timeout(Duration::from_secs(5), self.mod_details(ids)).await;
+        if let Ok(Ok(rows)) = asked {
+            let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
+            for row in rows {
+                let Some(id) = number(&row["publishedfileid"]) else {
+                    continue;
+                };
+                let title = row["title"].as_str().unwrap_or_default().trim();
+                let page = ModPage {
+                    id,
+                    title: title.chars().take(60).collect(),
+                    named: ini::named(row["description"].as_str().unwrap_or_default()),
+                };
+                pages.insert(id, (Instant::now(), page));
+            }
+        }
+        have(false)
+    }
+
     /// Changes settings on a map, in whichever file each belongs to, leaving the rest alone but
     /// for the cluster's settings, which are brought up to date. A value that differs from the
     /// cluster's becomes the map's own.
@@ -589,7 +800,7 @@ impl Games {
             for (_, key, lines) in values.iter().filter(|(at, _, _)| *at == index) {
                 let shared = cluster.doc.rules.contains_key(key) && !map.doc.own.contains(key);
                 if !shared {
-                    next.set(ini::section(index), key, lines);
+                    next.put(index, key, lines);
                 }
             }
             let next = next.text();
@@ -608,7 +819,7 @@ impl Games {
         let cluster = self.cluster(&to.cluster).await?;
         let mut values = Vec::new();
         for (at, file) in files.iter().enumerate() {
-            for (key, lines) in Ini::parse(&file.text).portable(ini::section(at)) {
+            for (key, lines) in Ini::parse(&file.text).whole(at) {
                 // An exception of the other map isn't one of this map.
                 if !cluster.doc.rules.contains_key(&key) {
                     values.push((at, key, lines));
@@ -624,6 +835,10 @@ impl Games {
         let cluster = self
             .change_cluster(id, |c| {
                 for (_, key, lines) in values {
+                    // Another spelling of it is the same setting.
+                    let other = |k: &String| k != key && k.eq_ignore_ascii_case(key);
+                    c.doc.rules.retain(|k, _| !other(k));
+                    c.doc.extra.retain(|k, _| k != key && !other(k));
                     match lines.first() {
                         Some(value) => c.doc.rules.insert(key.clone(), value.clone()),
                         None => c.doc.rules.remove(key),
@@ -648,10 +863,7 @@ impl Games {
     /// each map's files. Says where that failed.
     async fn put_everywhere(&self, id: &str, values: Values) -> Reply<Vec<String>> {
         let (shared, rest): (Values, Values) = values.into_iter().partition(|(_, key, lines)| {
-            ini::known(key).is_some_and(|(_, setting)| {
-                lines.is_empty()
-                    || (lines.len() == 1 && ini::check(setting, &lines[0].as_str().into()).is_ok())
-            })
+            fits(key, lines) || (lines.is_empty() && ini::file_of(key).is_some())
         });
         self.change_rules(id, &shared, true).await?;
         // Back to the game's default also where a map had set it by itself.
@@ -716,24 +928,52 @@ impl Games {
                 json!({"id": m.id, "name": m.name, "own": m.doc.own, "running": self.map_running(m)})
             })
             .collect();
-        Ok(json!({
-            "settings": describe_settings(|_, key| json!({"value": cluster.doc.rules.get(key)})),
-            "maps": maps,
-        }))
+        let pages = self.mod_pages(&cluster.doc.mods).await;
+        let present: Vec<String> = cluster
+            .doc
+            .rules
+            .keys()
+            .filter(|k| k.contains("::"))
+            .cloned()
+            .collect();
+        let settings = describe_settings(
+            &cluster.doc.mods,
+            &pages,
+            &present,
+            |_, key| json!({"value": cluster.doc.rules.get(key)}),
+        );
+        Ok(
+            json!({"unknown_mods": unknown_mods(&pages, &settings), "settings": settings, "maps": maps}),
+        )
     }
 
     async fn describe_config(&self, map: &Map) -> Reply<Value> {
         let files = self.read_config(map).await?;
         let cluster = self.cluster(&map.cluster).await?;
-        let texts = [0, 1].map(|at| Ini::parse(&files[at].text));
-        let settings = describe_settings(|at, key| {
+        let texts = [0, 1].map(|at| Ini::parse(&files[at].text).index());
+        let pages = self.mod_pages(&cluster.doc.mods).await;
+        // One value each; what repeats is for the text editor.
+        let mut present: Vec<String> = [0, 1]
+            .into_iter()
+            .flat_map(|at| Ini::parse(&files[at].text).whole(at))
+            .filter(|(key, lines)| key.contains("::") && lines.len() == 1)
+            .map(|(key, _)| key)
+            .collect();
+        for key in cluster.doc.rules.keys().filter(|k| k.contains("::")) {
+            // The cluster's spelling is the one its settings go by.
+            match present.iter_mut().find(|k| k.eq_ignore_ascii_case(key)) {
+                Some(same) => same.clone_from(key),
+                None => present.push(key.clone()),
+            }
+        }
+        let settings = describe_settings(&cluster.doc.mods, &pages, &present, |at, key| {
             json!({
-                "value": texts[at].get(ini::section(at), key),
+                "value": value_of(&texts[at], at, key),
                 "cluster": cluster.doc.rules.get(key), "own": map.doc.own.contains(key),
             })
         });
         Ok(json!({
-            "settings": settings,
+            "unknown_mods": unknown_mods(&pages, &settings), "settings": settings,
             "files": files.iter().enumerate().map(|(at, f)| json!({
                 "name": FILES[at], "text": f.text, "revision": mark(&f.text),
                 "locked": f.locked, "waiting": f.waiting,
@@ -1090,11 +1330,12 @@ async fn save_file(
         let (old, new) = (Ini::parse(&now[at].text), Ini::parse(&input.text));
         let mut next = map.clone();
         for (key, rule) in &cluster.doc.rules {
-            if ini::known(key).is_none_or(|k| k.0 != at) {
+            if ini::file_of(key) != Some(at) {
                 continue;
             }
-            let value = new.get(ini::section(at), key);
-            if value == old.get(ini::section(at), key) {
+            let (section, name) = ini::place(at, key);
+            let value = new.get(section, name);
+            if value == old.get(section, name) {
                 continue;
             }
             if value.is_some_and(|v| same(&v, rule)) {
@@ -1270,7 +1511,7 @@ async fn save_preset(
     }
     let map = games.ark_map(&input.map_id).await?;
     let files = games.read_config(&map).await?;
-    let doc: Preset = [0, 1].map(|at| Ini::parse(&files[at].text).portable(ini::section(at)));
+    let doc: Preset = [0, 1].map(|at| Ini::parse(&files[at].text).whole(at));
     if doc.iter().all(Vec::is_empty) {
         return Err(Fault::conflict("This map has no settings of its own yet"));
     }
@@ -1454,6 +1695,101 @@ mod tests {
         assert!(read_upload(&[("a.txt".into(), b"hello".to_vec())]).is_err());
         assert!(read_upload(&[("a.png".into(), vec![0, 1, 2])]).is_err());
         assert!(read_upload(&[("e.ini".into(), b"[ServerSettings]\n".to_vec())]).is_err());
+    }
+
+    #[test]
+    fn mods_get_pages_from_what_is_known() {
+        let page = |id, title: &str, text: &str| ModPage {
+            id,
+            title: title.into(),
+            named: ini::named(text),
+        };
+        let pages = [
+            page(
+                5,
+                "Death Recovery",
+                "[DeathRecovery]\nDelayTimer=15\nUseOnce=true",
+            ),
+            page(6, "Quiet", ""),
+        ];
+        let present = [
+            "deathrecovery::delaytimer",
+            "Loose::Thing",
+            "StructuresPlus::NewOne",
+        ]
+        .map(String::from);
+        let found = describe_settings(
+            &[5, 6],
+            &pages,
+            &present,
+            |_, key| json!({"value": present.iter().any(|p| p == key).then_some("7")}),
+        );
+        let of = |area: &str| -> Vec<String> {
+            let rows = found.iter().filter(|s| s["area"] == area);
+            rows.map(|s| {
+                format!(
+                    "{} {} {}",
+                    s["key"].as_str().unwrap(),
+                    s["kind"].as_str().unwrap(),
+                    s["value"]
+                )
+            })
+            .collect()
+        };
+        assert_eq!(
+            of("Death Recovery"),
+            [
+                "deathrecovery::delaytimer number \"7\"",
+                "DeathRecovery::UseOnce bool null"
+            ]
+        );
+        assert_eq!(of("Loose"), ["Loose::Thing number \"7\""]);
+        assert!(
+            of("StructuresPlus").len() > 200
+                && of("StructuresPlus").last().unwrap().contains("NewOne")
+        );
+        assert!(of("Dino Storage v2").is_empty() && of("Game").len() > 200);
+        assert_eq!(unknown_mods(&pages, &found), ["Quiet"]);
+    }
+
+    #[test]
+    fn older_lines_become_settings() {
+        let line = |v: &[&str]| (0, v.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>());
+        let mut doc = ClusterDoc::default();
+        doc.rules.insert("AdminLogging".into(), "True".into());
+        doc.extra.insert("AdminLogging".into(), line(&["False"]));
+        doc.extra.insert("PreventDiseases".into(), line(&["True"]));
+        doc.extra.insert("Mine".into(), line(&["1", "2"]));
+        doc.extra.insert(
+            "[DinoStorage2]".into(),
+            line(&["SoulTrapDelay=0.25", "NewOne=5", "ExcludeTag="]),
+        );
+        doc.extra.insert("[Other]".into(), line(&["A=1"]));
+        adopt(&mut doc);
+        let rules: Vec<_> = doc.rules.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        assert_eq!(
+            rules,
+            [
+                "AdminLogging=True",
+                "DinoStorage2::ExcludeTag=",
+                "DinoStorage2::NewOne=5",
+                "DinoStorage2::SoulTrapDelay=0.25",
+                "Other::A=1",
+                "PreventDiseases=True"
+            ]
+        );
+        assert_eq!(doc.extra.keys().collect::<Vec<_>>(), ["Mine"]);
+        // Again it changes nothing, and a map gets them in their own section.
+        let before = doc.rules.clone();
+        adopt(&mut doc);
+        assert_eq!(doc.rules, before);
+        let text = settle(&doc, &MapDoc::default(), 0, "");
+        assert!(
+            text.contains("[DinoStorage2]\nExcludeTag=\nNewOne=5\nSoulTrapDelay=0.25"),
+            "{text}"
+        );
+        assert_eq!(settle(&doc, &MapDoc::default(), 0, &text), text);
+        assert_eq!(settle(&doc, &MapDoc::default(), 1, ""), "");
     }
 
     #[test]

@@ -1,7 +1,11 @@
 //! ARK's configuration files: read and changed line by line, so comments, order and settings
 //! Jadro doesn't know stay as they are.
 
-/// The settings Jadro offers in a form. Everything else is reachable in the text editor.
+use std::{collections::HashMap, sync::LazyLock};
+
+use crate::ark_settings::{DINO_STORAGE, IN_MODE, IN_SERVER, STRUCTURES_PLUS};
+
+/// One setting of the form. A mod's has its section in front: `StructuresPlus::EnableQuickClimb`.
 pub struct Setting {
     pub key: &'static str,
     pub title: &'static str,
@@ -14,6 +18,7 @@ pub struct Setting {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Bool,
+    Text,
     Whole(f64, f64),
     Number(f64, f64),
 }
@@ -40,111 +45,281 @@ const NOT_MODS: [&str; 4] = [
     "ModInstaller",
 ];
 
-const RATE: Kind = Kind::Number(0.0, 100_000.0);
-
-macro_rules! settings {
-    ($($group:literal { $($key:literal, $title:literal, $kind:expr, $default:literal, $hint:literal;)* })*) => {
-        &[$($(Setting { key: $key, title: $title, group: $group, kind: $kind, default: $default, hint: $hint },)*)*]
-    };
+/// Settings that belong together: the game's own or a mod's.
+pub struct Area {
+    pub title: &'static str,
+    /// A mod's section and Workshop number.
+    pub owner: Option<(&'static str, u64)>,
+    pub file: usize,
+    pub settings: &'static [Setting],
 }
+pub const AREAS: [Area; 4] = [
+    Area {
+        title: "Game",
+        owner: None,
+        file: 0,
+        settings: IN_SERVER,
+    },
+    Area {
+        title: "Game",
+        owner: None,
+        file: 1,
+        settings: IN_MODE,
+    },
+    Area {
+        title: "StructuresPlus",
+        owner: Some(("StructuresPlus", 731_604_991)),
+        file: 0,
+        settings: STRUCTURES_PLUS,
+    },
+    Area {
+        title: "Dino Storage v2",
+        owner: Some(("DinoStorage2", 1_609_138_312)),
+        file: 0,
+        settings: DINO_STORAGE,
+    },
+];
 
-/// In `GameUserSettings.ini`, section `[ServerSettings]`.
-pub const IN_SERVER: &[Setting] = settings! {
-    "Rules" {
-        "ServerPVE", "PvE", Kind::Bool, "False", "Players can't hurt each other.";
-        "ServerHardcore", "Hardcore", Kind::Bool, "False", "A dead character starts again at level 1.";
-        "ServerCrosshair", "Crosshair", Kind::Bool, "True", "";
-        "AllowThirdPersonPlayer", "Third-Person View", Kind::Bool, "True", "";
-        "ShowMapPlayerLocation", "Show Position on Map", Kind::Bool, "True", "";
-        "AllowFlyerCarryPvE", "Flyers Carry Wild Creatures in PvE", Kind::Bool, "False", "";
-        "DisableStructureDecayPvE", "No Structure Decay in PvE", Kind::Bool, "False", "";
-        "DifficultyOffset", "Difficulty", Kind::Number(0.0, 1.0), "1.0", "From 0 to 1.";
-        "OverrideOfficialDifficulty", "Highest Difficulty", Kind::Number(0.0, 100.0), "0.0", "5 gives wild creatures up to level 150. 0 leaves it to the map.";
-    }
-    "Rates" {
-        "XPMultiplier", "Experience", RATE, "1.0", "";
-        "HarvestAmountMultiplier", "Harvest Amount", RATE, "1.0", "";
-        "HarvestHealthMultiplier", "Harvest Health", RATE, "1.0", "How long a resource lasts.";
-        "TamingSpeedMultiplier", "Taming Speed", RATE, "1.0", "";
-        "ResourcesRespawnPeriodMultiplier", "Resource Respawn Time", RATE, "1.0", "Lower is faster.";
-        "ItemStackSizeMultiplier", "Stack Size", RATE, "1.0", "";
-    }
-    "Day and Night" {
-        "DayCycleSpeedScale", "Day Cycle Speed", RATE, "1.0", "";
-        "DayTimeSpeedScale", "Daytime Speed", RATE, "1.0", "Lower makes days longer.";
-        "NightTimeSpeedScale", "Night Speed", RATE, "1.0", "Higher makes nights shorter.";
-    }
-    "Players" {
-        "PlayerDamageMultiplier", "Damage", RATE, "1.0", "";
-        "PlayerResistanceMultiplier", "Damage Taken", RATE, "1.0", "Lower is tougher.";
-        "PlayerCharacterFoodDrainMultiplier", "Food Drain", RATE, "1.0", "";
-        "PlayerCharacterWaterDrainMultiplier", "Water Drain", RATE, "1.0", "";
-        "PlayerCharacterStaminaDrainMultiplier", "Stamina Drain", RATE, "1.0", "";
-        "PlayerCharacterHealthRecoveryMultiplier", "Health Recovery", RATE, "1.0", "";
-        "KickIdlePlayersPeriod", "Kick Idle Players After", Kind::Whole(0.0, 1_000_000.0), "3600", "Seconds.";
-    }
-    "Creatures" {
-        "DinoCountMultiplier", "Number of Wild Creatures", RATE, "1.0", "More use more memory.";
-        "DinoDamageMultiplier", "Damage", RATE, "1.0", "";
-        "DinoResistanceMultiplier", "Damage Taken", RATE, "1.0", "Lower is tougher.";
-        "DinoCharacterFoodDrainMultiplier", "Food Drain", RATE, "1.0", "";
-        "MaxTamedDinos", "Most Tamed Creatures", Kind::Whole(0.0, 100_000.0), "5000", "";
-    }
-    "Structures" {
-        "StructureDamageMultiplier", "Damage", RATE, "1.0", "";
-        "StructureResistanceMultiplier", "Damage Taken", RATE, "1.0", "Lower is tougher.";
-        "TheMaxStructuresInRange", "Most Structures in Range", Kind::Whole(1.0, 1_000_000.0), "10500", "";
-    }
-    "Server" {
-        "AutoSavePeriodMinutes", "Save Every", Kind::Number(1.0, 1440.0), "15", "Minutes.";
-    }
-};
-
-/// In `Game.ini`, section `[/script/shootergame.shootergamemode]`.
-pub const IN_MODE: &[Setting] = settings! {
-    "Breeding" {
-        "MatingIntervalMultiplier", "Time Between Matings", RATE, "1.0", "Lower is faster.";
-        "EggHatchSpeedMultiplier", "Egg Hatch Speed", RATE, "1.0", "";
-        "BabyMatureSpeedMultiplier", "Baby Growth Speed", RATE, "1.0", "";
-        "BabyFoodConsumptionSpeedMultiplier", "Baby Food Drain", RATE, "1.0", "";
-        "BabyCuddleIntervalMultiplier", "Time Between Cuddles", RATE, "1.0", "Lower it when babies grow faster, or they can't be fully imprinted.";
-        "BabyImprintAmountMultiplier", "Imprint per Cuddle", RATE, "1.0", "";
-        "LayEggIntervalMultiplier", "Time Between Eggs", RATE, "1.0", "Lower is faster.";
-    }
-    "Items and Crops" {
-        "GlobalSpoilingTimeMultiplier", "Spoiling Time", RATE, "1.0", "Higher keeps food longer.";
-        "GlobalItemDecompositionTimeMultiplier", "Dropped Item Time", RATE, "1.0", "";
-        "GlobalCorpseDecompositionTimeMultiplier", "Body Time", RATE, "1.0", "";
-        "CropGrowthSpeedMultiplier", "Crop Growth Speed", RATE, "1.0", "";
-        "FuelConsumptionIntervalMultiplier", "Fuel Time", RATE, "1.0", "Higher makes fuel last longer.";
-        "SupplyCrateLootQualityMultiplier", "Supply Crate Quality", RATE, "1.0", "";
-        "FishingLootQualityMultiplier", "Fishing Quality", RATE, "1.0", "";
-    }
-    "Experience" {
-        "KillXPMultiplier", "Killing", RATE, "1.0", "";
-        "HarvestXPMultiplier", "Harvesting", RATE, "1.0", "";
-        "CraftXPMultiplier", "Crafting", RATE, "1.0", "";
-        "GenericXPMultiplier", "Over Time", RATE, "1.0", "";
-    }
-    "Progress" {
-        "bAutoUnlockAllEngrams", "Unlock All Engrams", Kind::Bool, "False", "";
-        "bAllowUnlimitedRespecs", "Unlimited Mindwipes", Kind::Bool, "False", "";
-        "bDisableStructurePlacementCollision", "Build Through Terrain", Kind::Bool, "False", "";
-    }
-};
+/// By key in lower case: the game doesn't mind upper and lower case.
+static BY_KEY: LazyLock<HashMap<String, (usize, &'static Setting)>> = LazyLock::new(|| {
+    AREAS
+        .iter()
+        .flat_map(|a| a.settings.iter().map(move |s| (a.file, s)))
+        .map(|(file, s)| (s.key.to_ascii_lowercase(), (file, s)))
+        .collect()
+});
 
 /// The file (0 or 1) and entry of a setting's key.
 pub fn known(key: &str) -> Option<(usize, &'static Setting)> {
-    [IN_SERVER, IN_MODE]
-        .iter()
-        .enumerate()
-        .find_map(|(file, list)| list.iter().find(|s| s.key == key).map(|s| (file, s)))
+    BY_KEY
+        .get(&key.to_ascii_lowercase())
+        .filter(|(_, s)| s.key == key)
+        .copied()
 }
 
-/// The same for one file as people write it: the game doesn't mind upper and lower case.
+/// The same for one file as people write it.
 pub fn spelled(file: usize, key: &str) -> Option<&'static Setting> {
-    let list = [IN_SERVER, IN_MODE][file];
-    list.iter().find(|s| s.key.eq_ignore_ascii_case(key))
+    BY_KEY
+        .get(&key.to_ascii_lowercase())
+        .filter(|(at, _)| *at == file)
+        .map(|(_, s)| *s)
+}
+
+/// In front of keys from a mod's section in the second file.
+const SECOND: &str = "Game.ini::";
+
+/// The section and name a key stands for in a file.
+pub fn place(file: usize, key: &str) -> (&str, &str) {
+    key.strip_prefix(SECOND)
+        .unwrap_or(key)
+        .split_once("::")
+        .unwrap_or((section(file), key))
+}
+
+/// Which file a setting belongs to: one Jadro knows, or any of a mod.
+pub fn file_of(key: &str) -> Option<usize> {
+    known(key).map(|k| k.0).or_else(|| {
+        key.contains("::")
+            .then(|| usize::from(key.starts_with(SECOND)))
+    })
+}
+
+/// Whether a person may set this for a mod Jadro doesn't know.
+pub fn is_mods(key: &str) -> bool {
+    let (section, name) = place(0, key);
+    let plain = |text: &str| {
+        (1..=120).contains(&text.chars().count())
+            && text.trim() == text
+            && !text
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '=' | ':'))
+    };
+    key.contains("::")
+        && plain(section)
+        && plain(name)
+        && !section.contains(['[', ']'])
+        && !name.starts_with([';', '#', '['])
+        && belongs_to_mod(section)
+}
+
+/// One line of text as a value.
+pub fn is_line(text: &str) -> bool {
+    text.len() <= 20_000 && !text.chars().any(char::is_control)
+}
+
+fn belongs_to_mod(section: &str) -> bool {
+    !section.is_empty()
+        && !section.to_ascii_lowercase().starts_with("/script/")
+        && !section.eq_ignore_ascii_case(SERVER)
+        && !NOT_MODS.iter().any(|n| n.eq_ignore_ascii_case(section))
+}
+
+/// A mod's section (`[Name]`) as single settings; anything else as it is.
+pub fn opened(file: usize, key: String, lines: Vec<String>) -> Vec<(String, Vec<String>)> {
+    let Some(section) = header(&key) else {
+        return vec![(key, lines)];
+    };
+    let section = AREAS
+        .iter()
+        .filter_map(|a| a.owner)
+        .find(|o| o.0.eq_ignore_ascii_case(section))
+        .map_or(section, |o| o.0);
+    let front = ["", SECOND][file];
+    let mut found: Vec<(String, Vec<String>)> = Vec::new();
+    for (name, value) in lines.iter().filter_map(|l| pair(l)) {
+        let full = format!("{front}{section}::{name}");
+        match spelled(file, &full) {
+            // The last one counts, and only a text can be empty on purpose.
+            Some(setting) => {
+                found.retain(|(k, _)| k != setting.key);
+                if !value.is_empty() || setting.kind == Kind::Text {
+                    found.push((setting.key.to_owned(), vec![value.to_owned()]));
+                }
+            }
+            None => match found
+                .iter_mut()
+                .find(|(k, _)| k.eq_ignore_ascii_case(&full))
+            {
+                Some((_, values)) => values.push(value.to_owned()),
+                None => found.push((full, vec![value.to_owned()])),
+            },
+        }
+    }
+    found
+}
+
+/// A key as words: `EnableQuickClimb` is "Enable Quick Climb".
+pub fn words(key: &str) -> String {
+    let letters: Vec<char> = key.chars().collect();
+    let mut out = String::new();
+    let small_b = letters.len() > 1 && letters[0] == 'b' && letters[1].is_uppercase();
+    for (i, c) in letters.iter().enumerate().skip(usize::from(small_b)) {
+        if matches!(c, '_' | '[' | ']') {
+            out.push(' ');
+            continue;
+        }
+        let before = i.checked_sub(1).map(|n| letters[n]);
+        let after = letters.get(i + 1);
+        if c.is_uppercase()
+            && before.is_some_and(|b| {
+                b.is_lowercase()
+                    || b.is_ascii_digit()
+                    || (b.is_uppercase() && after.is_some_and(|a| a.is_lowercase()))
+            })
+        {
+            out.push(' ');
+        }
+        out.push(*c);
+    }
+    let text = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut rest = text.chars();
+    rest.next()
+        .map(|first| first.to_uppercase().chain(rest).collect())
+        .unwrap_or_default()
+}
+
+/// What Steam's descriptions use between brackets.
+const MARKUP: [&str; 24] = [
+    "b",
+    "i",
+    "u",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "hr",
+    "url",
+    "img",
+    "list",
+    "olist",
+    "*",
+    "quote",
+    "code",
+    "noparse",
+    "table",
+    "tr",
+    "td",
+    "th",
+    "strike",
+    "spoiler",
+    "previewyoutube",
+    "p",
+];
+
+fn without_markup(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(at) = rest.find('[') {
+        out.push_str(&rest[..at]);
+        let Some(end) = rest[at..].find(']') else {
+            break;
+        };
+        let inside = &rest[at + 1..at + end];
+        let name = inside.trim_start_matches('/');
+        let name = name.split(['=', ' ']).next().unwrap_or_default();
+        if !MARKUP.iter().any(|m| m.eq_ignore_ascii_case(name)) {
+            out.push_str(&rest[at..=at + end]);
+        }
+        rest = &rest[at + end + 1..];
+        if rest.is_empty() {
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A setting a mod's page names, with what the page says after the equals sign.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Named {
+    pub section: String,
+    pub name: String,
+    pub text: String,
+}
+
+/// The settings a mod's Workshop page names: a `[Section]` line and `Name=value` lines below it.
+pub fn named(page: &str) -> Vec<Named> {
+    let mut found: Vec<Named> = Vec::new();
+    let mut section: Option<String> = None;
+    for line in page.lines() {
+        let line = without_markup(line);
+        let line = line.trim();
+        if let Some(name) = header(line) {
+            let fine = name.chars().count() <= 60
+                && name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ' '))
+                && belongs_to_mod(name);
+            section = fine.then(|| name.to_owned());
+            continue;
+        }
+        let (Some(section), Some((name, text))) = (&section, pair(line)) else {
+            continue;
+        };
+        let fine = name.starts_with(|c: char| c.is_ascii_alphabetic())
+            && name.len() <= 100
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '[' | ']'))
+            && !name.eq_ignore_ascii_case("ModID");
+        let known = found
+            .iter()
+            .any(|f| f.section.eq_ignore_ascii_case(section) && f.name.eq_ignore_ascii_case(name));
+        if fine && !known && found.len() < 1000 {
+            found.push(Named {
+                section: section.clone(),
+                name: name.to_owned(),
+                text: text
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(300)
+                    .collect(),
+            });
+        }
+    }
+    found
 }
 
 pub fn section(file: usize) -> &'static str {
@@ -157,6 +332,13 @@ pub fn check(setting: &Setting, value: &serde_json::Value) -> Result<String, Str
         serde_json::Value::String(text) => text.trim().to_owned(),
         other => other.to_string(),
     };
+    if setting.kind == Kind::Text {
+        return if is_line(&text) {
+            Ok(text)
+        } else {
+            Err(format!("{} takes one line of text", setting.title))
+        };
+    }
     if setting.kind == Kind::Bool {
         return match text.to_ascii_lowercase().as_str() {
             "true" => Ok("True".into()),
@@ -167,7 +349,7 @@ pub fn check(setting: &Setting, value: &serde_json::Value) -> Result<String, Str
     let (low, high, whole) = match setting.kind {
         Kind::Whole(low, high) => (low, high, true),
         Kind::Number(low, high) => (low, high, false),
-        Kind::Bool => unreachable!(),
+        Kind::Bool | Kind::Text => unreachable!(),
     };
     let number: f64 = text
         .replace(',', ".")
@@ -256,6 +438,34 @@ impl Ini {
         })
     }
 
+    /// The last value of every setting, by section and name in lower case.
+    pub fn index(&self) -> HashMap<(String, String), String> {
+        let mut section = String::new();
+        let mut found = HashMap::new();
+        for line in &self.0 {
+            if let Some(name) = header(line) {
+                section = name.to_ascii_lowercase();
+            } else if let Some((key, value)) = pair(line) {
+                found.insert(
+                    (section.clone(), key.to_ascii_lowercase()),
+                    value.to_owned(),
+                );
+            }
+        }
+        found
+    }
+
+    /// What one of the two files holds beside a map's own things, with mods' settings.
+    pub fn whole(&self, file: usize) -> Vec<(String, Vec<String>)> {
+        let mut found = self.portable(section(file));
+        found.extend(
+            self.mods()
+                .into_iter()
+                .flat_map(|(key, lines)| opened(file, key, lines)),
+        );
+        found
+    }
+
     pub fn get(&self, section: &str, key: &str) -> Option<String> {
         self.within(section)
             .filter(|(_, k, _)| k.eq_ignore_ascii_case(key))
@@ -278,16 +488,13 @@ impl Ini {
         found
     }
 
-    /// The sections that belong to mods, each as `[Name]` with its lines. `set` takes them so.
+    /// The sections that belong to mods, each as `[Name]` with its lines.
     pub fn mods(&self) -> Vec<(String, Vec<String>)> {
         let mut found: Vec<(String, Vec<String>)> = Vec::new();
         let mut current = None;
         for line in &self.0 {
             if let Some(name) = header(line) {
-                let theirs = !name.is_empty()
-                    && !name.to_ascii_lowercase().starts_with("/script/")
-                    && !name.eq_ignore_ascii_case(SERVER)
-                    && !NOT_MODS.iter().any(|n| n.eq_ignore_ascii_case(name));
+                let theirs = belongs_to_mod(name);
                 let key = format!("[{name}]");
                 current = theirs.then(|| {
                     found
@@ -308,25 +515,6 @@ impl Ini {
         found
     }
 
-    /// Replaces a whole section, or adds it at the end.
-    fn set_section(&mut self, name: &str, lines: &[String]) {
-        let mut inside = false;
-        self.0.retain(|line| {
-            if let Some(n) = header(line) {
-                inside = n.eq_ignore_ascii_case(name);
-            }
-            !inside
-        });
-        if lines.is_empty() {
-            return;
-        }
-        if self.0.last().is_some_and(|l| !l.trim().is_empty()) {
-            self.0.push(String::new());
-        }
-        self.0.push(format!("[{name}]"));
-        self.0.extend(lines.iter().cloned());
-    }
-
     pub fn has(&self, section: &str) -> bool {
         self.0
             .iter()
@@ -340,12 +528,14 @@ impl Ini {
             .collect()
     }
 
-    /// Replaces every line of `key` in the section; no values removes it. A `[Name]` for a key
-    /// stands for that whole section, with its lines for values.
+    /// Sets what a key stands for in this file.
+    pub fn put(&mut self, file: usize, key: &str, values: &[String]) {
+        let (section, name) = place(file, key);
+        self.set(section, name, values);
+    }
+
+    /// Replaces every line of `key` in the section; no values removes it.
     pub fn set(&mut self, section: &str, key: &str, values: &[String]) {
-        if let Some(name) = header(key) {
-            return self.set_section(name, values);
-        }
         let old: Vec<usize> = self
             .within(section)
             .filter(|(_, k, _)| k.eq_ignore_ascii_case(key))
@@ -486,7 +676,7 @@ mod tests {
     const TEXT: &str = "; mine\r\n[ServerSettings]\r\nXPMultiplier=1.0\r\nServerAdminPassword=secret\r\nActiveMods=1,2\r\n\r\n[SessionSettings]\r\nSessionName=X\r\nXPMultiplier=9\r\n";
 
     #[test]
-    fn sections_of_mods_travel_whole() {
+    fn sections_of_mods_are_found() {
         let theirs = Ini::parse(
             "[ServerSettings]\nXPMultiplier=2\n[StructuresPlus]\n; note\nA=1\nA=2\n\n[/Script/Engine.GameSession]\nMaxPlayers=70\n[SessionSettings]\nSessionName=X\n[Empty]\n[structuresplus]\nB=3\n",
         )
@@ -498,12 +688,112 @@ mod tests {
                 vec!["A=1".to_owned(), "A=2".into(), "B=3".into()]
             )]
         );
-        let mut mine = Ini::parse("[STRUCTURESPLUS]\nOld=1\n\n[ServerSettings]\nXPMultiplier=1\n");
-        mine.set(SERVER, &theirs[0].0, &theirs[0].1);
-        assert_eq!(
-            mine.text(),
-            "[ServerSettings]\nXPMultiplier=1\n\n[StructuresPlus]\nA=1\nA=2\nB=3\n"
+    }
+
+    #[test]
+    fn settings_of_known_mods_stand_alone() {
+        let ini = Ini::parse(
+            "[ServerSettings]\nXPMultiplier=2\n[structuresplus]\nenablequickclimb=true\nElevatorSpeed=1\nElevatorSpeed=2\nOmniToolBlacklist=\nTurbineMaxPowerDistanceInFoundations=\nNewOne=5\n[Other]\nA=1\n",
         );
+        let row = |key: &str, value: &str| (key.to_owned(), vec![value.to_owned()]);
+        let found = ini.whole(0);
+        assert_eq!(
+            found,
+            [
+                row("XPMultiplier", "2"),
+                row("StructuresPlus::EnableQuickClimb", "true"),
+                row("StructuresPlus::ElevatorSpeed", "2"),
+                row("StructuresPlus::OmniToolBlacklist", ""),
+                row("StructuresPlus::NewOne", "5"),
+                row("Other::A", "1"),
+            ]
+        );
+        let mut other = Ini::parse("[ServerSettings]\nA=1\n");
+        for (key, lines) in &found {
+            other.put(0, key, lines);
+        }
+        assert_eq!(other.whole(0).len(), 7);
+        assert!(
+            other
+                .text()
+                .contains("[StructuresPlus]\nEnableQuickClimb=true")
+        );
+        other.put(0, "StructuresPlus::ElevatorSpeed", &[]);
+        assert!(!other.text().contains("ElevatorSpeed"));
+    }
+
+    #[test]
+    fn a_mods_page_names_its_settings() {
+        let page = "[h1]Setup[/h1]\r\nA=0\r\n[quote][DeathRecovery]\r\nDelayTimer=15\r\n[*]UseOnce=true[/quote]\r\nuseonce=true breaks the stone.\r\n[url=https://x.y/?a=b]c=d[/url]\r\nScan= (in m.) default [b]5[/b]\r\nModID= 5\r\n[ServerSettings]\r\nB=1\r\n[b]\r\nC=1";
+        let row = |name: &str, text: &str| Named {
+            section: "DeathRecovery".into(),
+            name: name.into(),
+            text: text.into(),
+        };
+        assert_eq!(
+            named(page),
+            [
+                row("DelayTimer", "15"),
+                row("UseOnce", "true"),
+                row("c", "d"),
+                row("Scan", "(in m.) default 5")
+            ]
+        );
+        assert!(named("no settings [b]here[/b] = 1").is_empty());
+    }
+
+    #[test]
+    fn any_mod_can_have_settings() {
+        assert!(is_mods("AutoEngrams::ForceUnlock") && is_mods("Game.ini::X::Y[0]"));
+        for bad in [
+            "ForceUnlock",
+            "ServerSettings::ServerAdminPassword",
+            "/Script/A.B::C",
+            "A]\n[B::C",
+            "A::B=C",
+            "::B",
+            "A::",
+            "SessionSettings::SessionName",
+            "A::;B",
+        ] {
+            assert!(!is_mods(bad), "{bad}");
+        }
+        assert_eq!(
+            (file_of("A::B"), file_of("Game.ini::A::B"), file_of("Mine")),
+            (Some(0), Some(1), None)
+        );
+        assert_eq!(place(1, "Game.ini::A::B"), ("A", "B"));
+        let second = Ini::parse("[M]\nX=1\nX=2\n").whole(1);
+        assert_eq!(
+            second,
+            [(
+                "Game.ini::M::X".to_owned(),
+                vec!["1".to_owned(), "2".into()]
+            )]
+        );
+        assert_eq!(words("bUseHTTPServer_Now[2]"), "Use HTTP Server Now 2");
+        assert_eq!(words("useGlobalTimer"), "Use Global Timer");
+    }
+
+    #[test]
+    fn every_setting_is_listed_once() {
+        let all: usize = AREAS.iter().map(|a| a.settings.len()).sum();
+        assert_eq!(BY_KEY.len(), all);
+        for area in &AREAS {
+            for s in area.settings {
+                let (section, name) = place(area.file, s.key);
+                assert_eq!(
+                    section,
+                    area.owner.map_or(self::section(area.file), |o| o.0)
+                );
+                assert!(s.key.ends_with(name) && !s.title.is_empty());
+                assert!(
+                    s.default.is_empty() || check(s, &s.default.into()).is_ok(),
+                    "{}",
+                    s.key
+                );
+            }
+        }
     }
 
     #[test]
