@@ -18170,6 +18170,136 @@
         }
       }
     },
+    "/v1/games/zomboid": {
+      "get": {
+        "operationId": "zomboidOptions",
+        "description": "Administrator only. The presets there are.",
+        "tags": [
+          "Games"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "presets": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createZomboidServer",
+        "description": "Administrator only. The first server on a machine downloads the game. The machine's catalog entry must list `zomboid` in `steam`.",
+        "tags": [
+          "Games"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ZomboidDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveJob"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/games/zomboid/mods/search": {
+      "get": {
+        "operationId": "searchZomboidMods",
+        "description": "Administrator only. Searches the Steam Workshop.",
+        "tags": [
+          "Games"
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/games/servers/{id}/valheim": {
       "get": {
         "operationId": "valheimSettings",
@@ -18243,6 +18373,332 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ValheimSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/games/servers/{id}/zomboid": {
+      "get": {
+        "operationId": "zomboidSettings",
+        "description": "Administrator only. 404 for other games. The lists are empty until `ready`, after the first start.",
+        "tags": [
+          "Games"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ZomboidSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "saveZomboidSettings",
+        "description": "Administrator only. They count from the next start. 409 when `revision` is old.",
+        "tags": [
+          "Games"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ZomboidChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ZomboidSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/games/servers/{id}/zomboid/world": {
+      "post": {
+        "operationId": "restartZomboidWorld",
+        "description": "Administrator only. For a stopped server. Makes a backup, then removes the world and its settings.",
+        "tags": [
+          "Games"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "preset"
+                ],
+                "properties": {
+                  "preset": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveJob"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/games/servers/{id}/zomboid/mods": {
+      "get": {
+        "operationId": "zomboidMods",
+        "description": "Administrator only. In the order the server loads them.",
+        "tags": [
+          "Games"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ZomboidMods"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "addZomboidMods",
+        "description": "Administrator only. `mods` holds Workshop addresses or numbers, also of collections. Required items are added too.",
+        "tags": [
+          "Games"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "mods"
+                ],
+                "properties": {
+                  "mods": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ZomboidMods"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "saveZomboidMods",
+        "description": "Administrator only. The whole list, in the order to load. `on` names the mods inside an item to turn on.",
+        "tags": [
+          "Games"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "revision",
+                  "mods"
+                ],
+                "properties": {
+                  "revision": {
+                    "type": "integer"
+                  },
+                  "mods": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "on"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "on": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ZomboidMods"
                 }
               }
             }
@@ -22586,6 +23042,21 @@
                 "type": "string"
               }
             }
+          },
+          "zomboid": {
+            "type": "object",
+            "description": "Only for Project Zomboid.",
+            "properties": {
+              "password": {
+                "type": "string"
+              },
+              "mods": {
+                "type": "integer"
+              },
+              "restart": {
+                "type": "boolean"
+              }
+            }
           }
         }
       },
@@ -22672,7 +23143,13 @@
                 },
                 "free_memory_bytes": {
                   "type": "integer",
-                  "format": "int64"
+                  "format": "int64",
+                  "description": "What running servers leave free now. A start needs that much; a server's settings don't."
+                },
+                "memory_bytes": {
+                  "type": "integer",
+                  "format": "int64",
+                  "description": "All memory this machine gives to games, which is the most one server can have."
                 },
                 "networks": {
                   "type": "array",
@@ -23919,6 +24396,249 @@
               }
             },
             "readOnly": true
+          }
+        }
+      },
+      "ZomboidDraft": {
+        "type": "object",
+        "required": [
+          "name",
+          "machine_id",
+          "memory_bytes",
+          "preset",
+          "max_players"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "machine_id": {
+            "type": "string"
+          },
+          "memory_bytes": {
+            "type": "integer"
+          },
+          "port": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "networks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "password": {
+            "type": "string"
+          },
+          "preset": {
+            "type": "string"
+          },
+          "max_players": {
+            "type": "integer"
+          }
+        }
+      },
+      "ZomboidSetting": {
+        "type": "object",
+        "required": [
+          "key",
+          "kind",
+          "value"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "switch",
+              "whole",
+              "number",
+              "choice",
+              "text"
+            ]
+          },
+          "about": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          },
+          "min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "default": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "ZomboidSettings": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer"
+          },
+          "password": {
+            "type": "string"
+          },
+          "max_players": {
+            "type": "integer"
+          },
+          "admin_password": {
+            "type": "string"
+          },
+          "preset": {
+            "type": "string"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "server": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ZomboidSetting"
+            }
+          },
+          "sandbox": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ZomboidSetting"
+            }
+          },
+          "options": {
+            "type": "object",
+            "properties": {
+              "presets": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "ZomboidChange": {
+        "type": "object",
+        "required": [
+          "revision",
+          "password",
+          "max_players"
+        ],
+        "properties": {
+          "revision": {
+            "type": "integer"
+          },
+          "password": {
+            "type": "string"
+          },
+          "max_players": {
+            "type": "integer"
+          },
+          "server": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "sandbox": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ZomboidMods": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer"
+          },
+          "restart": {
+            "type": "boolean"
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "mods": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "on": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "maps": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "downloaded": {
+                  "type": "boolean"
+                }
+              }
+            }
           }
         }
       }

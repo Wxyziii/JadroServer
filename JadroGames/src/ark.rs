@@ -1329,7 +1329,7 @@ async fn overview(State(games): State<Games>, headers: HeaderMap) -> Answer {
         machines.push(json!({
             "ports": [first, first + BLOCK - 1],
             "id": id, "installed": doc.installed, "installing": installing, "installed_at": doc.installed_at,
-            "detail": doc.detail, "free_memory_bytes": free << 20, "networks": offer.networks.keys().collect::<Vec<_>>(),
+            "detail": doc.detail, "free_memory_bytes": free << 20, "memory_bytes": offer.memory_mb << 20, "networks": offer.networks.keys().collect::<Vec<_>>(),
         }));
     }
     let maps: Vec<Value> = MAPS

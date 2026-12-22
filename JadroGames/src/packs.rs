@@ -105,10 +105,173 @@ struct Archive {
     curseforge: Vec<(String, String)>,
     /// Path in the server's folder, and where it was unpacked to.
     inside: BTreeMap<String, PathBuf>,
+    /// What was left out, for the person to read.
+    notes: Vec<String>,
+    /// The pack's own server lets players fly, which many of its mods do.
+    flight: bool,
 }
 
 fn unsafe_pack() -> Fault {
     Fault::invalid("The modpack contains paths that aren't allowed")
+}
+
+/// What a ready-made server is made of. Such archives have no index: they are a server's folder,
+/// with its loader's libraries or the scripts that start it.
+#[derive(Debug, PartialEq)]
+struct Ready {
+    /// The folder around it, when the archive has one, with its slash.
+    folder: String,
+    kind: &'static str,
+    game: String,
+    loader: String,
+}
+
+/// The run of digits, dots and letters a version is made of, from the start of `text`.
+fn version_at(text: &str) -> &str {
+    let end = text
+        .find(|c: char| !(c.is_ascii_alphanumeric() || ".-_+".contains(c)))
+        .unwrap_or(text.len());
+    text[..end].trim_end_matches(['.', '-'])
+}
+
+/// NeoForge's versions say which Minecraft they are for: 21.1.90 is for 1.21.1.
+fn neoforge_game(version: &str) -> Option<String> {
+    let mut parts = version.split('.');
+    let (major, minor) = (parts.next()?, parts.next()?);
+    let number = |part: &str| part.parse::<u32>().ok();
+    match (number(major)?, number(minor)?) {
+        (major @ 20..=25, 0) => Some(format!("1.{major}")),
+        (major @ 20..=25, minor) => Some(format!("1.{major}.{minor}")),
+        _ => None,
+    }
+}
+
+/// Finds the loader in the names of an archive's files and in its short text files at the top.
+fn ready_server(names: &[String], texts: &[(String, String)]) -> Option<Ready> {
+    let folder = names
+        .iter()
+        .filter_map(|name| name.find("mods/").map(|at| &name[..at]))
+        .filter(|folder| folder.is_empty() || folder.ends_with('/'))
+        .min_by_key(|folder| folder.len())?
+        .to_owned();
+    if folder.matches('/').count() > 1 {
+        return None;
+    }
+    let ready = |kind, game: &str, loader: &str| {
+        (!game.is_empty() && !loader.is_empty()).then(|| Ready {
+            folder: folder.clone(),
+            kind,
+            game: game.into(),
+            loader: loader.into(),
+        })
+    };
+    let own = names.iter().filter_map(|n| n.strip_prefix(&folder));
+    let mut lines: Vec<&str> = own.filter(|n| !n.starts_with("mods/")).collect();
+    let game_file = lines.iter().find_map(|line| {
+        line.strip_prefix("libraries/net/minecraft/server/")
+            .map(version_at)
+            .filter(|v| v.starts_with("1.") && !v.contains('-'))
+    });
+    for (name, text) in texts {
+        if name.strip_prefix(&folder).is_some_and(|n| !n.contains('/')) {
+            lines.extend(text.lines());
+        }
+    }
+    // Paths of the loader's own files, and the names of its installers.
+    for line in &lines {
+        for mark in ["net/minecraftforge/forge/", "forge-"] {
+            for (at, _) in line.match_indices(mark) {
+                if mark == "forge-" && line[..at].ends_with(|c: char| c.is_alphanumeric()) {
+                    continue;
+                }
+                let found = version_at(&line[at + mark.len()..]);
+                let mut parts = found.split('-');
+                if let (Some(game), Some(loader)) = (parts.next(), parts.next())
+                    && game.starts_with("1.")
+                    && loader.starts_with(|c: char| c.is_ascii_digit())
+                {
+                    return ready("forge", game, loader);
+                }
+            }
+        }
+        for mark in ["net/neoforged/neoforge/", "neoforge-"] {
+            if let Some(at) = line.find(mark) {
+                let found = version_at(&line[at + mark.len()..]);
+                let found = found
+                    .trim_end_matches(".jar")
+                    .trim_end_matches("-installer");
+                if let Some(game) = neoforge_game(found) {
+                    return ready("neoforge", &game, found);
+                }
+            }
+        }
+        if let (Some(at), Some(game)) = (line.find("net/fabricmc/fabric-loader/"), game_file) {
+            let found = version_at(&line[at + "net/fabricmc/fabric-loader/".len()..]);
+            return ready("fabric", game, found);
+        }
+    }
+    // Settings of the scripts many packs come with: NAME=value.
+    let value = |keys: &[&str]| {
+        lines.iter().find_map(|line| {
+            let line = line.trim().trim_start_matches("export ");
+            let line = line.trim_start_matches("set ").trim_start_matches('"');
+            let (key, value) = line.split_once('=')?;
+            keys.contains(&key.trim().to_ascii_uppercase().as_str())
+                .then(|| version_at(value.trim().trim_matches(['"', '\''])))
+                .filter(|v| !v.is_empty())
+        })
+    };
+    let game = value(&["MINECRAFT_VERSION", "MC_VERSION", "MCVER"]).or(game_file);
+    if let Some(version) = value(&["NEOFORGE_VERSION"]) {
+        return ready("neoforge", &neoforge_game(version)?, version);
+    }
+    let loader = value(&[
+        "MODLOADER_VERSION",
+        "LOADER_VERSION",
+        "FORGE_VERSION",
+        "FABRIC_LOADER_VERSION",
+    ])?;
+    let kind = match value(&["MODLOADER", "MOD_LOADER"])
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("forge") => "forge",
+        Some("neoforge") => "neoforge",
+        Some("fabric") => "fabric",
+        None if value(&["FORGE_VERSION"]).is_some() => "forge",
+        None if value(&["FABRIC_LOADER_VERSION"]).is_some() => "fabric",
+        _ => return None,
+    };
+    let loader = loader
+        .rsplit_once('-')
+        .map_or(loader, |(_, version)| version);
+    ready(kind, game?, loader)
+}
+
+/// What a ready-made server brings that Jadro has its own of: the loader, the scripts that start
+/// it, and lists of people.
+fn not_ours(path: &str) -> bool {
+    let folder = path.split('/').next().unwrap_or(path);
+    if path.contains('/') {
+        return matches!(
+            folder,
+            "libraries" | "logs" | "crash-reports" | "versions" | ".fabric" | "backups"
+        );
+    }
+    let end = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(
+        end.as_str(),
+        "jar" | "sh" | "bat" | "ps1" | "cmd" | "exe" | "log"
+    ) || matches!(
+        path,
+        "user_jvm_args.txt"
+            | "variables.txt"
+            | "ops.json"
+            | "whitelist.json"
+            | "banned-players.json"
+            | "banned-ips.json"
+            | "usercache.json"
+    )
 }
 
 fn read_archive(file: &Path, scratch: &Path) -> Reply<Archive> {
@@ -129,6 +292,7 @@ fn read_archive(file: &Path, scratch: &Path) -> Reply<Archive> {
     };
     let mut out = Archive::default();
     let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    let (mut ready, mut worlds) = (false, Vec::<String>::new());
     let prefixes: Vec<String> = if let Some(pack) = index("modrinth.index.json") {
         out.name = text(&pack["name"]);
         out.version = text(&pack["versionId"]);
@@ -222,9 +386,60 @@ fn read_archive(file: &Path, scratch: &Path) -> Reply<Archive> {
             pack["overrides"].as_str().unwrap_or("overrides")
         )]
     } else {
-        return Err(Fault::invalid(
-            "This isn't a modpack for Modrinth or CurseForge",
-        ));
+        let names: Vec<String> = zip.file_names().map(str::to_owned).collect();
+        let mut texts = Vec::new();
+        for name in &names {
+            let end = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+            if name.matches('/').count() < 2
+                && [
+                    "sh",
+                    "bat",
+                    "ps1",
+                    "txt",
+                    "cfg",
+                    "conf",
+                    "env",
+                    "properties",
+                ]
+                .contains(&end.as_str())
+                && texts.len() < 40
+            {
+                let mut text = Vec::new();
+                if let Ok(entry) = zip.by_name(name)
+                    && entry.take(256 << 10).read_to_end(&mut text).is_ok()
+                {
+                    texts.push((name.clone(), String::from_utf8_lossy(&text).into_owned()));
+                }
+            }
+        }
+        let found = ready_server(&names, &texts).ok_or_else(|| {
+            Fault::invalid(
+                "Jadro can't tell which Minecraft and mod loader this file is for. Use the modpack's own file from Modrinth or CurseForge, or its server pack",
+            )
+        })?;
+        out.flight = texts.iter().any(|(name, text)| {
+            name.strip_prefix(&found.folder) == Some("server.properties")
+                && crate::content::properties(text)
+                    .contains(&("allow-flight".into(), "true".into()))
+        });
+        out.kind = found.kind.into();
+        out.game = found.game;
+        out.loader = Some(found.loader);
+        // A world in the pack never replaces the server's.
+        worlds = names
+            .iter()
+            .filter_map(|n| n.strip_prefix(&found.folder)?.strip_suffix("level.dat"))
+            .filter(|folder| folder.matches('/').count() == 1)
+            .map(str::to_owned)
+            .collect();
+        for world in &worlds {
+            out.notes.push(format!(
+                "The pack brings the world “{}”, which was left out. Add it under Worlds if you want to play it",
+                world.trim_end_matches('/')
+            ));
+        }
+        ready = true;
+        vec![found.folder]
     };
     if out.kind == "quilt" {
         return Err(Fault::invalid("Modpacks for Quilt aren't supported yet"));
@@ -244,6 +459,9 @@ fn read_archive(file: &Path, scratch: &Path) -> Reply<Archive> {
                 continue;
             };
             if entry.is_dir() {
+                continue;
+            }
+            if ready && (not_ours(&path) || worlds.iter().any(|w| path.starts_with(w.as_str()))) {
                 continue;
             }
             let link = entry
@@ -468,6 +686,7 @@ impl Games {
                 archive.game
             )));
         }
+        pack.problems.append(&mut archive.notes);
         self.add_curseforge(&mut archive, &mut pack).await?;
         self.name_files(&mut archive.files).await;
 
@@ -650,7 +869,13 @@ impl Games {
         tokio::fs::copy(&file, self.pack_file(id))
             .await
             .map_err(disk)?;
-        self.change(id, |g| g.doc.pack = Some(pack)).await?;
+        self.change(id, |g| {
+            g.doc.pack = Some(pack);
+            if archive.flight {
+                g.doc.pending.insert("allow-flight".into(), "true".into());
+            }
+        })
+        .await?;
         if let Some(upload) = &choice.upload {
             self.drop_upload(upload).await;
         }
@@ -1110,6 +1335,85 @@ mod tests {
             found.inside.keys().collect::<Vec<_>>(),
             ["config/a.toml", "config/b.toml"]
         );
+    }
+
+    #[test]
+    fn a_ready_made_server_is_read_without_its_own_loader() {
+        let forge = "libraries/net/minecraftforge/forge/1.20.1-47.4.4/unix_args.txt";
+        let run = format!("java @user_jvm_args.txt @{forge} \"$@\"");
+        let found = archive(&[
+            ("run.sh", &run),
+            ("user_jvm_args.txt", "# -Xmx4G"),
+            (forge, "x"),
+            (
+                "server.properties",
+                "online-mode=false\nallow-flight=true\n",
+            ),
+            ("mods/A mod (1.20+).jar", "x"),
+            ("config/a.toml", "1"),
+            ("world/level.dat", "x"),
+            ("world/region/r.0.0.mca", "x"),
+        ])
+        .unwrap();
+        assert_eq!(
+            (
+                found.kind.as_str(),
+                found.game.as_str(),
+                found.loader.as_deref()
+            ),
+            ("forge", "1.20.1", Some("47.4.4"))
+        );
+        assert_eq!(
+            found.inside.keys().collect::<Vec<_>>(),
+            ["config/a.toml", "mods/A mod (1.20+).jar"]
+        );
+        assert_eq!(found.notes.len(), 1);
+        assert!(found.flight);
+        // A folder around everything, and only the installer or a script's settings to go by.
+        for (files, expected) in [
+            (
+                vec![
+                    ("Pack 1.0/forge-1.19.2-43.3.0-installer.jar", "x"),
+                    ("Pack 1.0/mods/a.jar", "x"),
+                ],
+                ("forge", "1.19.2", "43.3.0"),
+            ),
+            (
+                vec![("neoforge-21.1.90-installer.jar", "x"), ("mods/a.jar", "x")],
+                ("neoforge", "1.21.1", "21.1.90"),
+            ),
+            (
+                vec![
+                    (
+                        "variables.txt",
+                        "MINECRAFT_VERSION=1.20.1\nMODLOADER=Fabric\nMODLOADER_VERSION=0.15.11\n",
+                    ),
+                    ("mods/a.jar", "x"),
+                ],
+                ("fabric", "1.20.1", "0.15.11"),
+            ),
+            (
+                vec![
+                    ("startserver.sh", "#!/bin/sh\nNEOFORGE_VERSION=21.1.172\n"),
+                    ("mods/a.jar", "x"),
+                ],
+                ("neoforge", "1.21.1", "21.1.172"),
+            ),
+        ] {
+            let found = archive(&files).unwrap();
+            assert_eq!(
+                (
+                    found.kind.as_str(),
+                    found.game.as_str(),
+                    found.loader.as_deref().unwrap()
+                ),
+                expected
+            );
+            assert_eq!(found.inside.keys().collect::<Vec<_>>(), ["mods/a.jar"]);
+        }
+        // A mod's own name says nothing about the server.
+        assert!(archive(&[("mods/thing-forge-1.20.1-2.0.jar", "x")]).is_err());
+        assert!(archive(&[("run.sh", &run), ("mods/../../x.jar", "x")]).is_err());
     }
 
     #[test]

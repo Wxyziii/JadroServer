@@ -300,7 +300,7 @@ pub(crate) async fn create(games: &Games, engine: &Engine, server: &SteamSpec) -
         engine.delete(&format!("/containers/{name}")).await?;
     }
     let memory = server.memory_mb << 20;
-    games.check_memory(engine, memory, &name).await?;
+    games.check_size(server.memory_mb)?;
     let ports =
         || (server.port..server.port + title.ports).map(|port| (format!("{port}/udp"), port));
     let exposed: serde_json::Map<_, _> = ports().map(|(key, _)| (key, json!({}))).collect();

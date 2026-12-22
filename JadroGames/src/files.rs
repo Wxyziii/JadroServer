@@ -2,7 +2,6 @@
 
 use crate::{
     Game, Games,
-    transfer::{Content, sha512},
     web::{Saved, Scratch, disk},
 };
 use jadro_containers::contract::{Call, FileCall, valid_path};

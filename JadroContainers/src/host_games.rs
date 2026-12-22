@@ -85,12 +85,7 @@ impl Games {
     }
 
     /// Minecraft servers and ARK maps share the machine's memory for games.
-    pub(crate) async fn check_memory(
-        &self,
-        engine: &Engine,
-        bytes: u64,
-        besides: &str,
-    ) -> Reply<()> {
+    async fn check_memory(&self, engine: &Engine, bytes: u64, besides: &str) -> Reply<()> {
         // Only running servers hold memory; every start checks there is room.
         let mut all = rows(engine).await?;
         all.extend(crate::host_ark::rows(engine).await?);
@@ -104,6 +99,17 @@ impl Games {
             return Err(Fault::conflict(
                 "The machine doesn't have that much memory left for games",
             ));
+        }
+        Ok(())
+    }
+
+    /// Whether it can ever run here. Making a server or map takes no memory, only starting it does.
+    pub(crate) fn check_size(&self, memory_mb: u64) -> Reply<()> {
+        if memory_mb > self.memory_mb {
+            return Err(Fault::invalid(format!(
+                "This machine gives games {} GB of memory in all",
+                self.memory_mb / 1024
+            )));
         }
         Ok(())
     }
@@ -239,8 +245,7 @@ impl Games {
             }
             engine.delete(&format!("/containers/{name}")).await?;
         }
-        self.check_memory(engine, game.memory_mb << 20, &name)
-            .await?;
+        self.check_size(game.memory_mb)?;
         let labels = json!({"org.jadro.game": game.id});
         // Rootless Docker forwards every published address to the same address inside its own
         // namespace, so one port can be published on one address only.
@@ -886,6 +891,18 @@ async fn varint(stream: &mut TcpStream) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_can_have_all_the_memory_for_games_but_no_more() {
+        let games = Games {
+            memory_mb: 12288,
+            networks: Default::default(),
+            doors: Default::default(),
+            players: Default::default(),
+        };
+        assert!(games.check_size(12288).is_ok());
+        assert!(games.check_size(12289).is_err());
+    }
 
     #[test]
     fn addresses_and_paths_are_bounded() {

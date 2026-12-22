@@ -190,7 +190,7 @@ async fn catalog(State(games): State<Games>, headers: HeaderMap) -> Answer {
     for (id, offer) in games.offers().await? {
         let free = games.free_memory(&id, &offer, "").await?;
         let playit = games.playit_connected(&id).await?;
-        machines.push(json!({"id":id,"free_memory_bytes":free << 20,"playit":playit,"networks":offer.networks.keys().collect::<Vec<_>>(),"steam":offer.steam}));
+        machines.push(json!({"id":id,"free_memory_bytes":free << 20,"memory_bytes":offer.memory_mb << 20,"playit":playit,"networks":offer.networks.keys().collect::<Vec<_>>(),"steam":offer.steam}));
     }
     Ok(Json(
         json!({"types":types,"eula_url":"https://aka.ms/MinecraftEULA","machines":machines}),

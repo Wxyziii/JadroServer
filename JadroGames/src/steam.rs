@@ -89,7 +89,6 @@ impl Games {
         self.check_steam_port(&place.machine, "", port).await?;
         self.check_place(
             &place.machine,
-            "",
             (memory_mb, title.least_mb),
             port,
             &place.networks,
