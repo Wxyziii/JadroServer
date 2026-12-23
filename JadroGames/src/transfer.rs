@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 
 pub struct Upload {
     pub game: String,
@@ -171,19 +171,8 @@ impl Games {
         .await
         .map_err(|_| Fault::internal())?
         .map_err(disk)?;
-        let call = Self::file(game, FileCall::Unpack { sha512: hash });
-        let mut session = self.hub.open(&game.machine, &call).await?;
-        let mut file = tokio::fs::File::open(&bundle).await.map_err(disk)?;
-        let mut buffer = vec![0; jadro_link::CHUNK];
-        loop {
-            let count = file.read(&mut buffer).await.map_err(disk)?;
-            if count == 0 {
-                break;
-            }
-            session.send(&buffer[..count]).await?;
-        }
-        session.finish().await?;
-        session.collect(1024).await?;
+        self.send_file(game, FileCall::Unpack { sha512: hash }, &bundle)
+            .await?;
         let _ = tokio::fs::remove_file(&bundle).await;
         Ok(())
     }
@@ -217,16 +206,28 @@ impl Games {
         .map_err(disk)
     }
 
-    pub(crate) async fn upload_start(&self, game: &str, name: &str, size: u64) -> Reply<String> {
+    /// With `any` it is for the server's folder and may be of any kind.
+    pub(crate) async fn upload_start(
+        &self,
+        game: &str,
+        name: &str,
+        size: u64,
+        any: bool,
+    ) -> Reply<String> {
         let kind = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-        if !matches!(kind.as_deref(), Some("jar" | "mrpack" | "zip"))
+        if !(any || matches!(kind.as_deref(), Some("jar" | "mrpack" | "zip")))
             || name.contains('/')
             || !jadro_containers::contract::valid_path(name)
         {
             return Err(Fault::invalid("Choose a .jar, .mrpack or .zip file"));
         }
-        if size == 0 || size > crate::web::LARGEST {
-            return Err(Fault::new(413, "The file must be at most 2 GB"));
+        let (most, words) = if any {
+            (4 << 30, "The file must be at most 4 GB")
+        } else {
+            (crate::web::LARGEST, "The file must be at most 2 GB")
+        };
+        if (size == 0 && !any) || size > most {
+            return Err(Fault::new(413, words));
         }
         let mut uploads = self.uploads.lock().await;
         let old: Vec<String> = uploads

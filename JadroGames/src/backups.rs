@@ -96,10 +96,28 @@ impl Games {
     }
 
     /// Waits until the running server has written its world and stopped writing.
-    async fn quiet(&self, game: &Game) -> Reply<()> {
+    pub(crate) async fn quiet(&self, game: &Game) -> Reply<()> {
+        if game.is_valheim() {
+            // It can't be asked. It finishes each save, at most ten minutes ago, with a file of
+            // its own, so a copy taken meanwhile still has the save before.
+            return Ok(());
+        }
         let since: i64 = chrono::Utc::now().timestamp();
-        self.command(game, "save-off").await?;
-        self.command(game, "save-all flush").await?;
+        // Zomboid can't hold its writing back; it only makes sure everything is written.
+        let (save, done) = if game.is_zomboid() {
+            ("save", ["Saving finish", "Saving took"])
+        } else if game.is_terraria() {
+            // It says this after it has written the world and read it again. The next save is
+            // minutes away, unless a player asks the server to do so.
+            ("save", ["Backing up world file"; 2])
+        } else if game.is_unturned() {
+            // It writes the world at once and then nothing until the next time.
+            ("Save", ["Successfully saved the game"; 2])
+        } else {
+            self.command(game, "save-off").await?;
+            ("save-all flush", ["Saved the game", "Saved the world"])
+        };
+        self.command(game, save).await?;
         let start = Instant::now();
         let mut asked = start;
         let mut lines = Vec::new();
@@ -108,13 +126,13 @@ impl Games {
             // Saving twice does no harm, and a server that was busy may have missed the first.
             if asked.elapsed() >= Duration::from_secs(20) {
                 asked = Instant::now();
-                self.command(game, "save-all flush").await?;
+                self.command(game, save).await?;
             }
             lines = self.recent(game, 60).await?;
             let saved = |l: &Value| {
                 let line = l["line"].as_str().unwrap_or_default();
                 l["time"].as_i64().is_some_and(|t| t >= since)
-                    && (line.contains("Saved the game") || line.contains("Saved the world"))
+                    && done.iter().any(|d| line.contains(d))
             };
             if lines.iter().any(saved) {
                 return Ok(());
@@ -125,6 +143,14 @@ impl Games {
         Err(Fault::conflict(
             "The server didn't confirm that it saved the world",
         ))
+    }
+
+    /// Lets the running server write again.
+    pub(crate) async fn loud(&self, game: &Game) -> Reply<()> {
+        if game.steam().is_some() {
+            return Ok(());
+        }
+        self.command(game, "save-on").await
     }
 
     /// The caller has claimed the server.
@@ -145,7 +171,7 @@ impl Games {
         let made = made.await;
         if running {
             // Whatever happened, the server must write again.
-            self.command(&game, "save-on").await?;
+            self.loud(&game).await?;
         }
         let size: i64 = String::from_utf8_lossy(&made?)
             .trim()
@@ -276,6 +302,9 @@ impl Games {
                     "Schedules can back up, restart or send a command",
                 ));
             }
+            if item.action == "command" && game.is_valheim() {
+                return Err(Fault::invalid("Valheim's server takes no commands"));
+            }
             if due(&item.cron, None).is_none() {
                 return Err(Fault::invalid(format!(
                     "“{}” isn't a time Jadro understands",
@@ -344,14 +373,18 @@ impl Games {
                 "restart" => {
                     let minutes = item.warn_minutes.unwrap_or(0);
                     for left in (1..=minutes).rev() {
-                        if left == minutes || matches!(left, 1 | 2 | 5 | 10 | 15 | 30) {
+                        // Valheim has no way to tell players.
+                        if !game.is_valheim()
+                            && (left == minutes || matches!(left, 1 | 2 | 5 | 10 | 15 | 30))
+                        {
                             let unit = if left == 1 { "minute" } else { "minutes" };
-                            games
-                                .command(
-                                    &game,
-                                    &format!("say The server restarts in {left} {unit}"),
-                                )
-                                .await?;
+                            let words = format!("The server restarts in {left} {unit}");
+                            let command = if game.is_zomboid() {
+                                format!("servermsg \"{words}\"")
+                            } else {
+                                format!("say {words}")
+                            };
+                            games.command(&game, &command).await?;
                         }
                         tokio::time::sleep(Duration::from_secs(60)).await;
                     }
@@ -359,6 +392,7 @@ impl Games {
                     if games.running(&game) {
                         let _busy = games.claim(&id, "restarting")?;
                         games.halt(&id, "stop").await?;
+                        games.check_starved(&id).await?;
                         games.start(&id).await?;
                     }
                 }

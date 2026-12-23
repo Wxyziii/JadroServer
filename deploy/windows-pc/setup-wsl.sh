@@ -8,10 +8,12 @@
 #   JADRO_MACHINE_NAME how the PC shows in Jadro, default the Windows computer name
 #   JADRO_GAMES_MB     memory for game servers, default three quarters of what WSL has
 #   JADRO_NETWORKS     where maps listen, default the home network address
+#   JADRO_PREPARE      set: only install Docker, which needs no server yet
 #   JADRO_DNS          the name server containers use, default 192.168.1.1
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-server=${JADRO_SERVER:?Give the Tailscale address of the Jadro server}
+server=${JADRO_SERVER:-}
+[[ -n $server || -n ${JADRO_PREPARE:-} ]] || { echo "Give the Tailscale address of the Jadro server in JADRO_SERVER."; exit 1; }
 dns=${JADRO_DNS:-192.168.1.1}
 [[ $EUID == 0 ]] || { echo "Run this as root."; exit 1; }
 [[ $(uname -m) == x86_64 || -n ${JADRO_TEST_ANY_CPU:-} ]] || { echo "Jadro's ARK maps need an x86-64 PC."; exit 1; }
@@ -22,6 +24,7 @@ if [[ $(ps -p 1 -o comm=) != systemd ]]; then
     exit 3
 fi
 
+if [[ -z ${JADRO_PREPARE:-} ]]; then
 # Where maps listen. Given by host-setup.sh; otherwise the PC's home network address, which
 # mirrored networking shows here.
 networks=${JADRO_NETWORKS:-}
@@ -32,6 +35,7 @@ if [[ -z $networks ]]; then
 fi
 [[ $server == localhost ]] || ping -c1 -W3 "$server" >/dev/null || { echo "Can't reach $server. Is Tailscale on in Windows?"; exit 1; }
 echo "Maps listen on: $networks"
+fi
 
 echo "== Docker (rootless)"
 export DEBIAN_FRONTEND=noninteractive
@@ -50,7 +54,12 @@ EOF
     apt-get update -qq
     apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-ce-rootless-extras docker-compose-plugin >/dev/null
 fi
-apt-get install -y -qq uidmap dbus-user-session slirp4netns fuse-overlayfs acl curl >/dev/null
+for package in uidmap dbus-user-session slirp4netns fuse-overlayfs acl curl; do
+    dpkg-query -W -f '${Status}' "$package" 2>/dev/null | grep -q 'ok installed' && continue
+    apt-get update -qq
+    apt-get install -y -qq uidmap dbus-user-session slirp4netns fuse-overlayfs acl curl >/dev/null
+    break
+done
 # Only the rootless daemon below runs containers.
 systemctl disable --now docker.service docker.socket containerd.service >/dev/null 2>&1 || true
 
@@ -68,20 +77,31 @@ systemctl start "user@$uid.service"
 as_docker=(sudo -u "$account" -H env -i "HOME=$home" "USER=$account" "LOGNAME=$account"
     PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     "XDG_RUNTIME_DIR=$runtime" "DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus")
-sudo -u "$account" mkdir -p "$home/.config/docker"
-printf '{"dns": ["%s"]}\n' "$dns" | sudo -u "$account" tee "$home/.config/docker/daemon.json" >/dev/null
-if [[ ! -S $runtime/docker.sock ]]; then
+# Docker is only started again when its settings changed or it doesn't answer: that stops maps.
+changed=false
+keep() { # keep FILE TEXT: writes it as Docker's user when it differs
+    local now; now=$(cat "$1" 2>/dev/null || true)
+    [[ $now == "$2" ]] && return
+    sudo -u "$account" mkdir -p "$(dirname "$1")"
+    printf '%s\n' "$2" | sudo -u "$account" tee "$1" >/dev/null
+    changed=true
+}
+answers() { [[ -S $runtime/docker.sock ]] && timeout 10 "${as_docker[@]}" docker --host "unix://$runtime/docker.sock" info >/dev/null 2>&1; }
+keep "$home/.config/docker/daemon.json" "{\"dns\": [\"$dns\"]}"
+if [[ ! -f $home/.config/systemd/user/docker.service ]]; then
     "${as_docker[@]}" bash -c 'cd "$HOME" && dockerd-rootless-setuptool.sh install --force' >/dev/null
+    changed=true
 fi
 # Docker makes its socket again at every start; its owner hands it to the Agent each time.
-sudo -u "$account" mkdir -p "$home/.config/systemd/user/docker.service.d"
-printf '[Service]\nExecStartPost=/bin/sh -c "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do test -S %%t/docker.sock && break; sleep 1; done; setfacl -m u:jadro-agent:rw %%t/docker.sock"\n' |
-    sudo -u "$account" tee "$home/.config/systemd/user/docker.service.d/jadro.conf" >/dev/null
+keep "$home/.config/systemd/user/docker.service.d/jadro.conf" '[Service]
+ExecStartPost=/bin/sh -c "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do test -S %t/docker.sock && break; sleep 1; done; setfacl -m u:jadro-agent:rw %t/docker.sock"'
 "${as_docker[@]}" systemctl --user daemon-reload
 "${as_docker[@]}" systemctl --user enable docker.service >/dev/null 2>&1
-"${as_docker[@]}" systemctl --user restart docker.service
+if [[ $changed == true ]] || ! answers; then "${as_docker[@]}" systemctl --user restart docker.service; fi
 for i in $(seq 1 20); do [[ -S $runtime/docker.sock ]] && break; sleep 1; done
 "${as_docker[@]}" docker --host "unix://$runtime/docker.sock" info --format 'Rootless Docker {{.ServerVersion}}, cgroup {{.CgroupVersion}}'
+
+[[ -z ${JADRO_PREPARE:-} ]] || exit 0
 
 echo "== Jadro Agent"
 # The Agent reaches the rootless socket and nothing else of that user.
@@ -126,20 +146,30 @@ JADRO_GAMES_MEMORY_MB=$games
 JADRO_GAMES_NETWORKS=$networks
 EOF
 chmod 0640 /etc/jadro/agent.env; chown root:jadro-agent /etc/jadro/agent.env
+# /run/user is made again at every start of Linux, and the socket at every start of Docker. This is
+# a service of its own because the Agent's sees that folder read-only, even in its "+" commands.
+cat > /etc/systemd/system/jadro-agent-access.service <<EOF
+[Unit]
+Description=Let the Jadro Agent use rootless Docker
+After=user@$uid.service
+Wants=user@$uid.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c "i=0; while ! test -S $runtime/docker.sock && test \$\$i -lt 60; do i=\$\$((i+1)); sleep 1; done; setfacl -m u:jadro-agent:x $runtime && setfacl -m u:jadro-agent:rw $runtime/docker.sock"
+EOF
 cat > /etc/systemd/system/jadro-agent.service <<EOF
 [Unit]
 Description=Jadro Agent
-After=network-online.target user@$uid.service
-Wants=network-online.target user@$uid.service
+After=network-online.target user@$uid.service jadro-agent-access.service
+Wants=network-online.target user@$uid.service jadro-agent-access.service
 
 [Service]
 User=jadro-agent
 Group=jadro-agent
 EnvironmentFile=/etc/jadro/agent.env
-ExecStartPre=/bin/sh -c "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do test -S $runtime/docker.sock && exit 0; sleep 1; done; exit 0"
-# /run/user is made again at every start of WSL, and the socket at every start of Docker.
-ExecStartPre=+/usr/bin/setfacl -m u:jadro-agent:x $runtime
-ExecStartPre=+/usr/bin/setfacl -m u:jadro-agent:rw $runtime/docker.sock
+# Not ready yet: it fails here and tries again, with jadro-agent-access.service before it.
+ExecStartPre=/bin/sh -c "test -r $runtime/docker.sock && test -w $runtime/docker.sock"
 ExecStart=/opt/jadro/current/jadro-agent
 Restart=on-failure
 RestartSec=10

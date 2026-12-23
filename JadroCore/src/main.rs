@@ -1,3 +1,4 @@
+mod alerts;
 mod background;
 mod gateway;
 mod rest;
@@ -131,6 +132,7 @@ async fn main() -> Result<()> {
         tokio::spawn(jadro_drive::run_copy_jobs(drive, core.db.clone()));
     }
     tokio::spawn(background::watch_connections(core.clone(), offline_seconds));
+    tokio::spawn(alerts::watch(core.clone()));
     tokio::spawn(background::maintain(
         core.db,
         retention_days * 86400,

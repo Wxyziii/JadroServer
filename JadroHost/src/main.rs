@@ -19,10 +19,13 @@ const BAD: Color32 = Color32::from_rgb(255, 105, 97);
 enum Page {
     Invite,
     Setup,
+    /// A PC that is set up, before it hosts.
+    Checking,
     Restart,
     Hosting,
     Paused,
     Removing,
+    Removed,
 }
 
 /// Work off the window's thread that ends in one answer.
@@ -45,6 +48,8 @@ struct App {
     pausing: Later<Result<(), String>>,
     autostart: bool,
     typed: String,
+    /// Everything that needs no invite is there.
+    prepared: bool,
 }
 
 fn now() -> i64 {
@@ -90,6 +95,7 @@ impl App {
             pausing: None,
             autostart: false,
             typed: String::new(),
+            prepared: false,
             state,
         };
         if app.state.done {
@@ -97,33 +103,53 @@ impl App {
             if engine::paused() {
                 app.page = Page::Paused;
             } else {
-                app.host();
+                app.mend();
             }
-        } else if app.state.invite.is_some() {
-            // Came back after a restart.
-            app.set_up();
+        } else {
+            // With an invite it came back after a restart.
+            if app.state.invite.is_some() {
+                app.page = Page::Setup;
+            }
+            app.prepare();
         }
         app
     }
 
-    fn set_up(&mut self) {
+    fn work(&mut self, from: usize, work: impl FnOnce(Engine) + Send + 'static) {
         let (tell, hear) = channel();
-        let state = self.state.clone();
-        std::thread::spawn(move || Engine { tell }.set_up(state));
+        std::thread::spawn(move || work(Engine { tell }));
         self.events = Some(hear);
-        (self.step, self.part, self.problem) = (0, None, None);
+        (self.step, self.part, self.problem) = (from, None, None);
+    }
+
+    /// Checks this PC and gets what is missing, as soon as the app opens.
+    fn prepare(&mut self) {
         self.log.clear();
-        self.page = Page::Setup;
+        self.prepared = false;
+        self.work(0, |engine| engine.prepare());
+    }
+
+    fn join(&mut self) {
+        let state = self.state.clone();
+        self.work(engine::PREPARED, move |engine| engine.join(state));
+    }
+
+    fn mend(&mut self) {
+        self.log.clear();
+        self.page = Page::Checking;
+        let state = self.state.clone();
+        self.work(1, move |engine| engine.mend(state));
+    }
+
+    fn try_again(&mut self) {
+        if self.prepared {
+            self.join();
+        } else {
+            self.prepare();
+        }
     }
 
     fn host(&mut self) {
-        self.problem = None;
-        if self.state.release != engine::release() {
-            let (tell, _) = channel();
-            if let Err(problem) = (Engine { tell }).update(&mut self.state) {
-                self.problem = Some(format!("The update didn't work: {problem}"));
-            }
-        }
         match engine::host() {
             Ok(linux) => {
                 self.linux = Some(linux);
@@ -141,16 +167,28 @@ impl App {
         let heard: Vec<Event> = self.events.iter().flat_map(|e| e.try_iter()).collect();
         for event in heard {
             match event {
+                // A repeated step of the preparation doesn't take the list back.
+                Event::Step(step) if step < self.step => {}
                 Event::Step(step) => (self.step, self.part) = (step, None),
                 Event::Part(part) => self.part = Some(part),
                 Event::Line(line) => self.log.push(line),
                 Event::Restart => self.page = Page::Restart,
                 Event::Failed(problem) => self.problem = Some(problem),
+                Event::Prepared => {
+                    self.prepared = true;
+                    self.step = engine::PREPARED;
+                    if self.state.invite.is_some() {
+                        self.join();
+                    }
+                }
                 Event::Ready => {
+                    let first = !matches!(self.page, Page::Checking);
                     self.state = State::load();
                     engine::unpause();
-                    engine::start_with_windows(true);
-                    self.autostart = true;
+                    if first {
+                        engine::start_with_windows(true);
+                        self.autostart = true;
+                    }
                     self.host();
                 }
             }
@@ -177,7 +215,7 @@ impl App {
     }
 
     fn invite_page(&mut self, ui: &mut egui::Ui) {
-        ui.label("Paste the invite you got. Jadro Host then sets up everything this PC needs to run ARK maps.");
+        ui.label("Paste the invite you got. This PC gets ready meanwhile.");
         ui.add_space(10.0);
         ui.add(
             egui::TextEdit::multiline(&mut self.text)
@@ -210,18 +248,32 @@ impl App {
             {
                 self.state.invite = Some(invite);
                 self.text.clear();
-                self.set_up();
+                // Kept in case Windows has to restart before it is used.
+                self.problem = self.state.save().err().or(self.problem.take());
+                self.page = Page::Setup;
+                if self.prepared {
+                    self.join();
+                }
             }
         });
         ui.add_space(8.0);
         weak(
             ui,
-            "Windows asks for permission once, and may need to restart. Players of this server can see this PC's internet address, but nothing on your router is opened, and the maps can't see your files.",
+            "Windows may ask for permission once, and may need to restart. Players of this server can see this PC's internet address, but nothing on your router is opened, and the maps can't see your files.",
         );
+        ui.add_space(14.0);
+        ui.strong(if self.prepared {
+            "This PC has everything it needs"
+        } else {
+            "Getting this PC ready"
+        });
+        self.steps(ui, engine::PREPARED);
+        self.trouble(ui);
+        self.details(ui);
     }
 
-    fn setup_page(&mut self, ui: &mut egui::Ui) {
-        for (at, name) in STEPS.iter().enumerate() {
+    fn steps(&self, ui: &mut egui::Ui, count: usize) {
+        for (at, name) in STEPS.iter().take(count).enumerate() {
             ui.horizontal(|ui| {
                 if at < self.step {
                     ui.colored_label(GOOD, "✔");
@@ -241,18 +293,35 @@ impl App {
                 }
             });
         }
+    }
+
+    fn trouble(&mut self, ui: &mut egui::Ui) {
+        if let Some(problem) = self.problem.clone() {
+            ui.add_space(6.0);
+            ui.colored_label(BAD, problem);
+            if ui.button("Try Again").clicked() {
+                self.try_again();
+            }
+        }
+    }
+
+    fn setup_page(&mut self, ui: &mut egui::Ui) {
+        self.steps(ui, STEPS.len());
         ui.add_space(12.0);
         if let Some(problem) = self.problem.clone() {
             ui.colored_label(BAD, problem);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if big_button(ui, "Try Again").clicked() {
-                    self.set_up();
+                    self.try_again();
                 }
                 if ui.button("Use Another Invite").clicked() {
                     self.state.invite = None;
-                    self.problem = None;
+                    self.problem = self.state.save().err();
                     self.page = Page::Invite;
+                    if !self.prepared {
+                        self.prepare();
+                    }
                 }
             });
         } else {
@@ -276,6 +345,32 @@ impl App {
                 ui.ctx().copy_text(self.log.join("\n"));
             }
         });
+    }
+
+    fn checking_page(&mut self, ui: &mut egui::Ui) {
+        if let Some(problem) = self.problem.clone() {
+            ui.colored_label(BAD, problem);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if big_button(ui, "Try Again").clicked() {
+                    self.mend();
+                }
+                if ui.button("Use Another Invite").clicked() {
+                    self.state.done = false;
+                    self.state.invite = None;
+                    self.problem = None;
+                    self.page = Page::Invite;
+                    self.prepare();
+                }
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.strong("Checking this PC");
+            });
+            weak(ui, "Anything missing is downloaded and repaired by itself.");
+        }
+        self.details(ui);
     }
 
     fn hosting_page(&mut self, ui: &mut egui::Ui) {
@@ -327,8 +422,7 @@ impl App {
         ui.add_enabled_ui(self.pausing.is_none(), |ui| {
             if paused {
                 if big_button(ui, "Host").clicked() {
-                    engine::unpause();
-                    self.host();
+                    self.mend();
                 }
             } else if big_button(ui, "Pause").clicked() {
                 self.pause();
@@ -375,7 +469,7 @@ impl App {
                             ..State::default()
                         };
                         self.problem = None;
-                        self.page = Page::Invite;
+                        self.page = Page::Removed;
                     }
                     Err(problem) => {
                         self.problem = Some(problem);
@@ -418,6 +512,8 @@ mod shot {
         Some((args.get(at + 1)?.clone(), args.get(at + 2)?.clone()))
     }
     pub fn dress(app: &mut App, page: &str) {
+        app.events = None;
+        app.problem = None;
         app.state = State {
             memory_gb: 16,
             name: "Ola PC".into(),
@@ -428,7 +524,7 @@ mod shot {
             "setup" => (app.page, app.step, app.part) = (Page::Setup, 2, Some(0.43)),
             "failed" => {
                 (app.page, app.step) = (Page::Setup, 0);
-                app.problem = engine::check("22631 64 False False 200").err();
+                app.problem = engine::check("22631 64 False False 200", false).err();
             }
             "hosting" => {
                 app.page = Page::Hosting;
@@ -439,7 +535,15 @@ mod shot {
                 app.autostart = true;
                 app.looked = Instant::now() + Duration::from_secs(3600);
             }
-            _ => app.text = "JADRO1.abc".into(),
+            "checking" => app.page = Page::Checking,
+            "ready" => {
+                app.text = "JADRO1.abc".into();
+                (app.prepared, app.step) = (true, engine::PREPARED);
+            }
+            _ => {
+                app.text = "JADRO1.abc".into();
+                (app.step, app.part) = (2, Some(0.43));
+            }
         }
     }
     /// Takes the picture on the first frames; true once it is saved.
@@ -494,6 +598,7 @@ impl eframe::App for App {
             egui::ScrollArea::vertical().show(ui, |ui| match self.page {
                 Page::Invite => self.invite_page(ui),
                 Page::Setup => self.setup_page(ui),
+                Page::Checking => self.checking_page(ui),
                 Page::Restart => {
                     ui.label("Windows has to restart once. Jadro Host opens again by itself and goes on.");
                     ui.add_space(12.0);
@@ -503,13 +608,23 @@ impl eframe::App for App {
                 }
                 Page::Hosting | Page::Paused => self.hosting_page(ui),
                 Page::Removing => self.removing_page(ui),
+                Page::Removed => {
+                    ui.label("Jadro Host's Linux and its maps are gone from this PC. You can close this window and delete the app.");
+                    ui.add_space(12.0);
+                    if ui.button("Set Up Again").clicked() {
+                        self.page = Page::Invite;
+                        self.prepare();
+                    }
+                }
             });
         });
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         let hosting = self.linux.take();
-        if hosting.is_some() && self.autostart {
+        // Also when the window is closed while the PC is still being checked.
+        let starting = matches!(self.page, Page::Checking) && self.problem.is_none();
+        if (hosting.is_some() || starting) && self.autostart {
             // Goes on without a window.
             if let Ok(program) = std::env::current_exe() {
                 let _ = std::process::Command::new(program)
@@ -529,6 +644,9 @@ fn background() {
     if !State::load().done || engine::paused() {
         return;
     }
+    // Repairs what broke since; a problem shows in the window the next time it opens.
+    let (tell, _hear) = channel();
+    Engine { tell }.mend(State::load());
     while let Ok(mut linux) = engine::host() {
         let _ = linux.wait();
         if engine::paused() {
@@ -548,7 +666,7 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([520.0, 560.0])
+            .with_inner_size([520.0, 680.0])
             .with_min_inner_size([440.0, 420.0]),
         ..Default::default()
     };

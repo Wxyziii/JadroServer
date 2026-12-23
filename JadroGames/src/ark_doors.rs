@@ -112,7 +112,9 @@ impl Games {
                     let live = lock(&self.ark);
                     live.is_busy(&map.id) || live.is_installing(&map.machine, "game")
                 };
-                if !cluster.doc.no_wake && !away && self.map_known_off(map) {
+                // One that ran out of memory waits for a person, so it doesn't invite players.
+                let starved = Self::map_starved(map).is_some();
+                if !cluster.doc.no_wake && !away && !starved && self.map_known_off(map) {
                     doors.push(door(map, cluster));
                 }
             }

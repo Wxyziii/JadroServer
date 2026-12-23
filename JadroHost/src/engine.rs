@@ -14,11 +14,21 @@ use std::{
 
 const DISTRO: &str = "JadroHost";
 const IMAGES: &str = "https://cloud-images.ubuntu.com/wsl/releases/24.04/current";
+/// Tests bring a server of their own.
+fn images() -> String {
+    #[cfg(test)]
+    if let Ok(url) = std::env::var("JADRO_TEST_IMAGES") {
+        return url;
+    }
+    IMAGES.into()
+}
 const IMAGE: &str = "ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz";
+/// Seconds before another try at a download.
+const PAUSE: u64 = if cfg!(test) { 0 } else { 5 };
 /// WSL 2 with systemd needs at least Windows 10 version 21H2.
 const OLDEST_WINDOWS: u32 = 19044;
 
-const FILES: [(&str, &[u8]); 10] = [
+const FILES: [(&str, &[u8]); 12] = [
     ("jadro-agent", include_bytes!("../payload/jadro-agent")),
     ("release", include_bytes!("../payload/release")),
     ("host-setup.sh", include_bytes!("../linux/host-setup.sh")),
@@ -44,6 +54,8 @@ const FILES: [(&str, &[u8]); 10] = [
         "jadro-ark-network-check.timer",
         include_bytes!("../../deploy/ark/jadro-ark-network-check.timer"),
     ),
+    ("host-home.py", include_bytes!("../linux/host-home.py")),
+    ("host-check.sh", include_bytes!("../linux/host-check.sh")),
 ];
 
 pub const STEPS: [&str; 7] = [
@@ -51,10 +63,13 @@ pub const STEPS: [&str; 7] = [
     "Turning on Linux in Windows",
     "Downloading Linux",
     "Preparing Linux",
-    "Joining the private network",
     "Installing the map runner",
+    "Joining the private network",
     "Connecting to Jadro",
 ];
+
+/// The steps before this one need no invite.
+pub const PREPARED: usize = 5;
 
 /// What the window hears from a running setup.
 #[derive(Debug, PartialEq)]
@@ -65,6 +80,8 @@ pub enum Event {
     Line(String),
     Restart,
     Failed(String),
+    /// Everything that needs no invite is there.
+    Prepared,
     Ready,
 }
 
@@ -77,12 +94,18 @@ pub struct State {
     pub memory_gb: u64,
     pub name: String,
     pub done: bool,
-    /// The files in Linux are from this release.
+    /// The files in Linux are from this version of the app.
     pub release: String,
 }
 
+/// Differs whenever a file for Linux does.
 pub fn release() -> String {
-    String::from_utf8_lossy(FILES[1].1).trim().to_owned()
+    let mut hash = Sha256::new();
+    for (name, data) in FILES {
+        hash.update(name);
+        hash.update(data);
+    }
+    hex(&hash.finalize())[..16].to_owned()
 }
 
 pub fn folder() -> PathBuf {
@@ -155,6 +178,26 @@ fn output(mut command: Command) -> (bool, String) {
     }
 }
 
+/// Only what the command itself says: wsl.exe adds warnings of its own to the errors, about a
+/// proxy for example.
+fn answer(mut command: Command) -> Result<String, String> {
+    let out = command
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    let text = |data: &[u8]| {
+        String::from_utf8_lossy(data)
+            .replace('\0', "")
+            .trim()
+            .to_owned()
+    };
+    if out.status.success() {
+        Ok(text(&out.stdout))
+    } else {
+        Err(text(&[out.stdout, out.stderr].concat()))
+    }
+}
+
 fn powershell(script: &str) -> (bool, String) {
     let mut command = quiet("powershell.exe");
     command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
@@ -203,8 +246,8 @@ pub fn step_of(line: &str) -> Option<usize> {
     let name = line.strip_prefix("== ")?;
     Some(match name {
         "Preparing Linux" => 3,
-        "Joining the private network" => 4,
-        n if n.starts_with("Docker") => 5,
+        n if n.starts_with("Docker") => 4,
+        "Joining the private network" => 5,
         "Jadro Agent" | "Opening the maps to players" => 6,
         _ => return None,
     })
@@ -227,18 +270,31 @@ impl Engine {
         let _ = self.tell.send(event);
     }
 
-    /// The whole setup; it goes on where an earlier one stopped.
-    pub fn set_up(&self, mut state: State) {
-        match self.steps(&mut state) {
-            Ok(true) => self.say(Event::Ready),
-            Ok(false) => self.say(Event::Restart),
-            Err(problem) => self.say(Event::Failed(problem)),
-        }
+    /// Finds what this PC is missing and gets it, as far as that goes without an invite.
+    /// Looks first at every part, so it is quick when all is there.
+    pub fn prepare(&self) {
+        self.end(self.get_parts(), Event::Prepared);
     }
 
-    fn steps(&self, state: &mut State) -> Result<bool, String> {
-        let invite = state.invite.clone().ok_or("Paste the invite first")?;
-        state.save()?;
+    /// Joins with the invite once `prepare` is through.
+    pub fn join(&self, mut state: State) {
+        self.end(self.connect(&mut state).map(|()| true), Event::Ready);
+    }
+
+    /// Before each start of a PC that is set up: every part is there and from this app.
+    pub fn mend(&self, mut state: State) {
+        self.end(self.mend_parts(&mut state), Event::Ready);
+    }
+
+    fn end(&self, result: Result<bool, String>, done: Event) {
+        self.say(match result {
+            Ok(true) => done,
+            Ok(false) => Event::Restart,
+            Err(problem) => Event::Failed(problem),
+        });
+    }
+
+    fn get_parts(&self) -> Result<bool, String> {
         self.say(Event::Step(0));
         self.check_windows()?;
         self.say(Event::Step(1));
@@ -248,7 +304,7 @@ impl Engine {
         }
         if !installed() {
             self.say(Event::Step(2));
-            let image = self.download()?;
+            let image = self.download_patiently()?;
             self.say(Event::Step(3));
             let disk = folder().join("linux");
             fs::create_dir_all(&disk).map_err(|e| e.to_string())?;
@@ -262,17 +318,34 @@ impl Engine {
                 "2",
             ]));
             if !good {
+                self.say(Event::Line(text.clone()));
+                // Right after turning Linux on this often only means a restart is due.
+                let tried = folder().join("restarted");
+                if no_virtual_machine(&text) && !tried.exists() {
+                    let _ = fs::write(tried, "");
+                    open_after_restart();
+                    return Ok(false);
+                }
                 return Err(explain_import(&text));
             }
             let _ = fs::remove_file(image);
         }
+        let _ = fs::remove_file(folder().join("restarted"));
         self.say(Event::Step(3));
-        self.limit_memory(state.memory_gb)?;
-        // Windows' files stay out of reach of the maps.
-        let conf = "[boot]\nsystemd=true\n[automount]\nenabled=false\n[interop]\nenabled=false\nappendWindowsPath=false\n";
-        self.put("/etc/wsl.conf", conf.as_bytes())?;
-        output(wsl(&["--terminate", DISTRO]));
+        self.settle_linux()?;
         self.put_files()?;
+        let missing = missing(true)?;
+        if !missing.is_empty() {
+            self.say(Event::Line(format!("Missing: {}", missing.join(", "))));
+            self.run("exec bash /opt/jadro-host/host-setup.sh prepare 2>&1")?;
+        }
+        Ok(true)
+    }
+
+    fn connect(&self, state: &mut State) -> Result<(), String> {
+        let invite = state.invite.clone().ok_or("Paste the invite first")?;
+        self.say(Event::Step(PREPARED));
+        self.limit_memory(state.memory_gb)?;
         let mut data = serde_json::to_value(&invite).map_err(|e| e.to_string())?;
         // What Linux needs for itself stays free.
         data["games_mb"] = (state.memory_gb * 1024)
@@ -285,8 +358,58 @@ impl Engine {
         state.done = true;
         state.name = invite.name;
         state.release = release();
-        state.save()?;
+        state.save()
+    }
+
+    fn mend_parts(&self, state: &mut State) -> Result<bool, String> {
+        self.say(Event::Step(1));
+        if !self.turn_on_wsl()? {
+            open_after_restart();
+            return Ok(false);
+        }
+        if !installed() {
+            state.done = false;
+            state.save()?;
+            return Err(
+                "Jadro's Linux is gone from this PC. Ask for a new invite to set it up again"
+                    .into(),
+            );
+        }
+        self.say(Event::Step(3));
+        self.settle_linux()?;
+        let old = state.release != release();
+        if old {
+            self.put_files()?;
+        }
+        let missing = missing(false)?;
+        if missing.iter().any(|part| part == "invite") {
+            return Err(
+                "This PC isn't part of the Jadro server any more. Ask for a new invite".into(),
+            );
+        }
+        if old || !missing.is_empty() {
+            let why = if missing.is_empty() {
+                "A newer version of the app".into()
+            } else {
+                format!("Missing: {}", missing.join(", "))
+            };
+            self.say(Event::Line(why));
+            self.put_files()?;
+            self.run("exec bash /opt/jadro-host/host-setup.sh repair 2>&1")?;
+            state.release = release();
+            state.save()?;
+        }
         Ok(true)
+    }
+
+    /// Windows' files stay out of reach of the maps.
+    fn settle_linux(&self) -> Result<(), String> {
+        const CONF: &str = "[boot]\nsystemd=true\n[automount]\nenabled=false\n[interop]\nenabled=false\nappendWindowsPath=false\n";
+        if answer(inside("cat /etc/wsl.conf 2>/dev/null || true"))? != CONF.trim() {
+            self.put("/etc/wsl.conf", CONF.as_bytes())?;
+            output(wsl(&["--terminate", DISTRO]));
+        }
+        Ok(())
     }
 
     fn check_windows(&self) -> Result<(), String> {
@@ -297,7 +420,15 @@ impl Engine {
         if !good {
             return Err("Couldn't look at this Windows".into());
         }
-        check(&text)
+        let (_, vpn) =
+            powershell("(Get-NetAdapter -Name Tailscale -ErrorAction SilentlyContinue).Status");
+        if vpn == "Up" {
+            self.say(Event::Line(
+                "Tailscale is also on in Windows. If this PC can't connect, disconnect it there"
+                    .into(),
+            ));
+        }
+        check(&text, installed())
     }
 
     /// False when Windows has to restart first.
@@ -310,7 +441,7 @@ impl Engine {
             "Windows asks for permission to turn on Linux".into(),
         ));
         let (good, text) = powershell(
-            "try { $p = Start-Process wsl.exe -ArgumentList '--install','--no-distribution' -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode } catch { Write-Output 'declined'; exit 223 }",
+            "try { $p = Start-Process cmd.exe -ArgumentList '/c wsl.exe --install --no-distribution & wsl.exe --update' -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode } catch { Write-Output 'declined'; exit 223 }",
         );
         if text.contains("declined") {
             return Err(
@@ -328,9 +459,20 @@ impl Engine {
         Ok(false)
     }
 
+    fn download_patiently(&self) -> Result<PathBuf, String> {
+        let mut result = self.download();
+        for _ in 0..2 {
+            let Err(problem) = &result else { break };
+            self.say(Event::Line(format!("{problem}. Trying again")));
+            std::thread::sleep(std::time::Duration::from_secs(PAUSE));
+            result = self.download();
+        }
+        result
+    }
+
     fn download(&self) -> Result<PathBuf, String> {
         let problem = |e: ureq::Error| format!("Couldn't download Linux ({e}). Is this PC online?");
-        let list = ureq::get(&format!("{IMAGES}/SHA256SUMS"))
+        let list = ureq::get(&format!("{}/SHA256SUMS", images()))
             .call()
             .map_err(problem)?;
         let list = list.into_string().map_err(|e| e.to_string())?;
@@ -341,7 +483,7 @@ impl Engine {
         if target.exists() && sum_of(&target).is_ok_and(|sum| sum == wanted) {
             return Ok(target);
         }
-        let answer = ureq::get(&format!("{IMAGES}/{IMAGE}"))
+        let answer = ureq::get(&format!("{}/{IMAGE}", images()))
             .call()
             .map_err(problem)?;
         let total: u64 = answer
@@ -448,18 +590,21 @@ impl Engine {
             _ => Err(last),
         }
     }
+}
 
-    /// After an update of the app: new files for the same machine.
-    pub fn update(&self, state: &mut State) -> Result<(), String> {
-        self.put_files()?;
-        self.run("set -e; r=$(cat /opt/jadro-host/release); install -D -m 755 /opt/jadro-host/jadro-agent /opt/jadro/releases/$r/jadro-agent; ln -sfn /opt/jadro/releases/$r /opt/jadro/current; systemctl restart jadro-agent; echo updated")?;
-        state.release = release();
-        state.save()
-    }
+/// The parts Linux lacks, as host-check.sh names them.
+fn missing(prepared: bool) -> Result<Vec<String>, String> {
+    let kind = if prepared { " prepared" } else { "" };
+    let text = answer(inside(&format!(
+        "exec bash /opt/jadro-host/host-check.sh{kind}"
+    )))
+    .map_err(|e| format!("Linux didn't start: {e}"))?;
+    Ok(text.lines().map(|l| l.trim().to_owned()).collect())
 }
 
 /// Reads what `check_windows` asked for: build, bits, hypervisor, virtualisation, free GB.
-pub fn check(text: &str) -> Result<(), String> {
+/// Without room only what is there already can run.
+pub fn check(text: &str, installed: bool) -> Result<(), String> {
     let parts: Vec<&str> = text.split_whitespace().collect();
     let [build, bits, hypervisor, virtualisation, free] = parts[..] else {
         return Err("Couldn't look at this Windows".into());
@@ -476,7 +621,7 @@ pub fn check(text: &str) -> Result<(), String> {
     if hypervisor != "True" && virtualisation != "True" {
         return Err("Virtualisation is off. Turn it on in the PC's BIOS (often called SVM or Intel VT-x), then try again".into());
     }
-    if free.parse::<u64>().unwrap_or(0) < 60 {
+    if !installed && free.parse::<u64>().unwrap_or(0) < 60 {
         return Err(format!(
             "ARK needs about 60 GB, and this drive has {free} GB free"
         ));
@@ -484,8 +629,14 @@ pub fn check(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn no_virtual_machine(text: &str) -> bool {
+    ["0x80370102", "0x80370114", "HCS_E_"]
+        .iter()
+        .any(|code| text.contains(code))
+}
+
 fn explain_import(text: &str) -> String {
-    if text.contains("0x80370102") || text.contains("0x80370114") {
+    if no_virtual_machine(text) {
         "Virtualisation is off. Turn it on in the PC's BIOS (often called SVM or Intel VT-x), then try again".into()
     } else {
         format!("Linux couldn't be installed: {text}")
@@ -591,8 +742,8 @@ pub struct Status {
 }
 
 pub fn status() -> Option<Status> {
-    let (good, text) = output(inside("exec bash /opt/jadro-host/host-status.sh"));
-    good.then(|| serde_json::from_str(&text).ok()).flatten()
+    let text = answer(inside("exec bash /opt/jadro-host/host-status.sh")).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 /// Saves every map, then shuts Linux down.
@@ -625,23 +776,23 @@ mod tests {
     #[test]
     fn checks_the_pc() {
         assert_eq!(
-            check("22631 64 True  120"),
+            check("22631 64 True  120", false),
             Err("Couldn't look at this Windows".into())
         );
-        assert!(check("22631 64 True False 120").is_ok());
-        assert!(check("22631 64 False True 120").is_ok());
+        assert!(check("22631 64 True False 120", false).is_ok());
+        assert!(check("22631 64 False True 120", false).is_ok());
         assert!(
-            check("22631 64 False False 120")
+            check("22631 64 False False 120", false)
                 .unwrap_err()
                 .contains("BIOS")
         );
         assert!(
-            check("17763 64 True True 120")
+            check("17763 64 True True 120", false)
                 .unwrap_err()
                 .contains("too old")
         );
         assert!(
-            check("22631 64 True True 20")
+            check("22631 64 True True 20", false)
                 .unwrap_err()
                 .contains("20 GB free")
         );
@@ -666,8 +817,8 @@ mod tests {
 
     #[test]
     fn follows_the_setup() {
-        assert_eq!(step_of("== Joining the private network"), Some(4));
-        assert_eq!(step_of("== Docker (rootless)"), Some(5));
+        assert_eq!(step_of("== Joining the private network"), Some(5));
+        assert_eq!(step_of("== Docker (rootless)"), Some(4));
         assert_eq!(step_of("== Ready"), None);
         assert_eq!(step_of("Rootless Docker 29"), None);
         // Every heading the scripts print is known, so the window never stands still.
@@ -675,7 +826,10 @@ mod tests {
             for line in String::from_utf8_lossy(script).lines() {
                 if let Some(name) = line.trim().strip_prefix("echo \"== ") {
                     let line = format!("== {}", name.trim_end_matches('"'));
-                    assert!(step_of(&line).is_some() || line == "== Ready", "{line}");
+                    assert!(
+                        step_of(&line).is_some() || ["== Ready", "== Prepared"].contains(&&*line),
+                        "{line}"
+                    );
                 }
             }
         }
@@ -694,5 +848,148 @@ mod tests {
         for (name, data) in FILES.iter().filter(|(n, _)| !n.ends_with("agent")) {
             assert!(!data.contains(&b'\r'), "{name}");
         }
+    }
+
+    /// Plays Windows with small scripts for its commands: from a PC with nothing on it to one that
+    /// hosts, then one that lost parts again.
+    #[cfg(unix)]
+    #[test]
+    fn gets_whatever_is_missing() {
+        use std::{io::Write as _, net::TcpListener, os::unix::fs::PermissionsExt, sync::mpsc};
+        let root = std::env::temp_dir().join(format!("jadro-host-{}", std::process::id()));
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let script = |name: &str, text: &str| {
+            let path = bin.join(name);
+            fs::write(&path, format!("#!/bin/bash\nR={}\n{text}", root.display())).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        script(
+            "powershell.exe",
+            r#"case "$*" in *NetAdapter*) echo Up;; *RunAs*) echo asked >> $R/log; [ -e $R/needs-restart ] || touch $R/wsl;; *) echo "22631 64 True False $(cat $R/free)";; esac"#,
+        );
+        script("reg.exe", r#"echo "reg $*" >> $R/log"#);
+        script(
+            "wsl.exe",
+            r#"echo "wsl: a warning about a proxy" >&2
+[ -e $R/wsl ] || exit 1
+case "$1" in
+--status|--version) exit 0;;
+--list) cat $R/distros 2>/dev/null; exit 0;;
+--import) echo import >> $R/log; [ "$(cat "$4")" = "a small linux" ] || exit 1; echo JadroHost >> $R/distros; exit 0;;
+--terminate|--shutdown) echo "$1" >> $R/log; exit 0;;
+esac
+s="${@: -1}"
+case "$s" in
+"cat /etc/wsl.conf"*) cat $R/wsl.conf 2>/dev/null; exit 0;;
+*"cat > /etc/wsl.conf") cat > $R/wsl.conf;;
+*"cat > /root/jadro-invite.json") cat > $R/invite;;
+*"cat > "*) cat > /dev/null;;
+*host-check.sh*) cat $R/missing;;
+*host-setup.sh*) a=${s#*setup.sh}; echo setup ${a%2>&1} >> $R/log; echo "== Docker (rootless)"; : > $R/missing;;
+esac"#,
+        );
+        let good = "a small linux";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut images = 0;
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let body = if line.contains("SHA256SUMS") {
+                    format!("{} *{IMAGE}\n", hex(&Sha256::digest(good)))
+                } else {
+                    images += 1;
+                    if images == 1 {
+                        "damaged".into()
+                    } else {
+                        good.to_owned()
+                    }
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        // No other test reads these.
+        unsafe {
+            std::env::set_var("PATH", path);
+            std::env::set_var("LOCALAPPDATA", &root);
+            std::env::set_var("USERPROFILE", &root);
+            std::env::set_var("JADRO_TEST_IMAGES", format!("http://127.0.0.1:{port}"));
+        }
+        let put = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
+        let log = || {
+            let text = fs::read_to_string(root.join("log")).unwrap_or_default();
+            let _ = fs::remove_file(root.join("log"));
+            text.lines().map(str::to_owned).collect::<Vec<_>>()
+        };
+        let last = |work: &dyn Fn(Engine)| {
+            let (tell, hear) = mpsc::channel();
+            work(Engine { tell });
+            hear.iter()
+                .filter(|e| !matches!(e, Event::Line(_) | Event::Part(_)))
+                .last()
+                .unwrap()
+        };
+        put("missing", "Tailscale\nmap runner\n");
+
+        // Too little room is said before anything is downloaded.
+        put("free", "20");
+        assert!(matches!(last(&|e| e.prepare()), Event::Failed(t) if t.contains("20 GB free")));
+        assert!(log().is_empty());
+        // Windows wants a restart; the app opens again after it.
+        put("free", "200");
+        put("needs-restart", "");
+        assert_eq!(last(&|e| e.prepare()), Event::Restart);
+        assert!(log().iter().any(|l| l.contains("RunOnce")));
+        fs::remove_file(root.join("needs-restart")).unwrap();
+        // All of it, although the first download arrives damaged.
+        assert_eq!(last(&|e| e.prepare()), Event::Prepared);
+        assert_eq!(log(), ["asked", "import", "--terminate", "setup prepare"]);
+        // Nothing is missing now, so nothing is done; ARK may have filled the drive meanwhile.
+        put("free", "5");
+        assert_eq!(last(&|e| e.prepare()), Event::Prepared);
+        assert!(log().is_empty());
+        // The invite.
+        let state = State {
+            invite: Some(crate::invite::sample()),
+            memory_gb: 16,
+            ..State::default()
+        };
+        assert_eq!(last(&|e| e.join(state.clone())), Event::Ready);
+        assert_eq!(log(), ["--shutdown", "setup"]);
+        let state = State::load();
+        assert!(state.done && state.invite.is_none() && state.name == "Ola PC");
+        let sent = fs::read_to_string(root.join("invite")).unwrap();
+        assert!(sent.contains("\"games_mb\":15360"));
+        // A start with everything there leaves running maps alone.
+        assert_eq!(last(&|e| e.mend(State::load())), Event::Ready);
+        assert!(log().is_empty());
+        // A part broke, then a newer app.
+        put("missing", "map runner\n");
+        assert_eq!(last(&|e| e.mend(State::load())), Event::Ready);
+        assert_eq!(log(), ["setup repair"]);
+        let mut older = State::load();
+        older.release = "older".into();
+        assert_eq!(last(&|e| e.mend(older.clone())), Event::Ready);
+        assert_eq!(log(), ["setup repair"]);
+        // What only a new invite can mend.
+        put("missing", "invite\n");
+        assert!(
+            matches!(last(&|e| e.mend(State::load())), Event::Failed(t) if t.contains("new invite"))
+        );
+        assert!(log().is_empty());
+        put("distros", "");
+        assert!(matches!(last(&|e| e.mend(State::load())), Event::Failed(t) if t.contains("gone")));
+        assert!(!State::load().done);
+        fs::remove_dir_all(&root).unwrap();
     }
 }

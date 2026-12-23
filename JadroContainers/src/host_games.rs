@@ -5,9 +5,11 @@
 
 use crate::{
     contract::{Call, FileCall, GameSpec, valid_game, valid_name, valid_path},
-    engine::{Engine, finish, no_cli},
+    engine::{Engine, Lines, encode, finish, no_cli},
     host::{Follow, Inner, follow, seconds},
 };
+use http_body_util::BodyExt;
+use hyper::Method;
 use jadro_link::{Fault, Reply, Session};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, net::IpAddr, process::Stdio, time::Duration};
@@ -45,6 +47,8 @@ pub struct Games {
     networks: BTreeMap<String, IpAddr>,
     /// Ports held for ARK maps that are off.
     pub(crate) doors: crate::host_doors::Doors,
+    /// Who plays on servers that say so only in their log.
+    pub(crate) players: std::sync::Arc<crate::host_steam::Watched>,
 }
 
 impl Games {
@@ -74,6 +78,7 @@ impl Games {
             memory_mb,
             networks,
             doors: Default::default(),
+            players: Default::default(),
         }))
     }
 
@@ -82,12 +87,7 @@ impl Games {
     }
 
     /// Minecraft servers and ARK maps share the machine's memory for games.
-    pub(crate) async fn check_memory(
-        &self,
-        engine: &Engine,
-        bytes: u64,
-        besides: &str,
-    ) -> Reply<()> {
+    async fn check_memory(&self, engine: &Engine, bytes: u64, besides: &str) -> Reply<()> {
         // Only running servers hold memory; every start checks there is room.
         let mut all = rows(engine).await?;
         all.extend(crate::host_ark::rows(engine).await?);
@@ -105,6 +105,17 @@ impl Games {
         Ok(())
     }
 
+    /// Whether it can ever run here. Making a server or map takes no memory, only starting it does.
+    pub(crate) fn check_size(&self, memory_mb: u64) -> Reply<()> {
+        if memory_mb > self.memory_mb {
+            return Err(Fault::invalid(format!(
+                "This machine gives games {} GB of memory in all",
+                self.memory_mb / 1024
+            )));
+        }
+        Ok(())
+    }
+
     /// Before a start: the container's own limit must fit next to what already runs.
     pub(crate) async fn room_to_start(&self, engine: &Engine, name: &str) -> Reply<()> {
         let details = engine.get(&format!("/containers/{name}/json")).await?;
@@ -116,7 +127,7 @@ impl Games {
     }
 
     pub fn offer(&self) -> Value {
-        json!({"memory_mb":self.memory_mb,"networks":self.networks})
+        json!({"memory_mb":self.memory_mb,"networks":self.networks,"steam":crate::host_steam::games()})
     }
 
     pub(crate) async fn perform(
@@ -146,6 +157,7 @@ impl Games {
         }
         let id = match &call {
             Call::GameCreate { game } => Some(&game.id),
+            Call::SteamCreate { server } => Some(&server.id),
             Call::GameDelete { id, .. }
             | Call::GamePrepare { id, .. }
             | Call::GameAction { id, .. }
@@ -199,6 +211,17 @@ impl Games {
             Call::GameFiles { id, image, file } => {
                 return files(engine, &id, &image, file, session).await;
             }
+            Call::SteamInstall {
+                game,
+                image,
+                missing,
+            } => crate::host_steam::install(engine, &game, &image, missing).await?,
+            Call::SteamCreate { server } => {
+                crate::host_steam::create(self, engine, &server).await?
+            }
+            Call::Playit { secret, games } => {
+                crate::host_playit::run(engine, secret.as_deref(), &games).await?
+            }
             _ => return Err(Fault::internal()),
         };
         session.send(value.to_string().as_bytes()).await
@@ -224,8 +247,7 @@ impl Games {
             }
             engine.delete(&format!("/containers/{name}")).await?;
         }
-        self.check_memory(engine, game.memory_mb << 20, &name)
-            .await?;
+        self.check_size(game.memory_mb)?;
         let labels = json!({"org.jadro.game": game.id});
         // Rootless Docker forwards every published address to the same address inside its own
         // namespace, so one port can be published on one address only.
@@ -283,7 +305,8 @@ impl Games {
     async fn list(&self, host: &Inner) -> Reply<Value> {
         // Every server is measured at once (stats and a status ping of up to 2 s each), so the
         // list takes as long as the slowest server rather than the sum of all of them.
-        let rows = rows(&host.engine).await?;
+        let (rows, ran_out) = tokio::join!(rows(&host.engine), ran_out(&host.engine));
+        let (rows, ran_out) = (rows?, &ran_out);
         let items = futures_util::future::join_all(rows.iter().map(|row| async move {
             let state = &row["State"];
             let running = state["Status"] == "running";
@@ -301,6 +324,9 @@ impl Games {
                 }
             };
             let status = async {
+                if running && let Some(game) = row["Config"]["Labels"]["org.jadro.steam"].as_str() {
+                    return self.players.look(&host.engine, game, row).await;
+                }
                 match (address, port) {
                     (Some(address), Some(port)) if running => ping(address, port).await,
                     _ => None,
@@ -311,6 +337,7 @@ impl Games {
                 "id": row["Config"]["Labels"]["org.jadro.game"], "container_id": id,
                 "state": state["Status"], "exit_code": state["ExitCode"],
                 "out_of_memory": state["OOMKilled"], "restart_count": row["RestartCount"],
+                "ran_out_at": ran_out.get(id), "steam": row["Config"]["Labels"]["org.jadro.steam"],
                 "started_at": seconds(&state["StartedAt"]), "cpu_percent": cpu,
                 "memory_bytes": memory, "memory_limit_bytes": row["HostConfig"]["Memory"],
                 "status": status,
@@ -333,8 +360,13 @@ fn private(address: IpAddr) -> bool {
     }
 }
 
-fn container(id: &str) -> String {
+pub(crate) fn container(id: &str) -> String {
     format!("jadro-game-{id}")
+}
+
+/// An image whose tools may work on a server's folder.
+fn known(image: &str) -> bool {
+    official(image) || crate::host_ark::official(image)
 }
 
 fn official(image: &str) -> bool {
@@ -343,7 +375,7 @@ fn official(image: &str) -> bool {
         .is_some_and(jadro_common::valid_token)
 }
 
-async fn rows(engine: &Engine) -> Reply<Vec<Value>> {
+pub(crate) async fn rows(engine: &Engine) -> Reply<Vec<Value>> {
     let filters = crate::engine::encode(r#"{"label":["org.jadro.game"]}"#);
     let list = engine
         .get(&format!("/containers/json?all=1&filters={filters}"))
@@ -366,7 +398,7 @@ pub const ONE_NETWORK: &str =
     "A game server listens on one network. Choose your home network or Tailscale";
 
 /// The game's container, only if it really is that.
-async fn find(engine: &Engine, id: &str) -> Reply<Option<Value>> {
+pub(crate) async fn find(engine: &Engine, id: &str) -> Reply<Option<Value>> {
     match engine
         .get(&format!("/containers/{}/json", container(id)))
         .await
@@ -414,11 +446,8 @@ async fn act(engine: &Engine, id: &str, action: &str) -> Reply<Value> {
                 .post(&format!("/containers/{name}/start"), None)
                 .await
         }
-        "stop" => {
-            engine
-                .post(&format!("/containers/{name}/stop?t=90"), None)
-                .await
-        }
+        // Without a time, Docker waits as long as the container was made to need.
+        "stop" => engine.post(&format!("/containers/{name}/stop"), None).await,
         "kill" if details["State"]["Running"] == true => {
             engine
                 .post(&format!("/containers/{name}/stop?t=0"), None)
@@ -434,7 +463,7 @@ async fn delete(engine: &Engine, id: &str, data: bool) -> Reply<Value> {
     if let Some(details) = find(engine, id).await? {
         if details["State"]["Running"] == true {
             engine
-                .post(&format!("/containers/{name}/stop?t=90"), None)
+                .post(&format!("/containers/{name}/stop"), None)
                 .await?;
         }
         engine.delete(&format!("/containers/{name}")).await?;
@@ -443,6 +472,7 @@ async fn delete(engine: &Engine, id: &str, data: bool) -> Reply<Value> {
         Err(fault) if fault.status != 404 => Err(fault),
         _ => Ok(()),
     };
+    crate::host_playit::leave(engine, &name).await;
     gone(engine.delete(&format!("/networks/{name}")).await)?;
     if data {
         for suffix in ["data", "backups"] {
@@ -454,7 +484,7 @@ async fn delete(engine: &Engine, id: &str, data: bool) -> Reply<Value> {
 
 /// Makes the volumes and the network, and hands the volumes to the user the game runs as.
 async fn prepare(engine: &Engine, id: &str, image: &str) -> Reply<Value> {
-    if !official(image) {
+    if !known(image) {
         return Err(Fault::invalid("The game's image is invalid"));
     }
     let name = container(id);
@@ -659,6 +689,17 @@ rm -f "$in.tar"; cp -a --remove-destination "$in/." /data/; rm -rf "$in""#,
                 .map(|p| at(p))
                 .collect::<Option<_>>()?,
         ),
+        FileCall::Pack { paths } => (
+            // The first name is always there, so an empty list never means everything.
+            r#"cd /data; first="$1"; [ -e "$first" ] || exit 44; shift
+for path; do shift; [ ! -e "$path" ] || set -- "$@" "$path"; done; code=0
+tar --warning=no-file-changed -cf - -- "$first" "$@" || code=$?; [ "$code" -le 1 ]"#,
+            paths
+                .iter()
+                .map(|p| (valid_path(p) && !p.is_empty() && !p.starts_with('-')).then(|| p.clone()))
+                .collect::<Option<Vec<_>>>()
+                .filter(|p| !p.is_empty())?,
+        ),
         FileCall::Size { path } => (
             r#"[ -e "$1" ] || exit 44; du -sb -- "$1" | cut -f1"#,
             vec![at(path)?],
@@ -669,7 +710,7 @@ rm -f "$in.tar"; cp -a --remove-destination "$in/." /data/; rm -rf "$in""#,
         ),
         FileCall::Backup { name } => (
             r#"part="/backups/$1.part"; code=0
-tar -C /data --exclude=./.jadro/tmp --warning=no-file-changed -czf "$part" . || code=$?
+tar -C /data --exclude=./.jadro/tmp --exclude=./.jadro/workshop --warning=no-file-changed -czf "$part" . || code=$?
 [ "$code" -le 1 ] || { rm -f -- "$part"; exit 47; }
 gzip -t "$part"; mv -f -- "$part" "/backups/$1.tar.gz"; stat -c %s "/backups/$1.tar.gz""#,
             vec![backup(name)?],
@@ -692,7 +733,7 @@ async fn files(
     file: FileCall,
     session: &mut Session,
 ) -> Reply<()> {
-    if !official(image) {
+    if !known(image) {
         return Err(Fault::invalid("The game's image is invalid"));
     }
     let (body, values) = script(&file).ok_or_else(Fault::missing)?;
@@ -851,9 +892,52 @@ async fn varint(stream: &mut TcpStream) -> Option<u32> {
     None
 }
 
+/// When each server last ran out of memory within a quarter of an hour. Docker starts a server
+/// again at once and forgets why it ended, so its events are asked.
+async fn ran_out(engine: &Engine) -> BTreeMap<String, i64> {
+    let mut found = BTreeMap::new();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let filters = encode(r#"{"type":["container"],"event":["oom"],"label":["org.jadro.game"]}"#);
+    let path = format!("/events?since={}&until={now}&filters={filters}", now - 900);
+    let read = async {
+        let mut body = engine.open(Method::GET, &path, None).await.ok()?;
+        let mut lines = Lines::default();
+        while let Some(Ok(frame)) = body.frame().await {
+            let Ok(data) = frame.into_data() else {
+                continue;
+            };
+            for line in lines.push(&data) {
+                let event: Value = serde_json::from_slice(&line).unwrap_or_default();
+                if let (Some(id), Some(at)) =
+                    (event["Actor"]["ID"].as_str(), event["time"].as_i64())
+                {
+                    found.insert(id.to_owned(), at);
+                }
+            }
+        }
+        Some(())
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(5), read).await;
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_can_have_all_the_memory_for_games_but_no_more() {
+        let games = Games {
+            memory_mb: 12288,
+            networks: Default::default(),
+            doors: Default::default(),
+            players: Default::default(),
+        };
+        assert!(games.check_size(12288).is_ok());
+        assert!(games.check_size(12289).is_err());
+    }
 
     #[test]
     fn addresses_and_paths_are_bounded() {

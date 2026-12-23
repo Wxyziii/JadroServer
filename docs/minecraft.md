@@ -68,20 +68,39 @@ This replaces the host-approved templates above for Java servers: no image has t
 
 | Setting | Where | Meaning |
 | --- | --- | --- |
-| `JADRO_GAMES_MEMORY_MB` | Agent | Turns it on, and is the most memory all game servers get together |
+| `JADRO_GAMES_MEMORY_MB` | Agent | Turns it on, and is the most memory all running game servers get together. One server can be given all of it; whether it is free is checked when the server starts |
 | `JADRO_GAMES_NETWORKS` | Agent | `lan=ADDRESS,tailnet=ADDRESS`: the machine's private addresses to listen on. Public addresses are refused. Without it nobody can join. Each server listens on one of them: rootless Docker forwards every published address to the same address inside its namespace, so a port can be published on one address only |
 | `JADRO_DOCKER_SOCKET` | Agent | The rootless daemon, as in [docker.md](docker.md) |
-| `JADRO_GAMES_ROOT` | Core | A private folder for uploads, modpack archives and the CurseForge key, such as `/var/lib/jadro-core/games` |
+| `JADRO_GAMES_ROOT` | Core | A private folder for uploads, modpack archives, the CurseForge key and playit's keys, such as `/var/lib/jadro-core/games` |
 
 Each server is the container `jadro-game-ID` with its own network, the volume `…-data` and the separate volume `…-backups`, which the game never sees. The image is the official `eclipse-temurin` JRE, resolved to its digest, with the Java version Mojang names for that release. The container runs as UID 65532 with a read-only system, no capabilities, and limits for memory and processes. Files are only touched by short-lived containers that see nothing but that server's volumes.
 
 **Software** comes from Mojang, PaperMC, PurpurMC, FabricMC, MinecraftForge and NeoForged, and is checked against the hash the site publishes. FabricMC publishes none for its launcher, so that download relies on HTTPS. The catalog starts at 1.17 for Vanilla and 1.12.2 for Forge. Bedrock isn't offered here; its templates above still work.
 
-**Joining from the internet.** Jadro opens nothing to the internet. To let anyone join, run a tunnel such as [playit.gg](https://playit.gg) on the host: install its agent, claim it in the browser, and create a Minecraft Java tunnel to the server's home-network address and port (for example `192.168.1.8:25565`). Then enter the address playit.gg gives, such as `name.joinmc.link`, as the server's public address (`public_address` in `PATCH /v1/games/servers/{id}`). Clients show it as the public address next to the home-network one. Anyone who knows it can try to join, so turn on the whitelist or keep online mode on.
+**Joining from the internet.** Jadro opens nothing to the internet. A server can be opened to anyone through [playit.gg](https://playit.gg): an administrator connects a machine once by approving a link there, and Core collects that machine's key itself and keeps it in `playit.json` under `JADRO_GAMES_ROOT`, readable for Core only. For each server with `playit` on, Core then makes one Minecraft Java tunnel named `jadro-ID` and shows its address; it only ever removes tunnels with such names. The Agent runs playit's own program, pinned to a digest, as the container `jadro-playit`: without capabilities, on a read-only file system, with no published port, and joined only to the networks of public servers. The key reaches it through a pipe into its volume, so it is in no argument or environment. A public server needs `online-mode`, which Core also puts back at every start, and gets the whitelist on; the owner can switch the whitelist off afterwards. Players come from playit's container, so the server sees one address for all of them: ban players by name, never with `ban-ip`. A tunnel of one's own still works by entering its address as `public_address`.
+
+The [other games](#playit-for-the-other-games) work the same way, with rules of their own.
+
+### playit for the other games
+
+| Game | Tunnel | playit ports | Needs | Players enter |
+| --- | --- | --- | --- | --- |
+| Terraria | `terraria` | 1 | A password, because players are only known by name | The name and the port |
+| Valheim | `valheim` | 2 | Crossplay off, because its code does the same | The numeric address |
+| Project Zomboid | Custom UDP | 2 | A password, and a start afterwards | The numeric address, with *Use Steam Relay* off |
+| Unturned | `unturned` | 2 | A login token, and a password or only allowed players | The numeric address |
+
+A free playit account has 4 ports. While a server is open, a change that would leave it unprotected is refused. Core looks the numbers up, because these games resolve names badly, and keeps one as long as it stays valid. Zomboid tells players its own port, so before a start the server takes over its public one, also at home, and its tunnel follows. ARK stays on private networks. Checked with a stand-in for playit's service; playing through the real one is an acceptance task.
+
+**Worlds.** An uploaded ZIP holds one world: the shallowest folder with `level.dat`. Core refuses unsafe paths, links, more than 24 GiB unpacked and worlds saved by a newer Minecraft than the server's. Paper and Purpur keep the Nether and the End beside the world; for the others they are moved inside it. The world is unpacked into `.jadro/tmp/world` and takes its place only when it is complete; one that it replaces is in the backup made just before.
+
+**Files.** Everything in the server's folder can be listed, edited, sent, fetched, renamed and deleted, except Jadro's own `.jadro`. While the server runs, the world it plays, `server.properties` and `server.jar` can't be changed. Downloads of folders and worlds need an Agent that knows the `pack` call.
 
 **Starting and stopping.** Stopping sends the game's own `stop`, which saves the world, and waits 90 seconds. `stop` in Jadro's console ends the server for good; `/stop` typed by an operator in the game starts it again, because the container is meant to run. After three crashes within ten minutes Jadro stops trying and says so.
 
-**Mods and modpacks** come from Modrinth, from CurseForge with the owner's key, or from uploaded files. Required dependencies are added, and the wrong loader or version is refused. Modpacks are `.mrpack` files and CurseForge's manifest zips; Quilt packs and CurseForge's separate server packs aren't supported. What the owner changes is kept when a pack is updated, and what can't be kept is listed in `problems`. Paths in archives are checked, links are refused and their unpacked size is limited.
+**Memory.** This holds for every game, ARK included. A server above 92 % of its limit for a minute (96 % for Java, which fills its heap by design) gets a `memory_warning` of kind `high`. One that ran out gets kind `out` with the reason and a suggested limit, and nothing starts it again by itself with the same memory: not Docker, a home map's retries, a schedule, chat or someone joining. A person can. The Agent reads Docker's `oom` events, because Docker restarts a container at once and forgets why it ended; an older Agent only reports it for ARK maps and for servers that ended for good.
+
+**Mods and modpacks** come from Modrinth, from CurseForge with the owner's key, or from uploaded files. Required dependencies are added, and the wrong loader or version is refused. Modpacks are `.mrpack` files and CurseForge's manifest zips; Ready-made server packs work too: ZIP files with a server's folder, without an index. Core finds Minecraft and the loader from the loader's libraries, its installer or the start scripts, installs that loader itself, and leaves out the pack's own loader, scripts, player lists, world and `server.properties`, except that `allow-flight` is taken over. Quilt packs aren't supported. What the owner changes is kept when a pack is updated, and what can't be kept is listed in `problems`. Paths in archives are checked, links are refused and their unpacked size is limited.
 
 **Backups** are kept beside the server on the same machine. While one is made the running server stops writing, then continues. Jadro makes one before updates, modpack changes and restores, keeps the newest 14 automatic ones, and never removes manual ones by itself. They don't protect against a lost disk: add the Docker volumes to the host's own backup for that.
 

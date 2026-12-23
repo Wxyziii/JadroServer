@@ -56,6 +56,10 @@ pub(super) fn router(core: Core) -> Router {
             core.db.clone(),
             jadro_backup::schedule_configured(),
         ))
+        .merge(jadro_backup::restore_routes(
+            core.identity.clone(),
+            core.db.clone(),
+        ))
         .merge(core.identity.clone().routes())
         .merge(jadro_media::routes(core.identity.clone()))
         .merge(jadro_media::download_routes(
@@ -78,6 +82,7 @@ pub(super) fn router(core: Core) -> Router {
                 .unwrap_or_default(),
         )
         .merge(jadro_backup::destination_routes(core.identity.clone()))
+        .merge(jadro_backup::offsite_routes(core.identity.clone()))
         .merge(jadro_backup::routes(
             core.identity.clone(),
             "/var/lib/jadro-backup-status/latest.json".into(),

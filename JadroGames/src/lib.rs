@@ -9,21 +9,32 @@ mod ark_backups;
 mod ark_doors;
 mod ark_ini;
 mod ark_roles;
+mod ark_settings;
 mod ark_setup;
 mod ark_start;
 mod ark_sync;
 mod backups;
 mod configs;
 mod content;
+mod files;
 mod hosts;
+mod memory;
 mod packs;
+mod playit;
 mod routes;
 mod servers;
 mod software;
 mod sources;
+mod steam;
+mod terraria;
 mod transfer;
+mod unturned;
+mod unturned_files;
+mod valheim;
 mod watch;
 mod web;
+mod zomboid;
+mod zomboid_files;
 
 use jadro_identity::Identity;
 use jadro_link::{Fault, Hub, Jobs, Reply};
@@ -41,7 +52,11 @@ pub use routes::routes as minecraft_routes;
 
 /// Every game route.
 pub fn routes<S: Clone + Send + Sync + 'static>(games: Games) -> axum::Router<S> {
-    minecraft_routes(games.clone()).merge(ark::routes(games))
+    minecraft_routes(games.clone())
+        .merge(ark::routes(games))
+        // Configuration files may have 1 MiB, and chunks of uploads 4 MiB. Without this, Core's own
+        // 8 KiB would hold.
+        .layer(axum::extract::DefaultBodyLimit::max(8 << 20))
 }
 
 #[derive(Clone)]
@@ -63,6 +78,12 @@ pub struct Inner {
     writing: tokio::sync::Mutex<()>,
     /// Held while an ARK map's configuration is read, changed and stored.
     configuring: tokio::sync::Mutex<()>,
+    playit: Mutex<playit::Live>,
+    playit_poke: tokio::sync::Notify,
+    /// Held while a machine's copy of a Steam game changes or a server starts from it.
+    steam: tokio::sync::Mutex<()>,
+    /// Servers whose new mods are being looked into.
+    learning: Mutex<std::collections::BTreeSet<String>>,
     /// Held while an ARK map gets its ports.
     adding: tokio::sync::Mutex<()>,
     events: broadcast::Sender<Value>,
@@ -106,13 +127,25 @@ pub struct Doc {
     pub wanted: bool,
     pub crashed: bool,
     pub detail: Option<String>,
+    /// The limit it had when it last ran out of memory, until it starts again.
+    pub out_of_memory_mb: Option<u64>,
     /// Settings for server.properties that apply at the next start.
     pub pending: BTreeMap<String, String>,
     pub schedules: Vec<backups::Schedule>,
     pub pack: Option<packs::Pack>,
-    /// Where people on the internet join, such as a playit.gg tunnel to this server's port.
-    /// Jadro only shows it; the tunnel is set up outside Jadro.
+    /// Where people on the internet join: the address playit gave it, or one its owner entered for
+    /// a tunnel that was set up outside Jadro.
     pub public_address: Option<String>,
+    /// Anyone on the internet can join through playit.
+    pub playit: bool,
+    /// Its tunnel there.
+    pub tunnel: Option<String>,
+    pub valheim: Option<valheim::Valheim>,
+    pub zomboid: Option<zomboid::Zomboid>,
+    pub terraria: Option<terraria::Terraria>,
+    pub unturned: Option<unturned::Unturned>,
+    /// When the machine's copy of a game from Steam was last compared with Steam.
+    pub steam_checked: i64,
 }
 
 impl Game {
@@ -175,6 +208,10 @@ impl Games {
             live: Mutex::default(),
             ark: Mutex::default(),
             configuring: tokio::sync::Mutex::default(),
+            playit: Mutex::default(),
+            playit_poke: tokio::sync::Notify::new(),
+            steam: tokio::sync::Mutex::default(),
+            learning: Mutex::default(),
             adding: tokio::sync::Mutex::default(),
             busy: Mutex::default(),
             newest: Mutex::default(),
@@ -189,6 +226,7 @@ impl Games {
         tokio::spawn(games.clone().keep_worlds());
         tokio::spawn(games.clone().keep_versions());
         tokio::spawn(games.clone().keep_schedules());
+        tokio::spawn(games.clone().keep_playit());
         Ok(Some(games))
     }
 

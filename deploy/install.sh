@@ -26,6 +26,7 @@ done
 install -d -m 0755 /opt/jadro/tools
 install -m 0755 "$script_dir/backup.sh" /opt/jadro/tools/backup
 install -m 0755 "$script_dir/backup-inventory.py" /opt/jadro/tools/backup-inventory.py
+install -m 0755 "$script_dir/backup-offsite.sh" /opt/jadro/tools/backup-offsite
 install -m 0755 "$script_dir/smart-collect.py" /opt/jadro/tools/smart-collect.py
 install -m 0644 "$script_dir/jadro-smart.service" "$script_dir/jadro-smart.timer" /etc/systemd/system/
 install -m 0644 "$script_dir/jadro-backup.service" "$script_dir/jadro-backup.timer" /etc/systemd/system/

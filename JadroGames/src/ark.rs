@@ -85,6 +85,10 @@ pub struct ClusterDoc {
     pub per_machine: u32,
     /// Workshop mods of every map, in load order.
     pub mods: Vec<u64>,
+    /// Game settings of every map that has no exception for them.
+    pub rules: std::collections::BTreeMap<String, String>,
+    /// Other lines from uploaded files and presets, with their file. Each map gets them once.
+    pub extra: std::collections::BTreeMap<String, (usize, Vec<String>)>,
     /// Joining a map that is off doesn't start it.
     pub no_wake: bool,
 }
@@ -109,7 +113,15 @@ pub struct MapDoc {
     pub wanted: bool,
     pub crashed: bool,
     pub detail: Option<String>,
+    /// The limit it had when it last ran out of memory, until it starts again.
+    pub out_of_memory_mb: Option<u64>,
     pub role: Role,
+    /// The cluster's settings this map has its own value for.
+    pub own: std::collections::BTreeSet<String>,
+    /// The cluster's settings that are in this map's files.
+    pub applied: std::collections::BTreeSet<String>,
+    /// It has the cluster's extra lines.
+    pub given: bool,
     pub keep: Option<Keep>,
     /// Closes once nobody has been on it for a few minutes: another map took its place.
     pub leaving: bool,
@@ -165,6 +177,7 @@ pub struct Live {
     pub(crate) woken: HashMap<String, Instant>,
     /// Since when nobody has been on a map.
     empty: HashMap<String, Instant>,
+    pressure: HashMap<String, crate::memory::Pressure>,
     /// How often a Home map was started again by itself, and when last.
     tries: HashMap<String, (u32, Instant)>,
     /// Each cluster's files as they were when last the same on every machine.
@@ -289,11 +302,15 @@ impl Games {
         .await?;
         Ok(rows
             .into_iter()
-            .map(|(id, name, revision, doc)| Cluster {
-                id,
-                name,
-                revision,
-                doc: serde_json::from_str(&doc).unwrap_or_default(),
+            .map(|(id, name, revision, doc)| {
+                let mut doc = serde_json::from_str(&doc).unwrap_or_default();
+                crate::ark_setup::adopt(&mut doc);
+                Cluster {
+                    id,
+                    name,
+                    revision,
+                    doc,
+                }
             })
             .collect())
     }
@@ -588,6 +605,7 @@ impl Games {
                 lock(&self.ark).busy.insert(id.to_owned(), "starting");
                 self.ark_changed(id);
             }
+            self.settle_map(&map, &cluster).await?;
             self.ask_ark::<Value>(
                 &map.machine,
                 Call::ArkCreate {
@@ -617,6 +635,9 @@ impl Games {
             m.doc.leaving = false;
             m.doc.woken = false;
             m.doc.detail = detail;
+            if started {
+                m.doc.out_of_memory_mb = None;
+            }
         })
         .await?;
         self.look_ark(&map.machine).await;
@@ -663,7 +684,29 @@ impl Games {
             .await
             .map(drop);
         self.look_ark(&map.machine).await;
+        if !kill && self.map_ran_out(id) {
+            self.note_map_ran_out(&map, true).await;
+        }
         result
+    }
+
+    fn map_ran_out(&self, id: &str) -> bool {
+        let live = lock(&self.ark);
+        live.rows.get(id).is_some_and(crate::memory::ended_so)
+    }
+
+    async fn note_map_ran_out(&self, map: &Map, stopping: bool) {
+        let most = self.most_memory(&map.machine).await.min(32768);
+        let limit = map.doc.memory_mb;
+        tracing::warn!(map = %map.id, limit_mb = limit, stopping, "a map ran out of memory");
+        let _ = self
+            .change_map(&map.id, |m| {
+                m.doc.crashed = true;
+                m.doc.out_of_memory_mb = Some(limit);
+                m.doc.detail = Some(crate::memory::ran_out(limit, most, stopping));
+            })
+            .await;
+        self.ark_changed(&map.id);
     }
 
     pub(crate) async fn rcon(&self, map: &Map, command: &str) -> Reply<String> {
@@ -695,19 +738,31 @@ impl Games {
         let Ok(rows) = self.ask_ark::<Vec<Value>>(machine, Call::Arks, 30).await else {
             return;
         };
-        let mut live = lock(&self.ark);
-        live.seen.insert(machine.to_owned());
-        for row in rows {
-            if let Some(id) = row["id"].as_str() {
-                live.rows.insert(id.to_owned(), row);
+        let mut changed = Vec::new();
+        {
+            let mut live = lock(&self.ark);
+            live.seen.insert(machine.to_owned());
+            for row in rows {
+                if let Some(id) = row["id"].as_str().map(str::to_owned) {
+                    let (used, limit) = (&row["memory_bytes"], &row["memory_limit_bytes"]);
+                    let pressure = live.pressure.entry(id.clone()).or_default();
+                    if pressure.note(used.as_u64(), limit.as_u64(), false) {
+                        changed.push(id.clone());
+                    }
+                    live.rows.insert(id, row);
+                }
             }
+        }
+        for id in changed {
+            self.ark_changed(&id);
         }
     }
 
     pub(crate) async fn describe_map(&self, map: &Map, offers: &BTreeMapOffers) -> Value {
-        let (row, players, doing) = {
+        let (high, row, players, doing) = {
             let live = lock(&self.ark);
             (
+                live.pressure.get(&map.id).is_some_and(|p| p.high),
                 live.rows.get(&map.id).cloned().unwrap_or(Value::Null),
                 live.players.get(&map.id).map(Vec::len),
                 live.busy.get(&map.id).copied(),
@@ -739,6 +794,14 @@ impl Games {
             "id": map.id, "game": "ark", "cluster_id": map.cluster, "machine_id": map.machine,
             "name": map.name, "map": map.doc.map, "map_title": title(&map.doc.map), "revision": map.revision,
             "state": state, "detail": map.doc.detail, "can_manage": true,
+            "memory_warning": crate::memory::warning(
+                map.doc.out_of_memory_mb.filter(|_| !running),
+                map.doc.detail.as_deref(),
+                high && running,
+                row["memory_bytes"].as_u64(),
+                map.doc.memory_mb,
+                offers.get(&map.machine).map_or(0, |o| o.memory_mb.min(32768)),
+            ),
             "memory_limit_bytes": map.doc.memory_mb << 20, "memory_bytes": row["memory_bytes"],
             "cpu_percent": row["cpu_percent"], "max_players": map.doc.max_players,
             "players_online": if running { players.map(|n| n as u64) } else { None },
@@ -759,6 +822,7 @@ impl Games {
             "allowed": cluster.doc.allowed, "admins": cluster.doc.admins,
             "commands": cluster.doc.commands, "join_starts": !cluster.doc.no_wake, "per_machine": cluster.doc.per_machine, "maps": maps,
             "mods": cluster.doc.mods.iter().map(u64::to_string).collect::<Vec<_>>(),
+            "rules": cluster.doc.rules.len(),
         }))
     }
 
@@ -802,7 +866,16 @@ impl Games {
                 let running = self.map_running(map);
                 if map.doc.wanted && !running && !busy && !map.doc.crashed {
                     let seen = lock(&self.ark).rows.contains_key(&map.id);
-                    if seen && map.doc.role == Role::Home && self.start_again(map) {
+                    // Starting it again with the same memory would lose more play the same way.
+                    if self.map_ran_out(&map.id) && map.doc.out_of_memory_mb.is_none() {
+                        self.note_map_ran_out(map, false).await;
+                        continue;
+                    }
+                    if seen
+                        && map.doc.role == Role::Home
+                        && Self::map_starved(map).is_none()
+                        && self.start_again(map)
+                    {
                         continue;
                     }
                     if seen {
@@ -1175,6 +1248,9 @@ impl Games {
         target: &Map,
         from: Option<&Map>,
     ) -> Result<String, String> {
+        if let Some(why) = Self::map_starved(target) {
+            return Err(why);
+        }
         let plainly = |fault: Fault| fault.message;
         let here = from.map_or("", |m| m.id.as_str());
         let near = self.neighbours(&cluster.id, &target.machine, here).await;
@@ -1267,8 +1343,8 @@ impl Drop for MapBusy {
 type Answer = Reply<Json<Value>>;
 
 pub fn routes<S: Clone + Send + Sync + 'static>(games: Games) -> Router<S> {
-    crate::hosts::routes(crate::ark_backups::routes(crate::ark_setup::routes(
-        Router::new(),
+    crate::playit::routes(crate::hosts::routes(crate::ark_backups::routes(
+        crate::ark_setup::routes(Router::new()),
     )))
     .route("/v1/games/ark", get(overview))
     .route("/v1/games/ark/clusters", post(create_cluster))
@@ -1313,7 +1389,7 @@ async fn overview(State(games): State<Games>, headers: HeaderMap) -> Answer {
         machines.push(json!({
             "ports": [first, first + BLOCK - 1],
             "id": id, "installed": doc.installed, "installing": installing, "installed_at": doc.installed_at,
-            "detail": doc.detail, "free_memory_bytes": free << 20, "networks": offer.networks.keys().collect::<Vec<_>>(),
+            "detail": doc.detail, "free_memory_bytes": free << 20, "memory_bytes": offer.memory_mb << 20, "networks": offer.networks.keys().collect::<Vec<_>>(),
         }));
     }
     let maps: Vec<Value> = MAPS
@@ -1383,6 +1459,8 @@ async fn create_cluster(
         commands: draft.commands,
         per_machine: draft.per_machine,
         mods: Vec::new(),
+        rules: std::collections::BTreeMap::new(),
+        extra: std::collections::BTreeMap::new(),
         no_wake: false,
     };
     let id = random(6);
@@ -1749,6 +1827,15 @@ async fn edit_map(
             }
             if let Some(bytes) = edit.memory_bytes {
                 m.doc.memory_mb = bytes >> 20;
+                if m.doc
+                    .out_of_memory_mb
+                    .is_some_and(|had| had < m.doc.memory_mb)
+                {
+                    m.doc.out_of_memory_mb = None;
+                    m.doc.crashed = false;
+                    m.doc.wanted = false;
+                    m.doc.detail = None;
+                }
             }
             if let Some(n) = edit.max_players {
                 m.doc.max_players = n;
@@ -1891,6 +1978,8 @@ async fn act(
             "stop" => me.stop_map(&id, false).await,
             "kill" => me.stop_map(&id, true).await,
             _ => match me.stop_only(&id, false).await {
+                // The map already says why it stays off.
+                Ok(()) if me.map_ran_out(&id) => Ok(()),
                 Ok(()) => me.start_map(&id).await,
                 Err(fault) => Err(fault),
             },

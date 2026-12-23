@@ -9,7 +9,7 @@ use crate::{
 use axum::{
     Json, Router,
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, Path, Query, State, WebSocketUpgrade, ws::Message},
+    extract::{Path, Query, State, WebSocketUpgrade, ws::Message},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
@@ -38,13 +38,61 @@ pub fn routes<S: Clone + Send + Sync + 'static>(games: Games) -> Router<S> {
         .route("/v1/games/packs/search", get(search_packs))
         .route("/v1/games/sources/{source}/key", put(set_key))
         .route("/v1/games/servers", get(servers).post(create))
+        .route(
+            "/v1/games/valheim",
+            get(valheim_options).post(create_valheim),
+        )
+        .route(&at("/valheim"), get(valheim).put(set_valheim))
+        .route(
+            "/v1/games/zomboid",
+            get(zomboid_options).post(create_zomboid),
+        )
+        .route("/v1/games/zomboid/mods/search", get(search_zomboid))
+        .route(&at("/zomboid"), get(zomboid).put(set_zomboid))
+        .route(&at("/zomboid/world"), post(new_zomboid_world))
+        .route(
+            &at("/zomboid/mods"),
+            get(zomboid_mods)
+                .post(add_zomboid_mods)
+                .put(set_zomboid_mods),
+        )
+        .route(
+            "/v1/games/terraria",
+            get(terraria_options).post(create_terraria),
+        )
+        .route(&at("/terraria"), get(terraria).put(set_terraria))
+        .route(&at("/terraria/world"), post(new_terraria_world))
+        .route(
+            "/v1/games/unturned",
+            get(unturned_options).post(create_unturned),
+        )
+        .route("/v1/games/unturned/mods/search", get(search_unturned))
+        .route(&at("/unturned"), get(unturned).put(set_unturned))
+        .route(&at("/unturned/world"), post(new_unturned_world))
+        .route(
+            &at("/unturned/mods"),
+            get(unturned_mods)
+                .post(add_unturned_mods)
+                .put(set_unturned_mods),
+        )
         .route(&at(""), get(server).patch(edit).delete(remove))
         .route(&at("/actions"), post(act))
         .route(&at("/console"), get(console))
         .route(&at("/telemetry"), get(telemetry))
         .route(&at("/players"), get(players).post(add_player))
         .route(&at("/players/{player}/actions"), post(act_on_player))
-        .route(&at("/worlds"), get(worlds))
+        .route(&at("/worlds"), get(worlds).post(bring_world))
+        .route(&at("/worlds/check"), post(check_world))
+        .route(&at("/worlds/{world}"), delete(delete_world))
+        .route(&at("/worlds/{world}/download"), get(download_world))
+        .route(&at("/files"), get(files))
+        .route(&at("/files/text"), get(text).put(save_text))
+        .route(&at("/files/content"), get(download))
+        .route(&at("/files/folder"), post(make_folder))
+        .route(&at("/files/move"), post(move_file))
+        .route(&at("/files/delete"), post(delete_files))
+        .route(&at("/files/upload"), post(place_upload))
+        .route(&at("/files/unpack"), post(unpack_upload))
         .route(&at("/worlds/{world}/activate"), post(activate))
         .route(&at("/properties"), get(properties).patch(set_properties))
         .route(&at("/config"), get(configs))
@@ -78,8 +126,6 @@ pub fn routes<S: Clone + Send + Sync + 'static>(games: Games) -> Router<S> {
         )
         .route(&at("/modpack/changes/{change}"), delete(undo))
         .route(&at("/modpack/export"), get(export))
-        // Configuration files may have 1 MiB, and chunks of uploads 4 MiB.
-        .layer(DefaultBodyLimit::max(8 << 20))
         .with_state(games)
 }
 
@@ -90,6 +136,14 @@ impl Games {
     async fn open(&self, headers: &HeaderMap, id: &str) -> Reply<(String, Game)> {
         let actor = self.admin(headers).await?;
         Ok((actor, self.find(id).await?))
+    }
+    /// For what only Minecraft has.
+    async fn minecraft(&self, headers: &HeaderMap, id: &str) -> Reply<(String, Game)> {
+        let (actor, game) = self.open(headers, id).await?;
+        if game.steam().is_some() {
+            return Err(Fault::missing());
+        }
+        Ok((actor, game))
     }
     pub(crate) async fn record(&self, actor: &str, action: &str, target: &str) -> Reply<()> {
         let mut db = self.jobs.db.acquire().await?;
@@ -154,7 +208,8 @@ async fn catalog(State(games): State<Games>, headers: HeaderMap) -> Answer {
     let mut machines = Vec::new();
     for (id, offer) in games.offers().await? {
         let free = games.free_memory(&id, &offer, "").await?;
-        machines.push(json!({"id":id,"free_memory_bytes":free << 20,"networks":offer.networks.keys().collect::<Vec<_>>()}));
+        let playit = games.playit_connected(&id).await?;
+        machines.push(json!({"id":id,"free_memory_bytes":free << 20,"memory_bytes":offer.memory_mb << 20,"playit":playit,"networks":offer.networks.keys().collect::<Vec<_>>(),"steam":offer.steam}));
     }
     Ok(Json(
         json!({"types":types,"eula_url":"https://aka.ms/MinecraftEULA","machines":machines}),
@@ -272,6 +327,338 @@ async fn create(
         }
     )
 }
+async fn valheim_options(State(games): State<Games>, headers: HeaderMap) -> Answer {
+    games.admin(&headers).await?;
+    Ok(Json(Games::valheim_options()))
+}
+async fn create_valheim(
+    State(games): State<Games>,
+    headers: HeaderMap,
+    Json(draft): Json<crate::valheim::Draft>,
+) -> Started {
+    let actor = games.admin(&headers).await?;
+    let game = games.create_valheim(draft).await?;
+    let (me, id) = (games.clone(), game.id.clone());
+    job!(
+        games,
+        actor,
+        game,
+        "games.create",
+        "installing",
+        0,
+        async move {
+            let result = me.install(&id).await;
+            me.explain(&id, result).await.map(|g| json!({"id":g.id}))
+        }
+    )
+}
+async fn valheim(State(games): State<Games>, Path(id): At<String>, headers: HeaderMap) -> Answer {
+    let (_, game) = games.open(&headers, &id).await?;
+    if !game.is_valheim() {
+        return Err(Fault::missing());
+    }
+    Ok(Json(games.valheim_settings(&game)))
+}
+async fn set_valheim(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<crate::valheim::Change>,
+) -> Answer {
+    let (actor, game) = games.open(&headers, &id).await?;
+    if !game.is_valheim() {
+        return Err(Fault::missing());
+    }
+    let next = games.set_valheim(&game, input).await?;
+    games.record(&actor, "games.settings", &id).await?;
+    Ok(Json(games.valheim_settings(&next)))
+}
+async fn terraria_options(State(games): State<Games>, headers: HeaderMap) -> Answer {
+    games.admin(&headers).await?;
+    Ok(Json(Games::terraria_options()))
+}
+async fn create_terraria(
+    State(games): State<Games>,
+    headers: HeaderMap,
+    Json(draft): Json<crate::terraria::Draft>,
+) -> Started {
+    let actor = games.admin(&headers).await?;
+    let game = games.create_terraria(draft).await?;
+    let (me, id) = (games.clone(), game.id.clone());
+    job!(
+        games,
+        actor,
+        game,
+        "games.create",
+        "installing",
+        0,
+        async move {
+            let result = me.install(&id).await;
+            me.explain(&id, result).await.map(|g| json!({"id":g.id}))
+        }
+    )
+}
+impl Games {
+    async fn a_terraria(&self, headers: &HeaderMap, id: &str) -> Reply<(String, Game)> {
+        let (actor, game) = self.open(headers, id).await?;
+        if !game.is_terraria() {
+            return Err(Fault::missing());
+        }
+        Ok((actor, game))
+    }
+}
+async fn terraria(State(games): State<Games>, Path(id): At<String>, headers: HeaderMap) -> Answer {
+    let (_, game) = games.a_terraria(&headers, &id).await?;
+    Ok(Json(games.terraria_settings(&game)))
+}
+async fn set_terraria(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<crate::terraria::Change>,
+) -> Answer {
+    let (actor, game) = games.a_terraria(&headers, &id).await?;
+    let next = games.set_terraria(&game, input).await?;
+    games.record(&actor, "games.settings", &id).await?;
+    Ok(Json(games.terraria_settings(&next)))
+}
+async fn new_terraria_world(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<crate::terraria::NewWorld>,
+) -> Answer {
+    let (actor, game) = games.a_terraria(&headers, &id).await?;
+    let next = games.new_terraria_world(&game, input).await?;
+    games.record(&actor, "games.world.new", &id).await?;
+    Ok(Json(games.terraria_settings(&next)))
+}
+async fn zomboid_options(State(games): State<Games>, headers: HeaderMap) -> Answer {
+    games.admin(&headers).await?;
+    Ok(Json(Games::zomboid_options()))
+}
+async fn create_zomboid(
+    State(games): State<Games>,
+    headers: HeaderMap,
+    Json(draft): Json<crate::zomboid::Draft>,
+) -> Started {
+    let actor = games.admin(&headers).await?;
+    let game = games.create_zomboid(draft).await?;
+    let (me, id) = (games.clone(), game.id.clone());
+    job!(
+        games,
+        actor,
+        game,
+        "games.create",
+        "installing",
+        0,
+        async move {
+            let result = me.install(&id).await;
+            me.explain(&id, result).await.map(|g| json!({"id":g.id}))
+        }
+    )
+}
+async fn search_zomboid(
+    State(games): State<Games>,
+    headers: HeaderMap,
+    Query(query): Queries,
+) -> Answer {
+    games.admin(&headers).await?;
+    let words = query.get("q").map(|q| q.trim()).unwrap_or_default();
+    let words: String = words.chars().take(100).collect();
+    Ok(Json(json!({"items": games.zomboid_search(&words).await?})))
+}
+impl Games {
+    async fn a_zomboid(&self, headers: &HeaderMap, id: &str) -> Reply<(String, Game)> {
+        let (actor, game) = self.open(headers, id).await?;
+        if !game.is_zomboid() {
+            return Err(Fault::missing());
+        }
+        Ok((actor, game))
+    }
+}
+async fn zomboid(State(games): State<Games>, Path(id): At<String>, headers: HeaderMap) -> Answer {
+    let (_, game) = games.a_zomboid(&headers, &id).await?;
+    Ok(Json(games.zomboid_settings(&game).await?))
+}
+async fn set_zomboid(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<crate::zomboid::Change>,
+) -> Answer {
+    let (actor, game) = games.a_zomboid(&headers, &id).await?;
+    let next = games.set_zomboid(&game, input).await?;
+    games.record(&actor, "games.settings", &id).await?;
+    Ok(Json(games.zomboid_settings(&next).await?))
+}
+#[derive(Deserialize)]
+struct NewWorld {
+    preset: String,
+}
+async fn new_zomboid_world(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<NewWorld>,
+) -> Started {
+    let (actor, game) = games.a_zomboid(&headers, &id).await?;
+    let me = games.clone();
+    job!(
+        games,
+        actor,
+        game,
+        "games.world.new",
+        "saving",
+        2,
+        async move { me.restart_zomboid(&id, &input.preset).await }
+    )
+}
+async fn zomboid_mods(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+) -> Answer {
+    let (_, game) = games.a_zomboid(&headers, &id).await?;
+    Ok(Json(games.zomboid_mods(&game).await?))
+}
+#[derive(Deserialize)]
+struct AddMods {
+    mods: String,
+}
+async fn add_zomboid_mods(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<AddMods>,
+) -> Answer {
+    let (actor, game) = games.a_zomboid(&headers, &id).await?;
+    let next = games.add_zomboid_mods(&game, &input.mods).await?;
+    games.record(&actor, "games.mods", &id).await?;
+    Ok(Json(games.zomboid_mods(&next).await?))
+}
+async fn set_zomboid_mods(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<crate::zomboid::Mods>,
+) -> Answer {
+    let (actor, game) = games.a_zomboid(&headers, &id).await?;
+    let next = games.set_zomboid_mods(&game, input).await?;
+    games.record(&actor, "games.mods", &id).await?;
+    Ok(Json(games.zomboid_mods(&next).await?))
+}
+async fn unturned_options(State(games): State<Games>, headers: HeaderMap) -> Answer {
+    games.admin(&headers).await?;
+    Ok(Json(Games::unturned_options()))
+}
+async fn create_unturned(
+    State(games): State<Games>,
+    headers: HeaderMap,
+    Json(draft): Json<crate::unturned::Draft>,
+) -> Started {
+    let actor = games.admin(&headers).await?;
+    let game = games.create_unturned(draft).await?;
+    let (me, id) = (games.clone(), game.id.clone());
+    job!(
+        games,
+        actor,
+        game,
+        "games.create",
+        "installing",
+        0,
+        async move {
+            let result = me.install(&id).await;
+            me.explain(&id, result).await.map(|g| json!({"id":g.id}))
+        }
+    )
+}
+async fn search_unturned(
+    State(games): State<Games>,
+    headers: HeaderMap,
+    Query(query): Queries,
+) -> Answer {
+    games.admin(&headers).await?;
+    let words = query.get("q").map(|q| q.trim()).unwrap_or_default();
+    let words: String = words.chars().take(100).collect();
+    Ok(Json(json!({"items": games.unturned_search(&words).await?})))
+}
+impl Games {
+    async fn a_unturned(&self, headers: &HeaderMap, id: &str) -> Reply<(String, Game)> {
+        let (actor, game) = self.open(headers, id).await?;
+        if !game.is_unturned() {
+            return Err(Fault::missing());
+        }
+        Ok((actor, game))
+    }
+}
+async fn unturned(State(games): State<Games>, Path(id): At<String>, headers: HeaderMap) -> Answer {
+    let (_, game) = games.a_unturned(&headers, &id).await?;
+    Ok(Json(games.unturned_settings(&game).await?))
+}
+async fn set_unturned(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<crate::unturned::Change>,
+) -> Answer {
+    let (actor, game) = games.a_unturned(&headers, &id).await?;
+    let next = games.set_unturned(&game, input).await?;
+    games.record(&actor, "games.settings", &id).await?;
+    Ok(Json(games.unturned_settings(&next).await?))
+}
+#[derive(Deserialize)]
+struct NewMap {
+    map: String,
+}
+async fn new_unturned_world(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<NewMap>,
+) -> Started {
+    let (actor, game) = games.a_unturned(&headers, &id).await?;
+    let me = games.clone();
+    job!(
+        games,
+        actor,
+        game,
+        "games.world.new",
+        "saving",
+        2,
+        async move { me.restart_unturned(&id, &input.map).await }
+    )
+}
+async fn unturned_mods(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+) -> Answer {
+    let (_, game) = games.a_unturned(&headers, &id).await?;
+    Ok(Json(games.unturned_mods(&game).await?))
+}
+async fn add_unturned_mods(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<AddMods>,
+) -> Answer {
+    let (actor, game) = games.a_unturned(&headers, &id).await?;
+    let next = games.add_unturned_mods(&game, &input.mods).await?;
+    games.record(&actor, "games.mods", &id).await?;
+    Ok(Json(games.unturned_mods(&next).await?))
+}
+async fn set_unturned_mods(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<crate::unturned::Mods>,
+) -> Answer {
+    let (actor, game) = games.a_unturned(&headers, &id).await?;
+    let next = games.set_unturned_mods(&game, input).await?;
+    games.record(&actor, "games.mods", &id).await?;
+    Ok(Json(games.unturned_mods(&next).await?))
+}
 async fn edit(
     State(games): State<Games>,
     Path(id): At<String>,
@@ -361,8 +748,15 @@ async fn act(
         }),
         "restart" => job!(games, actor, game, &kind, "stopping", 2, async move {
             me.halt(&id, "stop").await?;
+            me.check_starved(&id).await?;
             me.start(&id).await
         }),
+        "update" if game.steam().is_some() => {
+            job!(games, actor, game, &kind, "updating", 2, async move {
+                let result = me.update_steam(&id).await;
+                me.explain(&id, result).await
+            })
+        }
         "update" => {
             let version = input
                 .version
@@ -470,14 +864,15 @@ async fn telemetry(
 }
 
 macro_rules! lists {
-    ($($name:ident)*) => {$(
+    ($open:ident: $($name:ident)*) => {$(
         async fn $name(State(games): State<Games>, Path(id): At<String>, headers: HeaderMap, Query(page): Query<Page>) -> Answer {
-            let (_, game) = games.open(&headers, &id).await?;
+            let (_, game) = games.$open(&headers, &id).await?;
             Ok(page.of(games.$name(&game).await?))
         }
     )*};
 }
-lists! { players worlds properties configs backups addons }
+lists! { open: players worlds backups }
+lists! { minecraft: properties configs addons }
 
 #[derive(Deserialize)]
 struct Name {
@@ -489,7 +884,7 @@ async fn add_player(
     headers: HeaderMap,
     Json(Name { name }): Json<Name>,
 ) -> Reply<StatusCode> {
-    let (actor, game) = games.open(&headers, &id).await?;
+    let (actor, game) = games.minecraft(&headers, &id).await?;
     games.add_player(&game, name.trim()).await?;
     games
         .record(
@@ -535,7 +930,7 @@ async fn set_properties(
     headers: HeaderMap,
     Json(input): Json<BTreeMap<String, Value>>,
 ) -> Reply<StatusCode> {
-    let (actor, game) = games.open(&headers, &id).await?;
+    let (actor, game) = games.minecraft(&headers, &id).await?;
     let changes = input.into_iter().map(|(key, value)| match value {
         Value::String(text) => (key, text),
         other => (key, other.to_string()),
@@ -551,9 +946,9 @@ async fn config(
     headers: HeaderMap,
     Query(query): Queries,
 ) -> Answer {
-    let (_, game) = games.open(&headers, &id).await?;
+    let (_, game) = games.minecraft(&headers, &id).await?;
     let path = query.get("path").ok_or_else(Fault::missing)?;
-    Ok(Json(games.config(&game, path).await?))
+    Ok(Json(games.config(&game, path, false).await?))
 }
 #[derive(Deserialize)]
 struct Save {
@@ -567,9 +962,9 @@ async fn save_config(
     headers: HeaderMap,
     Json(input): Json<Save>,
 ) -> Answer {
-    let (actor, game) = games.open(&headers, &id).await?;
+    let (actor, game) = games.minecraft(&headers, &id).await?;
     let saved = games
-        .save_config(&game, &input.path, &input.text, &input.revision)
+        .save_config(&game, &input.path, &input.text, &input.revision, false)
         .await?;
     games
         .record(&actor, "games.config", &format!("{id}: {}", input.path))
@@ -646,7 +1041,7 @@ async fn search(
     headers: HeaderMap,
     Query(query): Queries,
 ) -> Answer {
-    let (_, game) = games.open(&headers, &id).await?;
+    let (_, game) = games.minecraft(&headers, &id).await?;
     let get = |key: &str| query.get(key).map(String::as_str).unwrap_or_default();
     let number = |key: &str, other| get(key).parse().unwrap_or(other);
     let text: String = get("q").chars().take(200).collect();
@@ -667,7 +1062,7 @@ async fn versions(
     Query(query): Queries,
     Query(page): Query<Page>,
 ) -> Answer {
-    let (_, game) = games.open(&headers, &id).await?;
+    let (_, game) = games.minecraft(&headers, &id).await?;
     let get = |key: &str| query.get(key).map(String::as_str).unwrap_or_default();
     Ok(page.of(games
         .addon_versions(&game, get("source"), get("project"), get("kind"))
@@ -679,7 +1074,7 @@ async fn plan(
     headers: HeaderMap,
     Json(choice): Json<Choice>,
 ) -> Answer {
-    let (_, game) = games.open(&headers, &id).await?;
+    let (_, game) = games.minecraft(&headers, &id).await?;
     Ok(Json(games.plan(&game, &choice).await?))
 }
 
@@ -698,7 +1093,7 @@ async fn add(
     headers: HeaderMap,
     Json(choice): Json<Choice>,
 ) -> Started {
-    let (actor, game) = games.open(&headers, &id).await?;
+    let (actor, game) = games.minecraft(&headers, &id).await?;
     installed(&game)?;
     let me = games.clone();
     job!(
@@ -716,7 +1111,7 @@ async fn update_addons(
     Path(id): At<String>,
     headers: HeaderMap,
 ) -> Started {
-    let (actor, game) = games.open(&headers, &id).await?;
+    let (actor, game) = games.minecraft(&headers, &id).await?;
     installed(&game)?;
     let me = games.clone();
     job!(
@@ -741,7 +1136,7 @@ async fn change_addon(
     headers: HeaderMap,
     Json(input): Json<Change>,
 ) -> Started {
-    let (actor, game) = games.open(&headers, &id).await?;
+    let (actor, game) = games.minecraft(&headers, &id).await?;
     let found = games.addon(&game, &addon).await?;
     let me = games.clone();
     job!(
@@ -776,7 +1171,7 @@ async fn remove_addon(
     Path((id, addon)): At<(String, String)>,
     headers: HeaderMap,
 ) -> Started {
-    let (actor, game) = games.open(&headers, &id).await?;
+    let (actor, game) = games.minecraft(&headers, &id).await?;
     let found = games.addon(&game, &addon).await?;
     let me = games.clone();
     job!(
@@ -794,6 +1189,9 @@ async fn remove_addon(
 struct NewUpload {
     path: String,
     size: u64,
+    /// For the server's folder or a world, not as a mod or modpack.
+    #[serde(default)]
+    files: bool,
 }
 async fn upload(
     State(games): State<Games>,
@@ -802,7 +1200,9 @@ async fn upload(
     Json(input): Json<NewUpload>,
 ) -> Answer {
     games.open(&headers, &id).await?;
-    let upload = games.upload_start(&id, &input.path, input.size).await?;
+    let upload = games
+        .upload_start(&id, &input.path, input.size, input.files)
+        .await?;
     games.upload_json(&id, &upload).await
 }
 async fn upload_state(
@@ -867,7 +1267,7 @@ impl Games {
 }
 
 async fn modpack(State(games): State<Games>, Path(id): At<String>, headers: HeaderMap) -> Answer {
-    let (_, game) = games.open(&headers, &id).await?;
+    let (_, game) = games.minecraft(&headers, &id).await?;
     Ok(Json(games.modpack(&game).await?))
 }
 #[derive(Deserialize)]
@@ -886,7 +1286,7 @@ async fn install_pack(
     headers: HeaderMap,
     Json(input): Json<PackChoice>,
 ) -> Started {
-    let (actor, game) = games.open(&headers, &id).await?;
+    let (actor, game) = games.minecraft(&headers, &id).await?;
     if games.running(&game) {
         return Err(Fault::conflict("Stop the server first"));
     }
@@ -911,7 +1311,7 @@ async fn detach(
     Path(id): At<String>,
     headers: HeaderMap,
 ) -> Reply<StatusCode> {
-    let (actor, game) = games.open(&headers, &id).await?;
+    let (actor, game) = games.minecraft(&headers, &id).await?;
     let _busy = games.claim(&id, "changing mods")?;
     games.detach_pack(&game).await?;
     games.record(&actor, "games.modpack.forget", &id).await?;
@@ -922,7 +1322,7 @@ async fn undo(
     Path((id, change)): At<(String, String)>,
     headers: HeaderMap,
 ) -> Started {
-    let (actor, game) = games.open(&headers, &id).await?;
+    let (actor, game) = games.minecraft(&headers, &id).await?;
     let me = games.clone();
     job!(
         games,
@@ -939,24 +1339,50 @@ async fn export(
     Path(id): At<String>,
     headers: HeaderMap,
 ) -> Reply<Response> {
-    let (_, game) = games.open(&headers, &id).await?;
+    let (_, game) = games.minecraft(&headers, &id).await?;
     let _busy = games.claim(&id, "changing mods")?;
     let (scratch, path, name) = games.export_pack(&game).await?;
+    send(scratch, path, &name, "application/x-modrinth-modpack+zip").await
+}
+
+/// A file for the person's Downloads folder.
+async fn send(
+    scratch: crate::web::Scratch,
+    path: std::path::PathBuf,
+    name: &str,
+    kind: &str,
+) -> Reply<Response> {
     let file = tokio::fs::File::open(&path)
         .await
         .map_err(crate::web::disk)?;
     let size = file.metadata().await.map_err(crate::web::disk)?.len();
     // The open file outlives its folder.
     drop(scratch);
+    let plain: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && !matches!(c, '"' | '\\' | '%') || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut exact = String::new();
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            exact.push(byte.into());
+        } else {
+            exact.push_str(&format!("%{byte:02X}"));
+        }
+    }
     let headers = [
-        (
-            header::CONTENT_TYPE,
-            "application/x-modrinth-modpack+zip".to_owned(),
-        ),
+        (header::CONTENT_TYPE, kind.to_owned()),
         (header::CONTENT_LENGTH, size.to_string()),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
         (
             header::CONTENT_DISPOSITION,
-            format!("attachment; filename=\"{name}\""),
+            format!("attachment; filename=\"{plain}\"; filename*=UTF-8''{exact}"),
         ),
     ];
     Ok((
@@ -964,4 +1390,222 @@ async fn export(
         Body::from_stream(tokio_util::io::ReaderStream::new(file)),
     )
         .into_response())
+}
+
+const BINARY: &str = "application/octet-stream";
+
+fn path_of(query: &HashMap<String, String>) -> &str {
+    query.get("path").map(String::as_str).unwrap_or_default()
+}
+async fn files(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Query(query): Queries,
+) -> Answer {
+    let (_, game) = games.open(&headers, &id).await?;
+    let items = games.folder(&game, path_of(&query)).await?;
+    Ok(Json(json!({"items":items,"next_after":null})))
+}
+async fn text(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Query(query): Queries,
+) -> Answer {
+    let (_, game) = games.open(&headers, &id).await?;
+    Ok(Json(games.config(&game, path_of(&query), true).await?))
+}
+async fn save_text(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<Save>,
+) -> Answer {
+    let (actor, game) = games.open(&headers, &id).await?;
+    installed(&game)?;
+    games.may_change(&game, &input.path)?;
+    let saved = games
+        .save_config(&game, &input.path, &input.text, &input.revision, true)
+        .await?;
+    games
+        .record(&actor, "games.file.edit", &format!("{id}: {}", input.path))
+        .await?;
+    Ok(Json(saved))
+}
+async fn download(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Query(query): Queries,
+) -> Reply<Response> {
+    let (actor, game) = games.open(&headers, &id).await?;
+    let path = path_of(&query);
+    let (scratch, file, name) = games.take(&game, path).await?;
+    games
+        .record(&actor, "games.file.download", &format!("{id}: {path}"))
+        .await?;
+    send(scratch, file, &name, BINARY).await
+}
+#[derive(Deserialize)]
+struct Folder {
+    path: String,
+}
+async fn make_folder(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<Folder>,
+) -> Reply<StatusCode> {
+    let (actor, game) = games.open(&headers, &id).await?;
+    installed(&game)?;
+    games.make_folder(&game, &input.path).await?;
+    games
+        .record(
+            &actor,
+            "games.file.folder",
+            &format!("{id}: {}", input.path),
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+#[derive(Deserialize)]
+struct Move {
+    from: String,
+    to: String,
+}
+async fn move_file(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<Move>,
+) -> Reply<StatusCode> {
+    let (actor, game) = games.open(&headers, &id).await?;
+    installed(&game)?;
+    games.move_file(&game, &input.from, &input.to).await?;
+    let what = format!("{id}: {} to {}", input.from, input.to);
+    games.record(&actor, "games.file.move", &what).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+#[derive(Deserialize)]
+struct Delete {
+    paths: Vec<String>,
+}
+async fn delete_files(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<Delete>,
+) -> Reply<StatusCode> {
+    let (actor, game) = games.open(&headers, &id).await?;
+    installed(&game)?;
+    let shown: Vec<_> = input.paths.iter().take(10).cloned().collect();
+    let what = format!("{id}: {} ({})", shown.join(", "), input.paths.len());
+    games.delete_files(&game, input.paths).await?;
+    games.record(&actor, "games.file.delete", &what).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+#[derive(Deserialize)]
+struct Place {
+    upload: String,
+    path: String,
+    #[serde(default)]
+    replace: bool,
+}
+async fn place_upload(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<Place>,
+) -> Reply<StatusCode> {
+    let (actor, game) = games.open(&headers, &id).await?;
+    installed(&game)?;
+    games
+        .place_upload(&game, &input.upload, &input.path, input.replace)
+        .await?;
+    games
+        .record(
+            &actor,
+            "games.file.upload",
+            &format!("{id}: {}", input.path),
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+async fn unpack_upload(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<Place>,
+) -> Started {
+    let (actor, game) = games.open(&headers, &id).await?;
+    installed(&game)?;
+    let me = games.clone();
+    job!(
+        games,
+        actor,
+        game,
+        "games.file.unpack",
+        "saving",
+        20,
+        async move { me.unpack_upload(&game, &input.upload, &input.path).await }
+    )
+}
+async fn check_world(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<crate::files::WorldOrder>,
+) -> Answer {
+    let (_, game) = games.minecraft(&headers, &id).await?;
+    installed(&game)?;
+    Ok(Json(games.check_world(&game, &input.upload).await?))
+}
+async fn bring_world(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<crate::files::WorldOrder>,
+) -> Started {
+    let (actor, game) = games.minecraft(&headers, &id).await?;
+    installed(&game)?;
+    if games.running(&game) {
+        return Err(Fault::conflict("Stop the server first"));
+    }
+    let me = games.clone();
+    job!(
+        games,
+        actor,
+        game,
+        "games.world.upload",
+        "updating",
+        20,
+        async move { me.bring_world(&game, &input).await }
+    )
+}
+async fn download_world(
+    State(games): State<Games>,
+    Path((id, world)): At<(String, String)>,
+    headers: HeaderMap,
+) -> Reply<Response> {
+    let (actor, game) = games.open(&headers, &id).await?;
+    installed(&game)?;
+    let (scratch, file, name) = games.take_world(&game, &world).await?;
+    games
+        .record(&actor, "games.world.download", &format!("{id}: {world}"))
+        .await?;
+    send(scratch, file, &name, "application/zip").await
+}
+async fn delete_world(
+    State(games): State<Games>,
+    Path((id, world)): At<(String, String)>,
+    headers: HeaderMap,
+) -> Reply<StatusCode> {
+    let (actor, game) = games.open(&headers, &id).await?;
+    installed(&game)?;
+    games.delete_world(&game, &world).await?;
+    games
+        .record(&actor, "games.world.delete", &format!("{id}: {world}"))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }

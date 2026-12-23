@@ -161,6 +161,9 @@ impl Inner {
                 | GameCommand { .. }
                 | GameInstall { .. }
                 | GameFiles { .. }
+                | SteamInstall { .. }
+                | SteamCreate { .. }
+                | Playit { .. }
                 | ArkImage
                 | ArkInstall { .. }
                 | ArkMods { .. }
@@ -351,7 +354,10 @@ impl Inner {
             (None, None, [None; 2])
         };
         let labels = &c["Config"]["Labels"];
-        let managed = if labels["org.jadro.game"].is_string() {
+        let managed = if ["org.jadro.game", "org.jadro.playit"]
+            .iter()
+            .any(|l| labels[*l].is_string())
+        {
             Some("games")
         } else if labels["org.jadro.template"].is_string() {
             Some("template")
@@ -408,7 +414,13 @@ impl Inner {
     /// Anything but a game server, which is managed with its world on its own page.
     async fn own(&self, id: &str) -> Reply<Value> {
         let details = self.inspect(id).await?;
-        if details["Config"]["Labels"]["org.jadro.game"].is_string() {
+        let labels = &details["Config"]["Labels"];
+        if labels["org.jadro.playit"].is_string() {
+            return Err(Fault::conflict(
+                "This is playit. Disconnect it in Game Servers instead",
+            ));
+        }
+        if labels["org.jadro.game"].is_string() {
             return Err(Fault::conflict(
                 "This is a game server. Use Game Servers instead",
             ));

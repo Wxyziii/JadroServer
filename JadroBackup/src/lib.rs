@@ -16,13 +16,17 @@ mod destination;
 mod health;
 mod history;
 mod inventory;
+mod restore;
 mod retention;
+mod runs;
 mod schedule;
 use tokio::io::AsyncReadExt;
 
 pub use control::request_routes;
 pub use destination::destination_routes;
+pub use restore::restore_routes;
 pub use retention::retention_routes;
+pub use runs::{Runs, last_runs, offsite_routes};
 pub use schedule::{configured as schedule_configured, routes as schedule_routes};
 
 const MAX_STATUS_BYTES: u64 = 4096;
@@ -43,6 +47,10 @@ enum Phase {
     Database,
     Backup,
     RepositoryCheck,
+    /// Sending the backup to its second place, outside the home.
+    Offsite,
+    /// A disk that belongs in the backup wasn't mounted; everything else was saved.
+    Drive,
     Retention,
     Complete,
 }

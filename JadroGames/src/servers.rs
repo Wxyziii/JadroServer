@@ -38,6 +38,9 @@ pub struct Draft {
     whitelist: bool,
     online_mode: bool,
     networks: Vec<String>,
+    /// Anyone on the internet can join, through playit.
+    #[serde(default)]
+    playit: bool,
     #[serde(default)]
     accept_eula: bool,
 }
@@ -50,6 +53,7 @@ pub struct Edit {
     networks: Option<Vec<String>>,
     /// An empty text removes it.
     public_address: Option<String>,
+    playit: Option<bool>,
 }
 
 /// A host name or IP address with an optional port, as players type it into Minecraft.
@@ -101,6 +105,8 @@ fn public_address(text: &str) -> Value {
 pub struct Offer {
     pub memory_mb: u64,
     pub networks: BTreeMap<String, String>,
+    /// Games from Steam that the machine's Agent knows.
+    pub steam: Vec<String>,
 }
 
 impl Games {
@@ -122,6 +128,7 @@ impl Games {
                     Offer {
                         memory_mb,
                         networks,
+                        steam: serde_json::from_value(offer["steam"].clone()).unwrap_or_default(),
                     },
                 ))
             })
@@ -145,7 +152,7 @@ impl Games {
         Ok(offer.memory_mb.saturating_sub(used + ark))
     }
 
-    /// Memory promised to Minecraft servers and ARK maps on a machine, in MB.
+    /// Memory promised to servers and ARK maps on a machine, in MB.
     pub(crate) async fn free_memory_used(&self, machine: &str) -> Reply<u64> {
         let minecraft: u64 = self
             .load(None, false)
@@ -157,11 +164,27 @@ impl Games {
         Ok(minecraft + self.ark_memory(machine, "").await?)
     }
 
-    async fn check_place(
+    /// A server strangers can reach needs real accounts, or anyone could take any player's name.
+    /// The other games have rules of their own.
+    pub(crate) async fn check_public(&self, machine: &str, doc: &Doc) -> Reply<()> {
+        if let Some(problem) = crate::playit::problem(doc) {
+            return Err(Fault::conflict(problem));
+        }
+        if !doc.online_mode {
+            return Err(Fault::conflict(
+                "Turn on online-mode first. Without real Minecraft accounts, anyone on the internet could join under any player's name",
+            ));
+        }
+        if !self.playit_connected(machine).await? {
+            return Err(Fault::conflict("Connect playit on this machine first"));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn check_place(
         &self,
         machine: &str,
-        id: &str,
-        memory_mb: u64,
+        (memory_mb, least): (u64, u64),
         port: u16,
         networks: &[String],
     ) -> Reply<()> {
@@ -169,13 +192,18 @@ impl Games {
         let offer = offers
             .get(machine)
             .ok_or_else(|| Fault::invalid("This machine doesn't host games"))?;
-        if memory_mb < 1024 {
-            return Err(Fault::invalid("Minecraft needs at least 1 GB of memory"));
+        if memory_mb < least {
+            return Err(Fault::invalid(format!(
+                "The game needs at least {} GB of memory",
+                least / 1024
+            )));
         }
-        if memory_mb > self.free_memory(machine, offer, id).await? {
-            return Err(Fault::invalid(
-                "The machine doesn't have that much memory left for games",
-            ));
+        // What runs right now doesn't matter yet: only a start needs the memory to be free.
+        if memory_mb > offer.memory_mb {
+            return Err(Fault::invalid(format!(
+                "This machine gives games {} GB of memory in all",
+                offer.memory_mb / 1024
+            )));
         }
         if port < 1024 {
             return Err(Fault::invalid("The port must be between 1024 and 65535"));
@@ -245,8 +273,9 @@ impl Games {
             .port
             .unwrap_or_else(|| (25565..26565).find(|p| !used.contains(p)).unwrap_or(25565));
         let memory_mb = draft.memory_bytes >> 20;
-        self.check_place(&draft.machine_id, "", memory_mb, port, &draft.networks)
+        self.check_place(&draft.machine_id, (memory_mb, 1024), port, &draft.networks)
             .await?;
+        let whitelist = draft.whitelist || draft.playit;
         let text = |value: &dyn ToString| value.to_string();
         let pending = [
             ("level-name", world.name.clone()),
@@ -256,8 +285,8 @@ impl Games {
             ("hardcore", text(&world.hardcore)),
             ("max-players", text(&draft.max_players)),
             ("motd", draft.motd.clone()),
-            ("white-list", text(&draft.whitelist)),
-            ("enforce-whitelist", text(&draft.whitelist)),
+            ("white-list", text(&whitelist)),
+            ("enforce-whitelist", text(&whitelist)),
             ("online-mode", text(&draft.online_mode)),
         ];
         let doc = Doc {
@@ -268,7 +297,8 @@ impl Games {
             world: draft.world.name,
             max_players: draft.max_players,
             motd: draft.motd,
-            whitelist: draft.whitelist,
+            whitelist,
+            playit: draft.playit,
             online_mode: draft.online_mode,
             pending: pending
                 .into_iter()
@@ -276,6 +306,9 @@ impl Games {
                 .collect(),
             ..Default::default()
         };
+        if doc.playit {
+            self.check_public(&draft.machine_id, &doc).await?;
+        }
         let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
         let document = serde_json::to_string(&doc).map_err(|_| Fault::internal())?;
         sqlx::query("INSERT INTO games(id,machine_id,name,port,document) VALUES(?,?,?,?,?)")
@@ -287,6 +320,7 @@ impl Games {
             .execute(&self.jobs.db)
             .await
             .map_err(port_taken)?;
+        self.playit_poke.notify_one();
         self.find(&id).await
     }
 
@@ -302,6 +336,9 @@ impl Games {
     /// Downloads the server software and makes the container. The server must be stopped.
     pub(crate) async fn install(&self, id: &str) -> Reply<Game> {
         let game = self.find(id).await?;
+        if game.steam().is_some() {
+            return self.install_steam(id).await;
+        }
         let build = self
             .web
             .build(
@@ -412,6 +449,9 @@ impl Games {
     }
 
     pub(crate) async fn make_container(&self, game: &Game) -> Reply<()> {
+        if game.steam().is_some() {
+            return self.make_steam(game).await;
+        }
         let spec = GameSpec {
             id: game.id.clone(),
             image: game.doc.image.clone(),
@@ -441,6 +481,10 @@ impl Games {
             ("enable-rcon", "false"),
         ] {
             text = set_property(&text, key, value);
+        }
+        if game.doc.playit {
+            // Also when the file was edited by hand.
+            text = set_property(&text, "online-mode", "true");
         }
         if text.as_bytes() != before {
             self.write(game, "server.properties", text.as_bytes())
@@ -485,11 +529,21 @@ impl Games {
                     )));
                 }
             }
-            self.apply_settings(&game).await?;
+            // The game from Steam mustn't change while a server starts from it.
+            let _turn = if game.steam().is_some() {
+                let turn = self.steam.lock().await;
+                game = self.take_public_port(game).await?;
+                self.ready_steam(&game).await?;
+                Some(turn)
+            } else {
+                self.apply_settings(&game).await?;
+                None
+            };
             self.change(id, |g| {
                 g.doc.wanted = true;
                 g.doc.crashed = false;
                 g.doc.detail = None;
+                g.doc.out_of_memory_mb = None;
             })
             .await?;
             lock_crashes(self, id);
@@ -516,7 +570,15 @@ impl Games {
         if !game.doc.installed {
             return Ok(());
         }
-        self.container(&game, action).await
+        self.container(&game, action).await?;
+        let ran_out = action == "stop"
+            && crate::lock(&self.live)
+                .get(id)
+                .is_some_and(|l| crate::memory::ended_so(&l.row));
+        if ran_out {
+            self.note_ran_out(&game, true).await;
+        }
+        Ok(())
     }
 
     /// Moves to another version, or makes sure the same one is installed again.
@@ -586,6 +648,28 @@ impl Games {
                 ));
             }
         };
+        if let (Some(name), Some(rules)) = (name, &game.doc.valheim) {
+            crate::valheim::check_password(&rules.password, name)?;
+        }
+        if game.steam().is_some() && public.is_some() {
+            return Err(Fault::conflict(
+                "Only Minecraft servers can use this for now",
+            ));
+        }
+        let playit = edit.playit.filter(|on| *on != game.doc.playit);
+        if playit == Some(true) {
+            // Minecraft reads the whitelist it needs when it starts, and Zomboid its public port.
+            let at_start = game.steam().is_none() || game.is_zomboid();
+            if at_start && self.running(game) {
+                return Err(Fault::conflict("Stop the server first"));
+            }
+            self.check_public(&game.machine, &game.doc).await?;
+        }
+        if public.is_some() && edit.playit.unwrap_or(game.doc.playit) {
+            return Err(Fault::invalid(
+                "playit decides this server's public address",
+            ));
+        }
         let container =
             edit.memory_bytes.is_some() || edit.port.is_some() || edit.networks.is_some();
         let _busy = self.claim(&game.id, "updating")?;
@@ -599,8 +683,17 @@ impl Games {
             if networks.is_empty() {
                 return Err(Fault::invalid("Choose at least one network"));
             }
-            self.check_place(&game.machine, &game.id, memory_mb, port, &networks)
-                .await?;
+            if let Some(title) = game.steam() {
+                self.check_steam_port(title, &game.machine, &game.id, port)
+                    .await?;
+            }
+            self.check_place(
+                &game.machine,
+                (memory_mb, game.least_memory()),
+                port,
+                &networks,
+            )
+            .await?;
         }
         let next = self
             .change(&game.id, |g| {
@@ -608,15 +701,35 @@ impl Games {
                     g.name = name.into();
                 }
                 g.doc.memory_mb = memory_mb;
+                if g.doc.out_of_memory_mb.is_some_and(|had| had < memory_mb) {
+                    g.doc.out_of_memory_mb = None;
+                    g.doc.crashed = false;
+                    g.doc.detail = None;
+                }
                 g.port = port;
                 g.doc.networks = networks;
                 if let Some(public) = public {
                     g.doc.public_address = public;
                 }
+                if let Some(on) = playit {
+                    g.doc.playit = on;
+                    g.doc.tunnel = None;
+                    g.doc.public_address = None;
+                    if on && g.steam().is_none() {
+                        g.doc.whitelist = true;
+                        for key in ["white-list", "enforce-whitelist"] {
+                            g.doc.pending.insert(key.into(), "true".into());
+                        }
+                    }
+                }
             })
             .await?;
         if container && next.doc.installed {
             self.make_container(&next).await?;
+        }
+        // A tunnel follows its server to another port.
+        if playit.is_some() || (container && next.doc.playit) {
+            self.playit_poke.notify_one();
         }
         Ok(next)
     }
@@ -646,6 +759,8 @@ impl Games {
                 .await?;
         }
         crate::lock(&self.live).remove(&game.id);
+        // Its tunnel goes with it.
+        self.playit_poke.notify_one();
         Ok(())
     }
 
@@ -655,8 +770,7 @@ impl Games {
         let game = removed.into_iter().next().ok_or_else(Fault::missing)?;
         self.check_place(
             &game.machine,
-            id,
-            game.doc.memory_mb,
+            (game.doc.memory_mb, game.least_memory()),
             game.port,
             &game.doc.networks,
         )
@@ -670,6 +784,22 @@ impl Games {
     }
 
     pub(crate) async fn command(&self, game: &Game, text: &str) -> Reply<()> {
+        if game.is_valheim() {
+            return Err(Fault::conflict(
+                "Valheim's server takes no commands. Admins can use them in the game with F5",
+            ));
+        }
+        if game.is_terraria() {
+            crate::terraria::check_command(text)?;
+        }
+        if game.is_unturned() {
+            crate::unturned::check_command(text)?;
+        }
+        self.send_command(game, text).await
+    }
+
+    /// Without checking whether the command does harm.
+    pub(crate) async fn send_command(&self, game: &Game, text: &str) -> Reply<()> {
         let call = Call::GameCommand {
             id: game.id.clone(),
             text: text.into(),
@@ -727,14 +857,50 @@ impl Games {
             .filter(|v| software::compare(v, &game.doc.version).is_gt())
             .cloned();
         let pack = game.doc.pack.as_ref();
+        let valheim = game.doc.valheim.as_ref().map(|v| {
+            let code = if on {
+                row["status"]["code"].clone()
+            } else {
+                Value::Null
+            };
+            json!({"world":game.doc.world,"crossplay":v.crossplay,"join_code":code,
+                "password":v.password})
+        });
+        let zomboid = game
+            .doc
+            .zomboid
+            .as_ref()
+            .map(|z| json!({"password":z.password,"mods":z.mods.len(),"restart":z.restart}));
+        let terraria = game
+            .doc
+            .terraria
+            .as_ref()
+            .map(|t| json!({"world":game.doc.world,"password":t.rules.password}));
+        let unturned = game.doc.unturned.as_ref().map(|u| {
+            let code = if on {
+                row["status"]["code"].clone()
+            } else {
+                Value::Null
+            };
+            json!({"map":u.rules.map,"join_code":code,"password":u.rules.password,
+                "token":!u.token.is_empty(),"mods":u.mods.len(),"restart":u.restart})
+        });
         json!({
             "id":game.id,"revision":game.revision,"name":game.name,"machine_id":game.machine,
-            "game":"minecraft","type":game.doc.kind,"version":game.doc.version,"update_available":update,
+            "game":game.steam().map_or("minecraft", |t| t.id),"valheim":valheim,"zomboid":zomboid,"terraria":terraria,"unturned":unturned,"type":game.doc.kind,"version":game.doc.version,"update_available":update,
             "state":state,"detail":detail,"container_id":row["container_id"],"addresses":addresses,
             "players_online":if state == "running" { row["status"]["online"].clone() } else { Value::Null },
             "max_players":game.doc.max_players,"motd":game.doc.motd,"cpu_percent":number("cpu_percent"),
             "memory_bytes":number("memory_bytes"),"memory_limit_bytes":game.doc.memory_mb << 20,
-            "tps":null,"started_at":number("started_at"),"world_bytes":live.world_bytes,
+            "memory_warning":crate::memory::warning(
+                game.doc.out_of_memory_mb.filter(|_| !on),
+                game.doc.detail.as_deref(),
+                on && live.pressure.high,
+                row["memory_bytes"].as_u64(),
+                game.doc.memory_mb,
+                offers.get(&game.machine).map_or(0, |o| o.memory_mb),
+            ),
+            "playit":self.playit_state(game),"tps":null,"started_at":number("started_at"),"world_bytes":live.world_bytes,
             "last_backup_at":last,"online_mode":game.doc.online_mode,"whitelist":game.doc.whitelist,
             "can_manage":true,"icon":self.web.icon(pack.and_then(|p| p.icon.as_deref())),
         })
@@ -765,6 +931,18 @@ impl Games {
     }
 
     pub(crate) async fn world_size(&self, game: &Game) -> Reply<u64> {
+        if game.is_valheim() {
+            return self.valheim_size(game, &game.doc.world).await;
+        }
+        if game.is_zomboid() {
+            return self.zomboid_size(game).await;
+        }
+        if game.is_terraria() {
+            return self.terraria_size(game).await;
+        }
+        if game.is_unturned() {
+            return self.unturned_size(game).await;
+        }
         let path = game.doc.world.clone();
         let data = self.files(game, FileCall::Size { path }).await?;
         String::from_utf8_lossy(&data)
@@ -777,6 +955,7 @@ impl Games {
 fn lock_crashes(games: &Games, id: &str) {
     if let Some(live) = crate::lock(&games.live).get_mut(id) {
         live.crashes.clear();
+        live.starved = false;
     }
 }
 

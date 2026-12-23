@@ -14,9 +14,15 @@ pub struct Live {
     pub row: Value,
     pub crashes: Vec<Instant>,
     restarts: i64,
+    pub pressure: crate::memory::Pressure,
+    /// It ran out of memory, and Docker has already started it again.
+    pub starved: bool,
+    ran_out_at: Option<i64>,
     pub world_bytes: Option<u64>,
     measured: Option<Instant>,
     sampled: Option<Instant>,
+    /// When a server that doesn't save by itself was last told to.
+    pub kept: Option<Instant>,
     state: &'static str,
     /// Whether saving was turned on again after this process started.
     saving: bool,
@@ -71,7 +77,10 @@ impl Games {
             let games = self.load(None, false).await.unwrap_or_default();
             let kinds: std::collections::BTreeSet<_> =
                 games.into_iter().map(|g| g.doc.kind).collect();
-            for kind in kinds {
+            for kind in kinds
+                .into_iter()
+                .filter(|k| crate::steam::title(k).is_none())
+            {
                 if let Ok(versions) = self.web.games(&kind).await {
                     self.note_newest(&kind, &versions);
                 }
@@ -110,19 +119,32 @@ impl Games {
             .hub
             .ask::<Vec<Value>>(machine, &Call::Games, Duration::from_secs(20));
         let Ok(rows) = answer.await else { return false };
+        let mut changed = Vec::new();
         let mut live = lock(&self.live);
         for row in rows {
             let Some(id) = row["id"].as_str().map(str::to_owned) else {
                 continue;
             };
-            let entry = live.entry(id).or_default();
+            let entry = live.entry(id.clone()).or_default();
+            let ran_out = row["ran_out_at"].as_i64();
             let restarts = row["restart_count"].as_i64().unwrap_or(0);
             // The count starts again when a person starts the server.
             if restarts > entry.restarts && !entry.row.is_null() {
                 entry.crashes.push(Instant::now());
+                entry.starved |= ran_out.is_some() && ran_out != entry.ran_out_at;
             }
+            entry.ran_out_at = ran_out;
             entry.restarts = restarts;
+            let (used, limit) = (&row["memory_bytes"], &row["memory_limit_bytes"]);
+            let java = row["steam"].is_null();
+            if entry.pressure.note(used.as_u64(), limit.as_u64(), java) {
+                changed.push(id);
+            }
             entry.row = row;
+        }
+        drop(live);
+        for id in changed {
+            let _ = self.events.send(json!({"type":"game.changed","id":id}));
         }
         true
     }
@@ -156,12 +178,24 @@ impl Games {
             let _ = self.events.send(json!({"type":kind,"id":game.id}));
         }
         let up = live.row["status"].is_object();
+        if up && game.is_valheim() {
+            self.note_valheim(&game, &live.row["status"]).await;
+        }
+        if up && game.is_zomboid() {
+            self.note_zomboid(&game, &live.row["status"]).await;
+        }
+        if up && game.is_terraria() {
+            self.note_terraria(&game, &live.row["status"]).await;
+        }
+        if up && !busy && game.is_unturned() {
+            self.note_unturned(&game, &live.row["status"]).await;
+        }
         if up && !live.saving && !busy {
             // A backup that was cut off by a restart of Core leaves it turned off.
             if let Some(live) = lock(&self.live).get_mut(&game.id) {
                 live.saving = true;
             }
-            let _ = self.command(&game, "save-on").await;
+            let _ = self.loud(&game).await;
         }
         if up
             && live
@@ -172,8 +206,8 @@ impl Games {
         }
         if !busy && game.doc.wanted && !game.doc.crashed {
             let gone = matches!(live.row["state"].as_str(), Some("exited" | "dead"));
-            if gone || live.crashes.len() >= GIVE_UP {
-                self.give_up(&game, &live.row, gone).await;
+            if gone || live.starved || live.crashes.len() >= GIVE_UP {
+                self.give_up(&game, &live, gone).await;
                 return;
             }
         }
@@ -196,7 +230,7 @@ impl Games {
         }
     }
 
-    async fn give_up(&self, game: &Game, row: &Value, gone: bool) {
+    async fn give_up(&self, game: &Game, live: &Live, gone: bool) {
         let Ok(busy) = self.claim(&game.id, "stopping") else {
             return;
         };
@@ -207,9 +241,13 @@ impl Games {
             };
             let _ = self.ask::<Value>(game, call).await;
         }
-        let detail = if row["out_of_memory"] == true {
-            "It ran out of memory. Give it more, or use fewer mods."
-        } else if gone {
+        if live.starved || crate::memory::ended_so(&live.row) {
+            self.note_ran_out(game, false).await;
+            drop(busy);
+            self.look(&game.machine).await;
+            return;
+        }
+        let detail = if gone {
             "It stopped by itself. The console shows why."
         } else {
             "It stopped by itself several times in a row. The console shows why."
@@ -223,6 +261,30 @@ impl Games {
             .await;
         drop(busy);
         self.look(&game.machine).await;
+    }
+
+    pub(crate) async fn note_ran_out(&self, game: &Game, stopping: bool) {
+        let most = self.most_memory(&game.machine).await;
+        let limit = game.doc.memory_mb;
+        tracing::warn!(game = %game.id, limit_mb = limit, stopping, "a server ran out of memory");
+        let _ = self
+            .change(&game.id, |g| {
+                g.doc.wanted = false;
+                g.doc.crashed = true;
+                g.doc.out_of_memory_mb = Some(limit);
+                g.doc.detail = Some(crate::memory::ran_out(limit, most, stopping));
+            })
+            .await;
+    }
+
+    /// Why a server mustn't be started again as part of other work.
+    pub(crate) async fn check_starved(&self, id: &str) -> jadro_link::Reply<()> {
+        let game = self.find(id).await?;
+        if crate::memory::starved(game.doc.out_of_memory_mb, game.doc.memory_mb) {
+            let detail = game.doc.detail.unwrap_or_default();
+            return Err(jadro_link::Fault::conflict(detail));
+        }
+        Ok(())
     }
 
     async fn sample(&self, game: &Game, row: &Value) {
