@@ -86,6 +86,9 @@ pub struct Draft {
     memory_bytes: u64,
     port: Option<u16>,
     networks: Vec<String>,
+    /// Anyone on the internet can join through playit, on top of the network.
+    #[serde(default)]
+    playit: bool,
     #[serde(default)]
     password: String,
     preset: String,
@@ -382,6 +385,7 @@ impl Games {
             networks: draft.networks,
         };
         let doc = Doc {
+            playit: draft.playit,
             world: "jadro".into(),
             max_players: draft.max_players,
             zomboid: Some(Zomboid {
@@ -457,6 +461,9 @@ impl Games {
         }
         check_password(&change.password)?;
         check_players(change.max_players)?;
+        crate::playit::check_change(game, |doc| {
+            doc.zomboid.get_or_insert_default().password = change.password.clone();
+        })?;
         let _busy = self.claim(&game.id, "saving")?;
         let mut writes = Vec::new();
         for (path, values, lua) in [

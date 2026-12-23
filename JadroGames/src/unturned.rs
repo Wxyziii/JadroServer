@@ -414,6 +414,14 @@ impl Games {
                 "A login token has 32 letters and digits. Make one for the app 304930",
             ));
         }
+        crate::playit::check_change(game, |doc| {
+            let own = doc.unturned.get_or_insert_default();
+            own.rules.password.clone_from(&change.rules.password);
+            own.rules.allowed_only = change.rules.allowed_only;
+            if let Some(token) = &token {
+                own.token.clone_from(token);
+            }
+        })?;
         let mut own = game.doc.unturned.clone().unwrap_or_default();
         let added = bring(&mut own, &change.rules.map)?;
         let _busy = self.claim(&game.id, "saving")?;

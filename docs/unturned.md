@@ -22,3 +22,5 @@ A login token is made by the owner at <https://steamcommunity.com/dev/managegame
 **Worlds.** There is one per map, in `Level/<map>`, and what each player has there is in `Players/<account>/<map>`. Jadro treats both as one world: it can be downloaded, deleted, or started over after a backup. The server doesn't save by itself, so Core sends `Save` every ten minutes.
 
 **What was checked.** The real server 3.26.3.17 ran with the Agent's start script and the files Core writes, took commands for admins, bans and the allowed list, downloaded a Workshop map with the item it requires, saved, and stopped cleanly. The API was checked with a stand-in for the game. Joining, kicking and a login token need a real player and remain acceptance tasks.
+
+**From the internet.** An administrator can open the server through playit; [what that needs](minecraft.md#playit-for-the-other-games).

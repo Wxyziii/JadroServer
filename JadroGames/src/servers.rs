@@ -165,8 +165,12 @@ impl Games {
     }
 
     /// A server strangers can reach needs real accounts, or anyone could take any player's name.
-    async fn check_public(&self, machine: &str, online_mode: bool) -> Reply<()> {
-        if !online_mode {
+    /// The other games have rules of their own.
+    pub(crate) async fn check_public(&self, machine: &str, doc: &Doc) -> Reply<()> {
+        if let Some(problem) = crate::playit::problem(doc) {
+            return Err(Fault::conflict(problem));
+        }
+        if !doc.online_mode {
             return Err(Fault::conflict(
                 "Turn on online-mode first. Without real Minecraft accounts, anyone on the internet could join under any player's name",
             ));
@@ -271,10 +275,6 @@ impl Games {
         let memory_mb = draft.memory_bytes >> 20;
         self.check_place(&draft.machine_id, (memory_mb, 1024), port, &draft.networks)
             .await?;
-        if draft.playit {
-            self.check_public(&draft.machine_id, draft.online_mode)
-                .await?;
-        }
         let whitelist = draft.whitelist || draft.playit;
         let text = |value: &dyn ToString| value.to_string();
         let pending = [
@@ -306,6 +306,9 @@ impl Games {
                 .collect(),
             ..Default::default()
         };
+        if doc.playit {
+            self.check_public(&draft.machine_id, &doc).await?;
+        }
         let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
         let document = serde_json::to_string(&doc).map_err(|_| Fault::internal())?;
         sqlx::query("INSERT INTO games(id,machine_id,name,port,document) VALUES(?,?,?,?,?)")
@@ -529,6 +532,7 @@ impl Games {
             // The game from Steam mustn't change while a server starts from it.
             let _turn = if game.steam().is_some() {
                 let turn = self.steam.lock().await;
+                game = self.take_public_port(game).await?;
                 self.ready_steam(&game).await?;
                 Some(turn)
             } else {
@@ -647,19 +651,19 @@ impl Games {
         if let (Some(name), Some(rules)) = (name, &game.doc.valheim) {
             crate::valheim::check_password(&rules.password, name)?;
         }
-        if game.steam().is_some() && (edit.playit == Some(true) || public.is_some()) {
+        if game.steam().is_some() && public.is_some() {
             return Err(Fault::conflict(
                 "Only Minecraft servers can use this for now",
             ));
         }
         let playit = edit.playit.filter(|on| *on != game.doc.playit);
         if playit == Some(true) {
-            // The whitelist it needs is read when the server starts.
-            if self.running(game) {
+            // Minecraft reads the whitelist it needs when it starts, and Zomboid its public port.
+            let at_start = game.steam().is_none() || game.is_zomboid();
+            if at_start && self.running(game) {
                 return Err(Fault::conflict("Stop the server first"));
             }
-            self.check_public(&game.machine, game.doc.online_mode)
-                .await?;
+            self.check_public(&game.machine, &game.doc).await?;
         }
         if public.is_some() && edit.playit.unwrap_or(game.doc.playit) {
             return Err(Fault::invalid(
@@ -711,7 +715,7 @@ impl Games {
                     g.doc.playit = on;
                     g.doc.tunnel = None;
                     g.doc.public_address = None;
-                    if on {
+                    if on && g.steam().is_none() {
                         g.doc.whitelist = true;
                         for key in ["white-list", "enforce-whitelist"] {
                             g.doc.pending.insert(key.into(), "true".into());
@@ -720,11 +724,12 @@ impl Games {
                 }
             })
             .await?;
-        if playit.is_some() {
-            self.playit_poke.notify_one();
-        }
         if container && next.doc.installed {
             self.make_container(&next).await?;
+        }
+        // A tunnel follows its server to another port.
+        if playit.is_some() || (container && next.doc.playit) {
+            self.playit_poke.notify_one();
         }
         Ok(next)
     }

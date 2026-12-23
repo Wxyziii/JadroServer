@@ -33,14 +33,20 @@ async fn find(engine: &Engine) -> Reply<Option<Value>> {
 }
 
 async fn remove(engine: &Engine) -> Reply<()> {
-    if find(engine).await?.is_some() {
-        gone(
-            engine
-                .delete(&format!("/containers/{NAME}?force=true"))
-                .await,
-        )?;
+    // Docker refuses a second removal while the first still runs, so that is waited for.
+    for _ in 0..20 {
+        if find(engine).await?.is_none() {
+            return Ok(());
+        }
+        let path = format!("/containers/{NAME}?force=true");
+        match gone(engine.delete(&path).await) {
+            Err(fault) if fault.status == 409 => {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            done => return done,
+        }
     }
-    Ok(())
+    Err(Fault::conflict("Docker doesn't finish removing playit"))
 }
 
 /// Takes the agent off a server's network, so that network can be deleted.

@@ -17,3 +17,5 @@ Valheim is the first game that comes from Steam and isn't ARK. Its servers use t
 **Backups.** The game saves every ten minutes and when it stops (Ctrl-C). It can't be asked to pause, so a backup of a running server holds the last complete save.
 
 `python3 scripts/live_games.py` doesn't cover Valheim. The real server was checked by hand with the Agent's own scripts; joining with a real player remains an acceptance task.
+
+**From the internet.** An administrator can open the server through playit; [what that needs](minecraft.md#playit-for-the-other-games).

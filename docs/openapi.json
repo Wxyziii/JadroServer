@@ -10979,7 +10979,7 @@
                   },
                   "playit": {
                     "type": "boolean",
-                    "description": "Whether anyone on the internet can join through playit. Switching it on needs the server stopped, playit connected on its machine and online-mode on; it turns the whitelist on. Switching it off works at any time."
+                    "description": "Whether anyone on the internet can join through playit. Needs playit connected on its machine. Minecraft needs the server stopped and online-mode on, and gets the whitelist on. Terraria and Project Zomboid need a password, Zomboid also the server stopped. Unturned needs a login token, and a password or only allowed players. A Valheim server with crossplay is refused, because its code does the same. Switching it off works at any time."
                   }
                 }
               }
@@ -25085,6 +25085,11 @@
             "items": {
               "type": "string"
             }
+          },
+          "playit": {
+            "type": "boolean",
+            "default": false,
+            "description": "Anyone on the internet can join through playit, on top of the network. Needs a password. Not with crossplay."
           }
         }
       },
@@ -25207,6 +25212,11 @@
           },
           "max_players": {
             "type": "integer"
+          },
+          "playit": {
+            "type": "boolean",
+            "default": false,
+            "description": "Anyone on the internet can join through playit, on top of the network. Needs a password."
           }
         }
       },
@@ -25537,6 +25547,11 @@
           },
           "rules": {
             "$ref": "#/components/schemas/TerrariaRules"
+          },
+          "playit": {
+            "type": "boolean",
+            "default": false,
+            "description": "Anyone on the internet can join through playit, on top of the network. Needs a password."
           }
         }
       },

@@ -79,6 +79,19 @@ Each server is the container `jadro-game-ID` with its own network, the volume `â
 
 **Joining from the internet.** Jadro opens nothing to the internet. A server can be opened to anyone through [playit.gg](https://playit.gg): an administrator connects a machine once by approving a link there, and Core collects that machine's key itself and keeps it in `playit.json` under `JADRO_GAMES_ROOT`, readable for Core only. For each server with `playit` on, Core then makes one Minecraft Java tunnel named `jadro-ID` and shows its address; it only ever removes tunnels with such names. The Agent runs playit's own program, pinned to a digest, as the container `jadro-playit`: without capabilities, on a read-only file system, with no published port, and joined only to the networks of public servers. The key reaches it through a pipe into its volume, so it is in no argument or environment. A public server needs `online-mode`, which Core also puts back at every start, and gets the whitelist on; the owner can switch the whitelist off afterwards. Players come from playit's container, so the server sees one address for all of them: ban players by name, never with `ban-ip`. A tunnel of one's own still works by entering its address as `public_address`.
 
+The [other games](#playit-for-the-other-games) work the same way, with rules of their own.
+
+### playit for the other games
+
+| Game | Tunnel | playit ports | Needs | Players enter |
+| --- | --- | --- | --- | --- |
+| Terraria | `terraria` | 1 | A password, because players are only known by name | The name and the port |
+| Valheim | `valheim` | 2 | Crossplay off, because its code does the same | The numeric address |
+| Project Zomboid | Custom UDP | 2 | A password, and a start afterwards | The numeric address, with *Use Steam Relay* off |
+| Unturned | `unturned` | 2 | A login token, and a password or only allowed players | The numeric address |
+
+A free playit account has 4 ports. While a server is open, a change that would leave it unprotected is refused. Core looks the numbers up, because these games resolve names badly, and keeps one as long as it stays valid. Zomboid tells players its own port, so before a start the server takes over its public one, also at home, and its tunnel follows. ARK stays on private networks. Checked with a stand-in for playit's service; playing through the real one is an acceptance task.
+
 **Worlds.** An uploaded ZIP holds one world: the shallowest folder with `level.dat`. Core refuses unsafe paths, links, more than 24 GiB unpacked and worlds saved by a newer Minecraft than the server's. Paper and Purpur keep the Nether and the End beside the world; for the others they are moved inside it. The world is unpacked into `.jadro/tmp/world` and takes its place only when it is complete; one that it replaces is in the backup made just before.
 
 **Files.** Everything in the server's folder can be listed, edited, sent, fetched, renamed and deleted, except Jadro's own `.jadro`. While the server runs, the world it plays, `server.properties` and `server.jar` can't be changed. Downloads of folders and worlds need an Agent that knows the `pack` call.

@@ -17,3 +17,5 @@ Project Zomboid servers use the installer that [Valheim](valheim.md) brought, an
 **The world** is one, in `Saves/Multiplayer/jadro`. It can be downloaded, and is locked while the server runs. Starting over backs the server up, removes the world and its settings, and takes a new preset; accounts and mods stay.
 
 **What was checked.** The real server 42.23.0 ran with a preset and three mods, took commands for accounts, admins and bans, and stopped with a saved world. The API was checked with a stand-in for the game. Joining, kicking and taking away admin rights need a real player and remain acceptance tasks.
+
+**From the internet.** An administrator can open the server through playit; [what that needs](minecraft.md#playit-for-the-other-games).

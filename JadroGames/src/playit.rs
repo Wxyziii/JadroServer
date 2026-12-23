@@ -5,7 +5,7 @@
 //! when it isn't any more, and has the machine's Agent run playit's own program for exactly those
 //! servers. No port is opened anywhere.
 
-use crate::{Game, Games, lock, web::keep_secret};
+use crate::{Doc, Game, Games, lock, web::keep_secret};
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -22,6 +22,7 @@ use std::{
 };
 
 const NAME: &str = "jadro-";
+const NO_ROOM: &str = "playit asks for Premium for this server. A free account has 4 ports: Minecraft and Terraria use 1, the other games 2";
 /// How long an approval link stays open.
 const PATIENCE: Duration = Duration::from_secs(900);
 /// How long playit may take to show a tunnel that was just made.
@@ -49,6 +50,103 @@ struct Plan {
     keep: Vec<(String, String)>,
     create: Vec<String>,
     delete: Vec<String>,
+}
+
+/// What keeps a server from being opened to strangers, or would once it is open.
+pub(crate) fn problem(doc: &Doc) -> Option<&'static str> {
+    const PASSWORD: &str = "A server that is open to the internet needs a password";
+    if let Some(own) = &doc.valheim {
+        return own
+            .crossplay
+            .then_some("Players join a crossplay server with its code, so it needs no playit");
+    }
+    if let Some(own) = &doc.zomboid {
+        return own.password.is_empty().then_some(PASSWORD);
+    }
+    if let Some(own) = &doc.terraria {
+        return own.rules.password.is_empty().then_some(PASSWORD);
+    }
+    let own = doc.unturned.as_ref()?;
+    if own.token.is_empty() {
+        return Some(
+            "Unturned only lets players join from the internet if the server has a login token. Add one under Game Settings",
+        );
+    }
+    (own.rules.password.is_empty() && !own.rules.allowed_only).then_some(
+        "A server that is open to the internet needs a password, or let in only allowed players",
+    )
+}
+
+/// Whether a server that is open to strangers may be changed this way.
+pub(crate) fn check_change(game: &Game, edit: impl FnOnce(&mut Doc)) -> Reply<()> {
+    if !game.doc.playit {
+        return Ok(());
+    }
+    let mut next = game.doc.clone();
+    edit(&mut next);
+    problem(&next).map_or(Ok(()), |problem| Err(Fault::conflict(problem)))
+}
+
+/// The kind of tunnel a game needs.
+fn ports(game: &Game) -> Value {
+    if game.is_zomboid() {
+        // playit's own Zomboid tunnel is only on its site; it is the same pair of ports.
+        return json!({"type":"custom-udp","details":2});
+    }
+    let kind = game.steam().map_or("minecraft-java", |t| t.id);
+    json!({"type":"tunnel-type","details":kind})
+}
+
+/// Where playit's program finds the server: Docker's name for it, in the network they share.
+fn origin(game: &Game) -> Value {
+    let port = if game.steam().is_some() {
+        game.port
+    } else {
+        25565
+    };
+    json!({"fields":[
+        {"name":"local_ip","value":format!("jadro-game-{}", game.id)},
+        {"name":"local_port","value":port.to_string()},
+    ]})
+}
+
+/// Whether a tunnel still leads to the port the server had before.
+fn astray(tunnel: &Value, game: &Game) -> bool {
+    let port = |config: &Value| {
+        let fields = config["fields"].as_array()?;
+        let field = fields.iter().find(|f| f["name"] == "local_port")?;
+        field["value"].as_str().map(str::to_owned)
+    };
+    port(&tunnel["agent_config"]).is_some_and(|now| Some(now) != port(&origin(game)))
+}
+
+/// These games look names up badly or not at all, so players get the number behind the name. One
+/// of several numbers stays as long as it is valid.
+async fn numeric(text: &str, before: Option<&str>) -> Result<String, String> {
+    let found = tokio::net::lookup_host(text).await;
+    let mut all: Vec<String> = found
+        .into_iter()
+        .flatten()
+        .filter(std::net::SocketAddr::is_ipv4)
+        .map(|a| a.to_string())
+        .collect();
+    all.sort();
+    match before.filter(|b| all.iter().any(|a| a == b)) {
+        Some(before) => Ok(before.to_owned()),
+        None => all
+            .into_iter()
+            .next()
+            .ok_or_else(|| "Jadro is looking up the address".into()),
+    }
+}
+
+pub(crate) fn public_port(doc: &Doc) -> Option<u16> {
+    doc.public_address
+        .as_ref()?
+        .rsplit_once(':')?
+        .1
+        .parse()
+        .ok()
 }
 
 fn tunnels(data: &Value) -> impl Iterator<Item = &Value> {
@@ -97,7 +195,7 @@ fn address(data: &Value, tunnel: &str) -> Result<String, String> {
     if let Some(reason) = row["disabled_reason"].as_str() {
         return Err(match reason {
             "requires-premium" => "playit asks for Premium for this tunnel".into(),
-            "over-port-limit" => "Your playit account has no free tunnels left".into(),
+            "over-port-limit" => NO_ROOM.into(),
             other => format!("playit turned this tunnel off ({other})"),
         });
     }
@@ -118,9 +216,7 @@ fn reason(fault: &Value) -> String {
         "RequiresVerifiedAccount" | "EmailMustBeVerified" | "GuestAccountNotAllowed" => {
             "Confirm your email address on playit.gg first".into()
         }
-        "RequiresPlayitPremium" | "RegionRequiresPlayitPremium" => {
-            "playit asks for Premium for another tunnel".into()
-        }
+        "RequiresPlayitPremium" | "RegionRequiresPlayitPremium" => NO_ROOM.into(),
         "AgentVersionTooOld" => "playit wants a newer version. Update Jadro".into(),
         "InvalidAgentKey" | "NoLongerValid" | "AuthRequired" | "AccountDoesNotExist" => {
             "playit no longer accepts this connection. Disconnect playit and connect it again"
@@ -169,7 +265,18 @@ impl Games {
             return Value::Null;
         }
         let ready = game.doc.public_address.is_some();
-        let note = lock(&self.playit).notes.get(&game.id).cloned();
+        let mut note = lock(&self.playit).notes.get(&game.id).cloned();
+        if note.is_none()
+            && game.is_zomboid()
+            && public_port(&game.doc).is_some_and(|p| p != game.port)
+        {
+            // The game tells players its own port, so it has to be the public one.
+            note = Some(if self.running(game) {
+                "Restart the server, so that it uses its public port".into()
+            } else {
+                "The server takes over its public port when it starts".into()
+            });
+        }
         json!({"state":if ready && note.is_none() { "ready" } else { "waiting" },"detail":note})
     }
 
@@ -210,15 +317,24 @@ impl Games {
                 self.change(id, |g| g.doc.tunnel = Some(tunnel.clone()))
                     .await?;
             }
+            let row = tunnels(&data).find(|t| t["id"] == json!(tunnel));
+            let game = games.iter().find(|g| g.id == *id);
+            if let (Some(row), Some(game)) = (row, game)
+                && astray(row, game)
+            {
+                let body =
+                    json!({"tunnel_id":tunnel,"new_agent_id":null,"new_config":origin(game)});
+                self.playit_call("/v1/tunnels/config", Some(key), &body)
+                    .await?;
+            }
         }
         for id in &todo.create {
+            let Some(game) = games.iter().find(|g| g.id == *id) else {
+                continue;
+            };
             let body = json!({
-                "ports":{"type":"tunnel-type","details":"minecraft-java"},
-                "origin":{"type":"agent","data":{"agent_id":null,"config":{"fields":[
-                    // Docker's name for the server, in the network it shares with playit.
-                    {"name":"local_ip","value":format!("jadro-game-{id}")},
-                    {"name":"local_port","value":"25565"},
-                ]}}},
+                "ports":ports(game),
+                "origin":{"type":"agent","data":{"agent_id":null,"config":origin(game)}},
                 "enabled":true,"alloc":null,"name":format!("{NAME}{id}"),"firewall_id":null,
             });
             match self
@@ -248,7 +364,12 @@ impl Games {
             else {
                 continue;
             };
-            let found = address(&data, tunnel);
+            let mut found = address(&data, tunnel);
+            if game.steam().is_some_and(|t| t.udp)
+                && let Ok(text) = &found
+            {
+                found = numeric(text, game.doc.public_address.as_deref()).await;
+            }
             let note = found.as_ref().err().cloned();
             let before = {
                 let mut live = lock(&self.playit);
@@ -307,6 +428,29 @@ impl Games {
             known["error"] = json!(fault.message);
         }
         !lock(&self.playit).notes.is_empty()
+    }
+
+    /// Before a start: gives Zomboid the public port as its own. The game tells players which port
+    /// to use, and that has to be the one they reach it by.
+    pub(crate) async fn take_public_port(&self, game: Game) -> Reply<Game> {
+        let port = public_port(&game.doc).filter(|p| *p != game.port && *p >= 1024);
+        let (Some(port), Some(title)) = (port, game.steam()) else {
+            return Ok(game);
+        };
+        if !game.is_zomboid() || !game.doc.playit || self.running(&game) {
+            return Ok(game);
+        }
+        if let Err(fault) = self
+            .check_steam_port(title, &game.machine, &game.id, port)
+            .await
+        {
+            tracing::warn!(error = %fault.message, "a server can't take its public port");
+            return Ok(game);
+        }
+        let next = self.change(&game.id, |g| g.port = port).await?;
+        self.make_steam(&next).await?;
+        self.playit_poke.notify_one();
+        Ok(next)
     }
 
     pub(crate) async fn keep_playit(self) {
@@ -515,9 +659,77 @@ mod tests {
     #[test]
     fn addresses_come_only_from_working_tunnels() {
         assert_eq!(address(&data(), "t1").unwrap(), "one.joinmc.link");
-        assert!(address(&data(), "t2").unwrap_err().contains("free tunnels"));
+        assert!(address(&data(), "t2").unwrap_err().contains("4 ports"));
         assert!(address(&data(), "t5").unwrap_err().contains("making"));
         assert!(address(&data(), "t9").unwrap_err().contains("making"));
+    }
+
+    fn game(kind: &str, port: u16) -> Game {
+        Game {
+            id: "a".repeat(12),
+            machine: String::new(),
+            name: String::new(),
+            port,
+            revision: 1,
+            doc: Doc {
+                kind: kind.into(),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn each_game_gets_its_tunnel() {
+        assert_eq!(ports(&game("paper", 25570))["details"], "minecraft-java");
+        assert_eq!(ports(&game("terraria", 7777))["details"], "terraria");
+        assert_eq!(ports(&game("zomboid", 16261))["type"], "custom-udp");
+        assert_eq!(origin(&game("paper", 25570))["fields"][1]["value"], "25565");
+        let own = game("unturned", 27015);
+        let tunnel = json!({"agent_config":origin(&own)});
+        assert!(!astray(&tunnel, &own) && !astray(&json!({}), &own));
+        assert!(astray(&tunnel, &game("unturned", 27017)));
+    }
+
+    #[test]
+    fn strangers_need_a_password() {
+        let mut doc = Doc {
+            terraria: Some(Default::default()),
+            ..Default::default()
+        };
+        assert!(problem(&doc).unwrap().contains("password"));
+        doc.terraria.as_mut().unwrap().rules.password = "deep".into();
+        assert!(problem(&doc).is_none());
+        doc = Doc {
+            unturned: Some(Default::default()),
+            ..Default::default()
+        };
+        assert!(problem(&doc).unwrap().contains("login token"));
+        doc.unturned.as_mut().unwrap().token = "A".repeat(32);
+        assert!(problem(&doc).unwrap().contains("allowed"));
+        doc.unturned.as_mut().unwrap().rules.allowed_only = true;
+        assert!(problem(&doc).is_none());
+        doc = Doc {
+            valheim: Some(crate::valheim::Valheim {
+                crossplay: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(problem(&doc).unwrap().contains("code"));
+    }
+
+    #[tokio::test]
+    async fn an_address_becomes_a_number_and_stays() {
+        assert_eq!(
+            numeric("localhost:41000", None).await.unwrap(),
+            "127.0.0.1:41000"
+        );
+        assert_eq!(
+            numeric("127.0.0.1:41000", Some("9.9.9.9:41000"))
+                .await
+                .unwrap(),
+            "127.0.0.1:41000"
+        );
     }
 
     #[test]

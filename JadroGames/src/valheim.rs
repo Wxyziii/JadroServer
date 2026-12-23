@@ -71,6 +71,9 @@ pub struct Draft {
     memory_bytes: u64,
     port: Option<u16>,
     networks: Vec<String>,
+    /// Anyone on the internet can join through playit, on top of the network.
+    #[serde(default)]
+    playit: bool,
     world: String,
     #[serde(flatten)]
     rules: Rules,
@@ -238,6 +241,7 @@ impl Games {
             networks: draft.networks,
         };
         let doc = Doc {
+            playit: draft.playit,
             world: draft.world,
             // The game's own limit.
             max_players: 10,
@@ -277,6 +281,9 @@ impl Games {
             ));
         }
         change.rules.check(&game.name)?;
+        crate::playit::check_change(game, |doc| {
+            doc.valheim.get_or_insert_default().crossplay = change.rules.crossplay;
+        })?;
         if change.world != game.doc.world {
             if self.running(game) {
                 return Err(Fault::conflict("Stop the server first"));

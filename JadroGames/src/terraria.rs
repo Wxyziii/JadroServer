@@ -155,6 +155,9 @@ pub struct Draft {
     memory_bytes: u64,
     port: Option<u16>,
     networks: Vec<String>,
+    /// Anyone on the internet can join through playit, on top of the network.
+    #[serde(default)]
+    playit: bool,
     world: String,
     #[serde(default)]
     making: Making,
@@ -263,6 +266,7 @@ impl Games {
             networks: draft.networks,
         };
         let doc = Doc {
+            playit: draft.playit,
             world: draft.world,
             max_players: draft.rules.max_players,
             motd: draft.rules.motd.clone(),
@@ -300,6 +304,10 @@ impl Games {
             ));
         }
         change.rules.check()?;
+        crate::playit::check_change(game, |doc| {
+            let rules = &mut doc.terraria.get_or_insert_default().rules;
+            rules.password.clone_from(&change.rules.password);
+        })?;
         self.change(&game.id, |g| {
             g.doc.max_players = change.rules.max_players;
             g.doc.motd = change.rules.motd.clone();

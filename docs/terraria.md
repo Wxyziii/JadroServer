@@ -17,3 +17,5 @@ Terraria's servers use the same switch, networks, containers, files, backups and
 **Stopping and backups.** The game ignores a stop signal and would be killed without saving, so the start script turns it into the console's `exit`, which saves. A backup of a running server first sends `save` and waits until the log says that the world was written.
 
 `python3 scripts/live_games.py` doesn't cover Terraria. The real server was checked by hand with the Agent's own scripts and a small test client that joined; playing with the real game remains an acceptance task.
+
+**From the internet.** An administrator can open the server through playit; [what that needs](minecraft.md#playit-for-the-other-games).

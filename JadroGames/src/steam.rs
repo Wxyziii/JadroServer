@@ -16,7 +16,7 @@ pub struct Title {
     port: u16,
     /// How many a server uses, from its own on.
     ports: u16,
-    udp: bool,
+    pub udp: bool,
     pub least_mb: u64,
 }
 
@@ -133,6 +133,9 @@ impl Games {
             online_mode: true,
             ..doc
         };
+        if doc.playit {
+            self.check_public(&place.machine, &doc).await?;
+        }
         let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
         let document = serde_json::to_string(&doc).map_err(|_| Fault::internal())?;
         sqlx::query("INSERT INTO games(id,machine_id,name,port,document) VALUES(?,?,?,?,?)")
@@ -144,6 +147,7 @@ impl Games {
             .execute(&self.jobs.db)
             .await
             .map_err(port_taken)?;
+        self.playit_poke.notify_one();
         self.find(&id).await
     }
 
