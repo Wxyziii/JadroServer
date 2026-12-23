@@ -1,4 +1,4 @@
-//! What the games from Steam share. A machine has one copy of each game, which all its servers of
+//! What the games from Steam, and Terraria, share. A machine has one copy of each game, which all its servers of
 //! that game run from, so a copy only changes while they are off.
 
 use crate::{Doc, Game, Games, servers::port_taken};
@@ -12,29 +12,52 @@ const STALE: i64 = 12 * 3600;
 pub struct Title {
     pub id: &'static str,
     pub name: &'static str,
-    /// The first port Jadro offers. A server uses its port and the next one.
+    /// The first port Jadro offers.
     port: u16,
+    /// How many a server uses, from its own on.
+    ports: u16,
+    udp: bool,
     pub least_mb: u64,
 }
 
-const TITLES: [Title; 2] = [
+const TITLES: [Title; 3] = [
     Title {
         id: crate::valheim::KIND,
         name: "Valheim",
         port: 2456,
+        ports: 2,
+        udp: true,
         least_mb: 2048,
     },
     Title {
         id: crate::zomboid::KIND,
         name: "Project Zomboid",
         port: 16261,
+        ports: 2,
+        udp: true,
         least_mb: 4096,
+    },
+    Title {
+        id: crate::terraria::KIND,
+        name: "Terraria",
+        port: 7777,
+        ports: 1,
+        udp: false,
+        least_mb: 2048,
     },
 ];
 
 /// The game from Steam that a kind of server plays; Minecraft's kinds have none.
 pub fn title(kind: &str) -> Option<&'static Title> {
     TITLES.iter().find(|t| t.id == kind)
+}
+
+/// Whether `count` ports from `port` on touch those that are used.
+fn taken(used: &[(u16, u16)], port: u16, count: u16) -> bool {
+    used.iter().any(|&(other, n)| {
+        u32::from(port) < u32::from(other) + u32::from(n)
+            && u32::from(other) < u32::from(port) + u32::from(count)
+    })
 }
 
 pub(crate) fn check_name(name: &str) -> Reply<&str> {
@@ -77,16 +100,17 @@ impl Games {
             return Err(Fault::invalid("Choose at least one network"));
         }
         self.offers_steam(&place.machine, title).await?;
-        let used = self.steam_ports(&place.machine, "").await?;
-        let free = |p: &u16| used.iter().all(|u| u.abs_diff(*p) > 1);
+        let used = self.used_ports(&place.machine, "").await?;
+        let free = |p: &u16| !taken(&used, *p, title.ports);
         let port = place.port.unwrap_or_else(|| {
             (title.port..title.port + 1000)
-                .step_by(2)
+                .step_by(title.ports.into())
                 .find(free)
                 .unwrap_or(title.port)
         });
         let memory_mb = place.memory_bytes >> 20;
-        self.check_steam_port(&place.machine, "", port).await?;
+        self.check_steam_port(title, &place.machine, "", port)
+            .await?;
         self.check_place(
             &place.machine,
             (memory_mb, title.least_mb),
@@ -130,24 +154,33 @@ impl Games {
         }
     }
 
-    async fn steam_ports(&self, machine: &str, besides: &str) -> Reply<Vec<u16>> {
+    /// The first port and how many, of every server on the machine besides one.
+    async fn used_ports(&self, machine: &str, besides: &str) -> Reply<Vec<(u16, u16)>> {
         let all = self.load(None, false).await?;
         Ok(all
             .iter()
-            .filter(|g| g.steam().is_some() && g.machine == machine && g.id != besides)
-            .map(|g| g.port)
+            .filter(|g| g.machine == machine && g.id != besides)
+            .map(|g| (g.port, g.steam().map_or(1, |t| t.ports)))
             .collect())
     }
 
-    /// It uses this port and the next one.
-    pub(crate) async fn check_steam_port(&self, machine: &str, id: &str, port: u16) -> Reply<()> {
-        let used = self.steam_ports(machine, id).await?;
-        if used.iter().any(|u| u.abs_diff(port) < 2) {
-            return Err(Fault::conflict(
-                "Another game server uses this port or the one after it",
-            ));
+    pub(crate) async fn check_steam_port(
+        &self,
+        title: &Title,
+        machine: &str,
+        id: &str,
+        port: u16,
+    ) -> Reply<()> {
+        let used = self.used_ports(machine, id).await?;
+        if taken(&used, port, title.ports) {
+            return Err(Fault::conflict(if title.ports == 1 {
+                "Another game server uses this port"
+            } else {
+                "Another game server uses this port or the one after it"
+            }));
         }
-        if port == u16::MAX || (7776..7905).contains(&port) {
+        // ARK's maps only use UDP on the networks.
+        if port > u16::MAX - title.ports || (title.udp && (7776..7905).contains(&port)) {
             return Err(Fault::invalid(
                 "Choose another port. ARK maps use 7777 to 7904",
             ));
@@ -230,6 +263,8 @@ impl Games {
         }
         if game.is_zomboid() {
             self.ready_zomboid(game).await
+        } else if game.is_terraria() {
+            self.ready_terraria(game).await
         } else {
             self.ready_valheim(game).await
         }
@@ -275,5 +310,21 @@ impl Games {
             result = result.and(started);
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn servers_share_no_port() {
+        let used = [(2456, 2), (7777, 1)];
+        for (port, count) in [(2455, 2), (2456, 1), (2457, 2), (7777, 1), (7776, 2)] {
+            assert!(taken(&used, port, count), "{port}");
+        }
+        for (port, count) in [(2454, 2), (2458, 2), (7778, 1), (7776, 1)] {
+            assert!(!taken(&used, port, count), "{port}");
+        }
     }
 }

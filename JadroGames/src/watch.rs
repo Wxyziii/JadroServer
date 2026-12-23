@@ -165,6 +165,9 @@ impl Games {
         if up && game.is_zomboid() {
             self.note_zomboid(&game, &live.row["status"]).await;
         }
+        if up && game.is_terraria() {
+            self.note_terraria(&game, &live.row["status"]).await;
+        }
         if up && !live.saving && !busy {
             // A backup that was cut off by a restart of Core leaves it turned off.
             if let Some(live) = lock(&self.live).get_mut(&game.id) {

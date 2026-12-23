@@ -370,6 +370,8 @@ impl Games {
         if game.steam().is_some() {
             let used = if game.is_zomboid() {
                 crate::zomboid::played(path)
+            } else if game.is_terraria() {
+                crate::terraria::played(&game.doc.world, path)
             } else {
                 crate::valheim::played(&game.doc.world, path)
             };
@@ -662,6 +664,9 @@ impl Games {
         if game.is_zomboid() {
             return self.take_zomboid_world(game).await;
         }
+        if game.is_terraria() {
+            return self.take_terraria_world(game, name).await;
+        }
         if !world_folder(name) || self.entry(game, name).await?.is_none_or(|e| !e.folder) {
             return Err(Fault::missing());
         }
@@ -787,6 +792,9 @@ impl Games {
     pub(crate) async fn delete_world(&self, game: &Game, name: &str) -> Reply<()> {
         if game.is_valheim() {
             return self.delete_valheim_world(game, name).await;
+        }
+        if game.is_terraria() {
+            return self.delete_terraria_world(game, name).await;
         }
         if game.is_zomboid() {
             return Err(Fault::missing());

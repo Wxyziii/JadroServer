@@ -56,6 +56,12 @@ pub fn routes<S: Clone + Send + Sync + 'static>(games: Games) -> Router<S> {
                 .post(add_zomboid_mods)
                 .put(set_zomboid_mods),
         )
+        .route(
+            "/v1/games/terraria",
+            get(terraria_options).post(create_terraria),
+        )
+        .route(&at("/terraria"), get(terraria).put(set_terraria))
+        .route(&at("/terraria/world"), post(new_terraria_world))
         .route(&at(""), get(server).patch(edit).delete(remove))
         .route(&at("/actions"), post(act))
         .route(&at("/console"), get(console))
@@ -353,6 +359,66 @@ async fn set_valheim(
     let next = games.set_valheim(&game, input).await?;
     games.record(&actor, "games.settings", &id).await?;
     Ok(Json(games.valheim_settings(&next)))
+}
+async fn terraria_options(State(games): State<Games>, headers: HeaderMap) -> Answer {
+    games.admin(&headers).await?;
+    Ok(Json(Games::terraria_options()))
+}
+async fn create_terraria(
+    State(games): State<Games>,
+    headers: HeaderMap,
+    Json(draft): Json<crate::terraria::Draft>,
+) -> Started {
+    let actor = games.admin(&headers).await?;
+    let game = games.create_terraria(draft).await?;
+    let (me, id) = (games.clone(), game.id.clone());
+    job!(
+        games,
+        actor,
+        game,
+        "games.create",
+        "installing",
+        0,
+        async move {
+            let result = me.install(&id).await;
+            me.explain(&id, result).await.map(|g| json!({"id":g.id}))
+        }
+    )
+}
+impl Games {
+    async fn a_terraria(&self, headers: &HeaderMap, id: &str) -> Reply<(String, Game)> {
+        let (actor, game) = self.open(headers, id).await?;
+        if !game.is_terraria() {
+            return Err(Fault::missing());
+        }
+        Ok((actor, game))
+    }
+}
+async fn terraria(State(games): State<Games>, Path(id): At<String>, headers: HeaderMap) -> Answer {
+    let (_, game) = games.a_terraria(&headers, &id).await?;
+    Ok(Json(games.terraria_settings(&game)))
+}
+async fn set_terraria(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<crate::terraria::Change>,
+) -> Answer {
+    let (actor, game) = games.a_terraria(&headers, &id).await?;
+    let next = games.set_terraria(&game, input).await?;
+    games.record(&actor, "games.settings", &id).await?;
+    Ok(Json(games.terraria_settings(&next)))
+}
+async fn new_terraria_world(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<crate::terraria::NewWorld>,
+) -> Answer {
+    let (actor, game) = games.a_terraria(&headers, &id).await?;
+    let next = games.new_terraria_world(&game, input).await?;
+    games.record(&actor, "games.world.new", &id).await?;
+    Ok(Json(games.terraria_settings(&next)))
 }
 async fn zomboid_options(State(games): State<Games>, headers: HeaderMap) -> Answer {
     games.admin(&headers).await?;

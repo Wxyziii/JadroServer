@@ -106,6 +106,10 @@ impl Games {
         // Zomboid can't hold its writing back; it only makes sure everything is written.
         let (save, done) = if game.is_zomboid() {
             ("save", ["Saving finish", "Saving took"])
+        } else if game.is_terraria() {
+            // It says this after it has written the world and read it again. The next save is
+            // minutes away, unless a player asks the server to do so.
+            ("save", ["Backing up world file"; 2])
         } else {
             self.command(game, "save-off").await?;
             ("save-all flush", ["Saved the game", "Saved the world"])

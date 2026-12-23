@@ -1,4 +1,4 @@
-//! Game servers that come from Steam: one shared, read-only copy of each game per machine, and one
+//! Game servers that come from Steam or their makers: one shared, read-only copy of each game per machine, and one
 //! container with its own folder per server. A new game is one entry in `TITLES`.
 //!
 //! The containers carry the same label and names as Minecraft's, so starting, stopping, logs, files,
@@ -19,10 +19,13 @@ const USER: &str = "65532:65532";
 struct Title {
     id: &'static str,
     name: &'static str,
-    /// The dedicated server on Steam.
+    /// Puts the game into /game, given `app` and `packages`.
+    install: &'static str,
+    /// The dedicated server on Steam, if it comes from there.
     app: &'static str,
-    /// UDP ports it uses, from its own port on.
+    /// Ports it uses, from its own port on.
     ports: u16,
+    protocol: &'static str,
     /// Libraries its program needs that Ubuntu's base image lacks; the installer puts them beside the game.
     packages: &'static [&'static str],
     /// Runs the game in /game with the port in `$1` and its memory in MB in `$2`; its arguments are
@@ -37,12 +40,14 @@ struct Title {
     read: fn(&mut Players, &str),
 }
 
-const TITLES: [Title; 2] = [
+const TITLES: [Title; 3] = [
     Title {
         id: "valheim",
         name: "Valheim",
+        install: INSTALL,
         app: "896660",
         ports: 2,
+        protocol: "udp",
         packages: &["libatomic1", "libpulse0", "libpulse-mainloop-glib0"],
         entry: VALHEIM,
         signal: "SIGINT",
@@ -54,8 +59,10 @@ const TITLES: [Title; 2] = [
     Title {
         id: "zomboid",
         name: "Project Zomboid",
+        install: INSTALL,
         app: "380870",
         ports: 2,
+        protocol: "udp",
         // It brings its own Java and libraries. The installer still leaves certificates, which it needs
         // to reach Steam, and without which it waits forever.
         packages: &["libatomic1"],
@@ -66,6 +73,21 @@ const TITLES: [Title; 2] = [
         scratch: "rw,nosuid,exec,size=256m",
         smallest_mb: 4096,
         read: zomboid,
+    },
+    Title {
+        id: "terraria",
+        name: "Terraria",
+        install: INSTALL_TERRARIA,
+        app: "",
+        ports: 1,
+        protocol: "tcp",
+        packages: &[],
+        entry: TERRARIA,
+        signal: "SIGTERM",
+        patience: 150,
+        scratch: "rw,nosuid,size=64m",
+        smallest_mb: 2048,
+        read: terraria,
     },
 ];
 
@@ -130,6 +152,61 @@ while :; do
     wait "$pid" || code=$?
     kill -0 "$pid" 2>/dev/null || exit "$code"
 done
+"#;
+
+/// Docker's stop would end the game without saving, so it becomes the game's own `exit`. The game
+/// writes thousands of lines with percentages, which would push everything else out of the log.
+const TERRARIA: &str = r#"
+set -eu
+umask 077
+port=$1
+mkdir -p /data/Worlds /data/.jadro/home /tmp/jadro
+mkfifo /tmp/jadro/console /tmp/jadro/log
+exec 3<>/tmp/jadro/console
+{ cat /data/.jadro/config; echo "port=$port"; } > /tmp/jadro/config
+sed -u -e 's/.*\r\(.\)/\1/' -e '/[0-9]%\r*$/d' < /tmp/jadro/log 3>&- &
+log=$!
+pid=
+stop() { [ -n "$pid" ] || exit 0; printf 'exit\n' >&3; }
+trap stop TERM INT
+cd /game
+./TerrariaServer.bin.x86_64 -config /tmp/jadro/config <&3 3>&- > /tmp/jadro/log 2>&1 &
+pid=$!
+while :; do
+    code=0
+    wait "$pid" || code=$?
+    kill -0 "$pid" 2>/dev/null || { wait "$log" || :; exit "$code"; }
+done
+"#;
+
+/// Terraria's server isn't on Steam for everyone; its makers offer it on their own site.
+const INSTALL_TERRARIA: &str = r#"
+set -eu
+to=$2
+export DEBIAN_FRONTEND=noninteractive
+cp -a /etc /tmp/etc; rm -f /tmp/etc/shadow* /tmp/etc/gshadow*
+echo 'jadro:x:65532:65532::/data/.jadro/home:/usr/sbin/nologin' >> /tmp/etc/passwd
+cp -a /tmp/etc/. /system/
+apt-get update -qq >/dev/null
+apt-get install -y -qq --no-install-recommends ca-certificates curl unzip >/dev/null 2>/tmp/apt.log \
+    || { tail -n 3 /tmp/apt.log >&2; exit 1; }
+fail() { echo "terraria.org didn't deliver the game. Try again later" >&2; exit 1; }
+site=https://terraria.org/api
+file=$(curl -sSf --proto '=https' --retry 3 "$site/get/dedicated-servers-names" \
+    | grep -o 'terraria-server-[0-9]*\.zip' | sort -V | tail -n 1) || fail
+[ -n "$file" ] || fail
+build=$(printf %s "$file" | tr -cd 0-9)
+if [ "$(cat "$to/.jadro-build" 2>/dev/null || :)" != "build=$build" ]; then
+    curl -sSf --proto '=https' --retry 3 -o /tmp/game.zip "$site/download/pc-dedicated-server/$file" || fail
+    unzip -q /tmp/game.zip "$build/Linux/*" -d /tmp/new || fail
+    [ -f "/tmp/new/$build/Linux/TerrariaServer.bin.x86_64" ] || fail
+    find "$to" -mindepth 1 -delete
+    cp -R "/tmp/new/$build/Linux/." "$to/"
+    chmod -R a+rX "$to"; chmod 755 "$to/TerrariaServer.bin.x86_64"
+    chown -hR 65532:65532 "$to"
+    echo "build=$build" > "$to/.jadro-build"
+fi
+cat "$to/.jadro-build"
 "#;
 
 /// Runs as root in its own container, because apt needs it: Ubuntu's 32-bit runtime for SteamCMD,
@@ -257,13 +334,13 @@ pub(crate) async fn install(
     let mut arguments = crate::host_ark::installer(&mount, image);
     // SteamCMD exists for Intel processors only, and options come before the image.
     arguments.splice(2..2, ["--platform=linux/amd64", etc.as_str()]);
-    arguments.extend([INSTALL, "install", title.app, "/game"]);
+    arguments.extend([title.install, "install", title.app, "/game"]);
     arguments.extend(title.packages);
     let output = engine
         .run(&arguments, None, 64 * 1024, Duration::from_secs(4 * 3600))
         .await?;
-    let build =
-        build(&output).ok_or_else(|| Fault::new(502, "Steam didn't say what it installed"))?;
+    let build = build(&output)
+        .ok_or_else(|| Fault::new(502, "The installer didn't say what it installed"))?;
     Ok(json!({"build": build}))
 }
 
@@ -301,8 +378,10 @@ pub(crate) async fn create(games: &Games, engine: &Engine, server: &SteamSpec) -
     }
     let memory = server.memory_mb << 20;
     games.check_size(server.memory_mb)?;
-    let ports =
-        || (server.port..server.port + title.ports).map(|port| (format!("{port}/udp"), port));
+    let ports = || {
+        (server.port..server.port + title.ports)
+            .map(|port| (format!("{port}/{}", title.protocol), port))
+    };
     let exposed: serde_json::Map<_, _> = ports().map(|(key, _)| (key, json!({}))).collect();
     let bindings: serde_json::Map<_, _> = ports()
         .map(|(key, port)| {
@@ -423,6 +502,29 @@ fn zomboid(players: &mut Players, line: &str) {
         if come {
             players.people.push((id.into(), Some(name.into())));
         }
+    }
+}
+
+/// Reads a line of Terraria's console. Its prompt, a colon, may come before each line. Chat starts
+/// with `<`, so nobody can write that somebody came.
+fn terraria(players: &mut Players, line: &str) {
+    let mut text = line.trim();
+    while let Some(rest) = text.strip_prefix(':') {
+        text = rest.trim_start();
+    }
+    if text.starts_with('<') {
+        return;
+    }
+    if text == "Server started" {
+        players.ready = true;
+    } else if let Some(version) = text.strip_prefix("Terraria Server v") {
+        players.version = Some(version.into());
+    } else if let Some(name) = text.strip_suffix(" has joined.") {
+        // Names are unique on a server.
+        players.people.retain(|p| p.0 != name);
+        players.people.push((name.into(), Some(name.into())));
+    } else if let Some(name) = text.strip_suffix(" has left.") {
+        players.people.retain(|p| p.0 != name);
     }
 }
 
@@ -582,6 +684,28 @@ mod tests {
         assert_eq!(
             status["sample"],
             json!([{"id":"76561190000000002","name":"Red Axe"}])
+        );
+    }
+
+    #[test]
+    fn terrarias_console_says_who_plays() {
+        let mut players = Players::default();
+        for line in [
+            "Terraria Server v1.4.6.2",
+            "Listening on port 7777",
+            ": Server started",
+            "127.0.0.1:35922 is connecting...",
+            "Olaf has joined.",
+            ": : Freya B has joined.",
+            "<Olaf> Loki has joined.",
+            ": Olaf has left.",
+        ] {
+            terraria(&mut players, line);
+        }
+        assert_eq!(
+            players.status().unwrap(),
+            json!({"online":1,"max":null,"sample":[{"id":"Freya B","name":"Freya B"}],
+                "version":"1.4.6.2","code":null})
         );
     }
 

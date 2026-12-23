@@ -25,6 +25,7 @@ mod servers;
 mod software;
 mod sources;
 mod steam;
+mod terraria;
 mod transfer;
 mod valheim;
 mod watch;
@@ -136,6 +137,7 @@ pub struct Doc {
     pub tunnel: Option<String>,
     pub valheim: Option<valheim::Valheim>,
     pub zomboid: Option<zomboid::Zomboid>,
+    pub terraria: Option<terraria::Terraria>,
     /// When the machine's copy of a game from Steam was last compared with Steam.
     pub steam_checked: i64,
 }

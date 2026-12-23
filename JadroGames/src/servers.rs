@@ -670,8 +670,9 @@ impl Games {
             if networks.is_empty() {
                 return Err(Fault::invalid("Choose at least one network"));
             }
-            if game.steam().is_some() {
-                self.check_steam_port(&game.machine, &game.id, port).await?;
+            if let Some(title) = game.steam() {
+                self.check_steam_port(title, &game.machine, &game.id, port)
+                    .await?;
             }
             self.check_place(
                 &game.machine,
@@ -769,6 +770,9 @@ impl Games {
                 "Valheim's server takes no commands. Admins can use them in the game with F5",
             ));
         }
+        if game.is_terraria() {
+            crate::terraria::check_command(text)?;
+        }
         let call = Call::GameCommand {
             id: game.id.clone(),
             text: text.into(),
@@ -840,9 +844,14 @@ impl Games {
             .zomboid
             .as_ref()
             .map(|z| json!({"password":z.password,"mods":z.mods.len(),"restart":z.restart}));
+        let terraria = game
+            .doc
+            .terraria
+            .as_ref()
+            .map(|t| json!({"world":game.doc.world,"password":t.rules.password}));
         json!({
             "id":game.id,"revision":game.revision,"name":game.name,"machine_id":game.machine,
-            "game":game.steam().map_or("minecraft", |t| t.id),"valheim":valheim,"zomboid":zomboid,"type":game.doc.kind,"version":game.doc.version,"update_available":update,
+            "game":game.steam().map_or("minecraft", |t| t.id),"valheim":valheim,"zomboid":zomboid,"terraria":terraria,"type":game.doc.kind,"version":game.doc.version,"update_available":update,
             "state":state,"detail":detail,"container_id":row["container_id"],"addresses":addresses,
             "players_online":if state == "running" { row["status"]["online"].clone() } else { Value::Null },
             "max_players":game.doc.max_players,"motd":game.doc.motd,"cpu_percent":number("cpu_percent"),
@@ -883,6 +892,9 @@ impl Games {
         }
         if game.is_zomboid() {
             return self.zomboid_size(game).await;
+        }
+        if game.is_terraria() {
+            return self.terraria_size(game).await;
         }
         let path = game.doc.world.clone();
         let data = self.files(game, FileCall::Size { path }).await?;
