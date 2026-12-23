@@ -9,7 +9,7 @@ Run `cargo build --locked --release` then `python scripts/smoke.py` with OpenSSL
 - [Architecture and database](docs/architecture.md)
 - [REST contract](docs/openapi.json) and [gRPC contract](proto/agent.proto)
 - [Frontend integration](docs/frontend.md)
-- Game servers: [Minecraft](docs/minecraft.md#servers-made-from-the-app), [ARK](docs/ark.md), [Valheim](docs/valheim.md), [Project Zomboid](docs/zomboid.md) and [Terraria](docs/terraria.md)
+- Game servers: [Minecraft](docs/minecraft.md#servers-made-from-the-app), [ARK](docs/ark.md), [Valheim](docs/valheim.md), [Project Zomboid](docs/zomboid.md), [Terraria](docs/terraria.md) and [Unturned](docs/unturned.md)
 - [Ubuntu deployment](docs/deployment.md) and [migration](docs/migration.md)
 - [Threat model](docs/threatmodel.md)
 - [Testing](docs/testing.md)

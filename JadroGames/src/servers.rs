@@ -787,6 +787,14 @@ impl Games {
         if game.is_terraria() {
             crate::terraria::check_command(text)?;
         }
+        if game.is_unturned() {
+            crate::unturned::check_command(text)?;
+        }
+        self.send_command(game, text).await
+    }
+
+    /// Without checking whether the command does harm.
+    pub(crate) async fn send_command(&self, game: &Game, text: &str) -> Reply<()> {
         let call = Call::GameCommand {
             id: game.id.clone(),
             text: text.into(),
@@ -863,9 +871,18 @@ impl Games {
             .terraria
             .as_ref()
             .map(|t| json!({"world":game.doc.world,"password":t.rules.password}));
+        let unturned = game.doc.unturned.as_ref().map(|u| {
+            let code = if on {
+                row["status"]["code"].clone()
+            } else {
+                Value::Null
+            };
+            json!({"map":u.rules.map,"join_code":code,"password":u.rules.password,
+                "token":!u.token.is_empty(),"mods":u.mods.len(),"restart":u.restart})
+        });
         json!({
             "id":game.id,"revision":game.revision,"name":game.name,"machine_id":game.machine,
-            "game":game.steam().map_or("minecraft", |t| t.id),"valheim":valheim,"zomboid":zomboid,"terraria":terraria,"type":game.doc.kind,"version":game.doc.version,"update_available":update,
+            "game":game.steam().map_or("minecraft", |t| t.id),"valheim":valheim,"zomboid":zomboid,"terraria":terraria,"unturned":unturned,"type":game.doc.kind,"version":game.doc.version,"update_available":update,
             "state":state,"detail":detail,"container_id":row["container_id"],"addresses":addresses,
             "players_online":if state == "running" { row["status"]["online"].clone() } else { Value::Null },
             "max_players":game.doc.max_players,"motd":game.doc.motd,"cpu_percent":number("cpu_percent"),
@@ -917,6 +934,9 @@ impl Games {
         }
         if game.is_terraria() {
             return self.terraria_size(game).await;
+        }
+        if game.is_unturned() {
+            return self.unturned_size(game).await;
         }
         let path = game.doc.world.clone();
         let data = self.files(game, FileCall::Size { path }).await?;

@@ -320,6 +320,9 @@ impl Games {
         if game.is_terraria() {
             return Ok(self.terraria_players(game));
         }
+        if game.is_unturned() {
+            return self.unturned_players(game).await;
+        }
         if game.doc.image.is_empty() {
             return Ok(Vec::new());
         }
@@ -452,6 +455,9 @@ impl Games {
         if game.is_terraria() {
             return self.act_in_terraria(game, uuid, action).await;
         }
+        if game.is_unturned() {
+            return self.act_in_unturned(game, uuid, action).await;
+        }
         let players = self.players(game).await?;
         let same = |p: &&Value| {
             p["uuid"]
@@ -549,6 +555,9 @@ impl Games {
         if game.is_terraria() {
             return self.terraria_worlds(game).await;
         }
+        if game.is_unturned() {
+            return self.unturned_worlds(game).await;
+        }
         if game.doc.image.is_empty() {
             return Ok(Vec::new());
         }
@@ -597,6 +606,9 @@ impl Games {
         }
         if game.is_terraria() {
             return self.activate_terraria(game, name).await;
+        }
+        if game.is_unturned() {
+            return self.activate_unturned(game, name).await;
         }
         if game.is_zomboid() {
             return Err(Fault::missing());

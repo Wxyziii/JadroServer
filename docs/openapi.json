@@ -18974,6 +18974,477 @@
           }
         }
       }
+    },
+    "/v1/games/unturned": {
+      "get": {
+        "operationId": "unturnedOptions",
+        "description": "Administrator only. The modes, views and maps there are.",
+        "tags": [
+          "Games"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "modes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "perspectives": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "maps": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "name",
+                          "source"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "source": {
+                            "type": "string",
+                            "enum": [
+                              "game",
+                              "mod",
+                              "workshop"
+                            ],
+                            "description": "`workshop` maps are added as a mod when they are chosen."
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createUnturnedServer",
+        "description": "Administrator only. The first server on a machine downloads the game. The machine's catalog entry must list `unturned` in `steam`.",
+        "tags": [
+          "Games"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnturnedDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveJob"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/games/unturned/mods/search": {
+      "get": {
+        "operationId": "searchUnturnedMods",
+        "description": "Administrator only. Searches the Steam Workshop.",
+        "tags": [
+          "Games"
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/games/servers/{id}/unturned": {
+      "get": {
+        "operationId": "unturnedSettings",
+        "description": "Administrator only. 404 for other games. `config` is empty until `ready`, after the first start. The login token itself is never told.",
+        "tags": [
+          "Games"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnturnedSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "saveUnturnedSettings",
+        "description": "Administrator only. They count from the next start. 409 when `revision` is old. `token` replaces Steam's login token, empty removes it, and without it the old one stays.",
+        "tags": [
+          "Games"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnturnedChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnturnedSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/games/servers/{id}/unturned/world": {
+      "post": {
+        "operationId": "restartUnturnedWorld",
+        "description": "Administrator only. For a stopped server. Makes a backup, then removes the map's world with what players had there, and plays the map.",
+        "tags": [
+          "Games"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "map"
+                ],
+                "properties": {
+                  "map": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveJob"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/games/servers/{id}/unturned/mods": {
+      "get": {
+        "operationId": "unturnedMods",
+        "description": "Administrator only. In the order they were added.",
+        "tags": [
+          "Games"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnturnedMods"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "addUnturnedMods",
+        "description": "Administrator only. `mods` holds Workshop addresses or numbers, also of collections. The server downloads what they require by itself.",
+        "tags": [
+          "Games"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "mods"
+                ],
+                "properties": {
+                  "mods": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnturnedMods"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "saveUnturnedMods",
+        "description": "Administrator only. The mods that stay. 409 for the mod that holds the map being played.",
+        "tags": [
+          "Games"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "revision",
+                  "mods"
+                ],
+                "properties": {
+                  "revision": {
+                    "type": "integer"
+                  },
+                  "mods": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnturnedMods"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -23319,6 +23790,38 @@
           },
           "memory_warning": {
             "$ref": "#/components/schemas/MemoryWarning"
+          },
+          "unturned": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Only for Unturned.",
+            "properties": {
+              "map": {
+                "type": "string"
+              },
+              "join_code": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Changes at every start without a login token."
+              },
+              "password": {
+                "type": "string"
+              },
+              "token": {
+                "type": "boolean",
+                "description": "Whether it has a login token, which players need to join by address from outside the home network."
+              },
+              "mods": {
+                "type": "integer"
+              },
+              "restart": {
+                "type": "boolean"
+              }
+            }
           }
         }
       },
@@ -25089,6 +25592,240 @@
             ],
             "format": "int64",
             "description": "A limit that should do; null when its machine has no more to give"
+          }
+        }
+      },
+      "UnturnedRules": {
+        "type": "object",
+        "properties": {
+          "map": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string",
+            "description": "Empty lets everyone in who reaches the server or has its code."
+          },
+          "mode": {
+            "type": "string"
+          },
+          "perspective": {
+            "type": "string"
+          },
+          "pvp": {
+            "type": "boolean"
+          },
+          "cheats": {
+            "type": "boolean"
+          },
+          "welcome": {
+            "type": "string"
+          },
+          "allowed_only": {
+            "type": "boolean"
+          }
+        }
+      },
+      "UnturnedDraft": {
+        "type": "object",
+        "required": [
+          "name",
+          "machine_id",
+          "memory_bytes",
+          "rules",
+          "max_players"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "machine_id": {
+            "type": "string"
+          },
+          "memory_bytes": {
+            "type": "integer"
+          },
+          "port": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "networks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rules": {
+            "$ref": "#/components/schemas/UnturnedRules"
+          },
+          "max_players": {
+            "type": "integer"
+          }
+        }
+      },
+      "UnturnedSettings": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer"
+          },
+          "rules": {
+            "$ref": "#/components/schemas/UnturnedRules"
+          },
+          "max_players": {
+            "type": "integer"
+          },
+          "token": {
+            "type": "boolean",
+            "description": "Whether there is a login token."
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "config": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ZomboidSetting"
+            }
+          },
+          "maps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "source"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "game",
+                    "mod",
+                    "workshop"
+                  ],
+                  "description": "`workshop` maps are added as a mod when they are chosen."
+                }
+              }
+            }
+          },
+          "options": {
+            "type": "object",
+            "properties": {
+              "modes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "perspectives": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "maps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "source"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "game",
+                        "mod",
+                        "workshop"
+                      ],
+                      "description": "`workshop` maps are added as a mod when they are chosen."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "UnturnedChange": {
+        "type": "object",
+        "required": [
+          "revision",
+          "rules",
+          "max_players"
+        ],
+        "properties": {
+          "revision": {
+            "type": "integer"
+          },
+          "rules": {
+            "$ref": "#/components/schemas/UnturnedRules"
+          },
+          "max_players": {
+            "type": "integer"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "config": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "UnturnedMods": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer"
+          },
+          "restart": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "maps": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "downloaded": {
+                  "type": "boolean"
+                }
+              }
+            }
           }
         }
       }

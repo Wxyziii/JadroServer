@@ -27,7 +27,7 @@ pub struct Setting {
     /// Number and name, in the game's order.
     pub choices: Vec<(String, String)>,
     #[serde(skip)]
-    line: usize,
+    pub(crate) line: usize,
 }
 
 /// Takes the last `label` and what follows it off the note.
@@ -182,7 +182,7 @@ fn unquote(text: &str) -> String {
 
 impl Setting {
     /// The value as the file takes it, or what is wrong with it.
-    fn accept(&self, value: &str) -> Result<String, String> {
+    pub(crate) fn accept(&self, value: &str) -> Result<String, String> {
         let name = &self.key;
         let limits = |number: f64| {
             let low = self.min.is_some_and(|min| number < min);

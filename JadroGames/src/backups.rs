@@ -110,6 +110,9 @@ impl Games {
             // It says this after it has written the world and read it again. The next save is
             // minutes away, unless a player asks the server to do so.
             ("save", ["Backing up world file"; 2])
+        } else if game.is_unturned() {
+            // It writes the world at once and then nothing until the next time.
+            ("Save", ["Successfully saved the game"; 2])
         } else {
             self.command(game, "save-off").await?;
             ("save-all flush", ["Saved the game", "Saved the world"])

@@ -21,6 +21,8 @@ pub struct Live {
     pub world_bytes: Option<u64>,
     measured: Option<Instant>,
     sampled: Option<Instant>,
+    /// When a server that doesn't save by itself was last told to.
+    pub kept: Option<Instant>,
     state: &'static str,
     /// Whether saving was turned on again after this process started.
     saving: bool,
@@ -184,6 +186,9 @@ impl Games {
         }
         if up && game.is_terraria() {
             self.note_terraria(&game, &live.row["status"]).await;
+        }
+        if up && !busy && game.is_unturned() {
+            self.note_unturned(&game, &live.row["status"]).await;
         }
         if up && !live.saving && !busy {
             // A backup that was cut off by a restart of Core leaves it turned off.

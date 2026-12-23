@@ -20,7 +20,7 @@ pub struct Title {
     pub least_mb: u64,
 }
 
-const TITLES: [Title; 3] = [
+const TITLES: [Title; 4] = [
     Title {
         id: crate::valheim::KIND,
         name: "Valheim",
@@ -43,6 +43,14 @@ const TITLES: [Title; 3] = [
         port: 7777,
         ports: 1,
         udp: false,
+        least_mb: 2048,
+    },
+    Title {
+        id: crate::unturned::KIND,
+        name: "Unturned",
+        port: 27015,
+        ports: 2,
+        udp: true,
         least_mb: 2048,
     },
 ];
@@ -265,6 +273,8 @@ impl Games {
             self.ready_zomboid(game).await
         } else if game.is_terraria() {
             self.ready_terraria(game).await
+        } else if game.is_unturned() {
+            self.ready_unturned(game).await
         } else {
             self.ready_valheim(game).await
         }

@@ -62,6 +62,19 @@ pub fn routes<S: Clone + Send + Sync + 'static>(games: Games) -> Router<S> {
         )
         .route(&at("/terraria"), get(terraria).put(set_terraria))
         .route(&at("/terraria/world"), post(new_terraria_world))
+        .route(
+            "/v1/games/unturned",
+            get(unturned_options).post(create_unturned),
+        )
+        .route("/v1/games/unturned/mods/search", get(search_unturned))
+        .route(&at("/unturned"), get(unturned).put(set_unturned))
+        .route(&at("/unturned/world"), post(new_unturned_world))
+        .route(
+            &at("/unturned/mods"),
+            get(unturned_mods)
+                .post(add_unturned_mods)
+                .put(set_unturned_mods),
+        )
         .route(&at(""), get(server).patch(edit).delete(remove))
         .route(&at("/actions"), post(act))
         .route(&at("/console"), get(console))
@@ -534,6 +547,117 @@ async fn set_zomboid_mods(
     let next = games.set_zomboid_mods(&game, input).await?;
     games.record(&actor, "games.mods", &id).await?;
     Ok(Json(games.zomboid_mods(&next).await?))
+}
+async fn unturned_options(State(games): State<Games>, headers: HeaderMap) -> Answer {
+    games.admin(&headers).await?;
+    Ok(Json(Games::unturned_options()))
+}
+async fn create_unturned(
+    State(games): State<Games>,
+    headers: HeaderMap,
+    Json(draft): Json<crate::unturned::Draft>,
+) -> Started {
+    let actor = games.admin(&headers).await?;
+    let game = games.create_unturned(draft).await?;
+    let (me, id) = (games.clone(), game.id.clone());
+    job!(
+        games,
+        actor,
+        game,
+        "games.create",
+        "installing",
+        0,
+        async move {
+            let result = me.install(&id).await;
+            me.explain(&id, result).await.map(|g| json!({"id":g.id}))
+        }
+    )
+}
+async fn search_unturned(
+    State(games): State<Games>,
+    headers: HeaderMap,
+    Query(query): Queries,
+) -> Answer {
+    games.admin(&headers).await?;
+    let words = query.get("q").map(|q| q.trim()).unwrap_or_default();
+    let words: String = words.chars().take(100).collect();
+    Ok(Json(json!({"items": games.unturned_search(&words).await?})))
+}
+impl Games {
+    async fn a_unturned(&self, headers: &HeaderMap, id: &str) -> Reply<(String, Game)> {
+        let (actor, game) = self.open(headers, id).await?;
+        if !game.is_unturned() {
+            return Err(Fault::missing());
+        }
+        Ok((actor, game))
+    }
+}
+async fn unturned(State(games): State<Games>, Path(id): At<String>, headers: HeaderMap) -> Answer {
+    let (_, game) = games.a_unturned(&headers, &id).await?;
+    Ok(Json(games.unturned_settings(&game).await?))
+}
+async fn set_unturned(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<crate::unturned::Change>,
+) -> Answer {
+    let (actor, game) = games.a_unturned(&headers, &id).await?;
+    let next = games.set_unturned(&game, input).await?;
+    games.record(&actor, "games.settings", &id).await?;
+    Ok(Json(games.unturned_settings(&next).await?))
+}
+#[derive(Deserialize)]
+struct NewMap {
+    map: String,
+}
+async fn new_unturned_world(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<NewMap>,
+) -> Started {
+    let (actor, game) = games.a_unturned(&headers, &id).await?;
+    let me = games.clone();
+    job!(
+        games,
+        actor,
+        game,
+        "games.world.new",
+        "saving",
+        2,
+        async move { me.restart_unturned(&id, &input.map).await }
+    )
+}
+async fn unturned_mods(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+) -> Answer {
+    let (_, game) = games.a_unturned(&headers, &id).await?;
+    Ok(Json(games.unturned_mods(&game).await?))
+}
+async fn add_unturned_mods(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<AddMods>,
+) -> Answer {
+    let (actor, game) = games.a_unturned(&headers, &id).await?;
+    let next = games.add_unturned_mods(&game, &input.mods).await?;
+    games.record(&actor, "games.mods", &id).await?;
+    Ok(Json(games.unturned_mods(&next).await?))
+}
+async fn set_unturned_mods(
+    State(games): State<Games>,
+    Path(id): At<String>,
+    headers: HeaderMap,
+    Json(input): Json<crate::unturned::Mods>,
+) -> Answer {
+    let (actor, game) = games.a_unturned(&headers, &id).await?;
+    let next = games.set_unturned_mods(&game, input).await?;
+    games.record(&actor, "games.mods", &id).await?;
+    Ok(Json(games.unturned_mods(&next).await?))
 }
 async fn edit(
     State(games): State<Games>,

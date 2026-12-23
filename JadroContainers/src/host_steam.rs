@@ -40,7 +40,7 @@ struct Title {
     read: fn(&mut Players, &str),
 }
 
-const TITLES: [Title; 3] = [
+const TITLES: [Title; 4] = [
     Title {
         id: "valheim",
         name: "Valheim",
@@ -88,6 +88,22 @@ const TITLES: [Title; 3] = [
         scratch: "rw,nosuid,size=64m",
         smallest_mb: 2048,
         read: terraria,
+    },
+    Title {
+        id: "unturned",
+        name: "Unturned",
+        install: INSTALL,
+        app: "1110390",
+        ports: 2,
+        protocol: "udp",
+        // Only for the certificates, as for Zomboid.
+        packages: &["libatomic1"],
+        entry: UNTURNED,
+        signal: "SIGINT",
+        patience: 150,
+        scratch: "rw,nosuid,size=64m",
+        smallest_mb: 2048,
+        read: unturned,
     },
 ];
 
@@ -171,6 +187,58 @@ stop() { [ -n "$pid" ] || exit 0; printf 'exit\n' >&3; }
 trap stop TERM INT
 cd /game
 ./TerrariaServer.bin.x86_64 -config /tmp/jadro/config <&3 3>&- > /tmp/jadro/log 2>&1 &
+pid=$!
+while :; do
+    code=0
+    wait "$pid" || code=$?
+    kill -0 "$pid" 2>/dev/null || { wait "$log" || :; exit "$code"; }
+done
+"#;
+
+/// The game writes beside its program and opens even its maps for writing, so each server gets a
+/// folder of links to the shared copy, with own copies of the program and the maps' small files.
+/// It takes commands only from a terminal, which `script` gives it. Mono asks that terminal where
+/// the cursor is and loses commands until it gets an answer, so the filter for the log answers.
+/// The port is in `Commands.dat`, with the server's other settings.
+const UNTURNED: &str = r#"
+set -eu
+umask 077
+own=/data/.jadro/tmp/game
+rm -rf "$own"
+mkdir -p "$own/Servers" "$own/Logs" "$own/Maps" /data/.jadro/home /data/.jadro/workshop /data/Workshop /tmp/jadro
+[ -L /data/Workshop/Steam ] || { rm -rf /data/Workshop/Steam; ln -s ../.jadro/workshop /data/Workshop/Steam; }
+for file in /game/*; do
+    [ -e "$own/${file##*/}" ] || ln -s "$file" "$own/"
+done
+rm "$own/Unturned_Headless.x86_64"
+cp /game/Unturned_Headless.x86_64 "$own/"
+cp -rs /game/Maps/. "$own/Maps/"
+(cd /game/Maps && find . -name '*.dat' -exec cp --remove-destination --parents -t "$own/Maps" {} +)
+chmod -R u+w "$own/Maps"
+ln -s /data "$own/Servers/jadro"
+mkfifo /tmp/jadro/console /tmp/jadro/log
+exec 3<>/tmp/jadro/console
+perl -e '
+    $| = 1; my $text = "";
+    while (sysread(STDIN, my $new, 65536)) {
+        $text .= $new;
+        while ($text =~ s/\e\[6n//) { syswrite(STDERR, "\e[1;1R") }
+        while ($text =~ s/^([^\n]*)\n//) {
+            my $line = $1;
+            $line =~ s/\e[\[(][0-9;?]*[A-Za-z]|\e[=>]|[\r\e]//g;
+            last if $quiet;
+            $quiet = 1 if $line =~ /^Memory Statistics:/;
+            next if $quiet || $line =~ /^\s*$|^\s*"memorysetup|^Unloading |^Total: |^UnloadTime|^(WARNING|ERROR): Shader|^Shader .*fallback|^(Searched|Read|Loaded) \d+ of|^\/{20}/;
+            print "$line\n";
+        }
+    }' < /tmp/jadro/log 2>&3 3>&- &
+log=$!
+pid=
+stop() { [ -n "$pid" ] || exit 0; printf 'Shutdown\n' >&3; }
+trap stop TERM INT
+cd "$own"
+export TERM=vt100 LD_LIBRARY_PATH=/game/linux64
+script -qfec 'stty -echo cols 500; exec ./Unturned_Headless.x86_64 -batchmode -nographics +InternetServer/jadro' /dev/null <&3 3>&- > /tmp/jadro/log 2>&1 &
 pid=$!
 while :; do
     code=0
@@ -429,7 +497,7 @@ pub(crate) async fn create(games: &Games, engine: &Engine, server: &SteamSpec) -
 struct Players {
     ready: bool,
     version: Option<String>,
-    /// What players enter to join from anywhere, with crossplay.
+    /// What players enter to join from anywhere, in Valheim with crossplay.
     code: Option<String>,
     /// Account and, once in the world, the character's name.
     people: Vec<(String, Option<String>)>,
@@ -525,6 +593,33 @@ fn terraria(players: &mut Players, line: &str) {
         players.people.push((name.into(), Some(name.into())));
     } else if let Some(name) = text.strip_suffix(" has left.") {
         players.people.retain(|p| p.0 != name);
+    }
+}
+
+/// Reads a line of Unturned's console. Chat starts with where it was said, so nobody can write that
+/// somebody came.
+fn unturned(players: &mut Players, line: &str) {
+    let line = line.trim();
+    let person = |text: &str| {
+        let (id, rest) = text.split_once(" Name: ")?;
+        let name = rest.rsplit_once(" Character: ")?.1;
+        let known = !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit());
+        known.then(|| (id.to_owned(), name.to_owned()))
+    };
+    if line == "Loading level: 100%" {
+        players.ready = true;
+    } else if let Some(rest) = line.strip_prefix("Game version: ") {
+        players.version = rest.split(' ').next().map(str::to_owned);
+    } else if let Some(code) = line.strip_prefix("Server Code: ") {
+        players.code = Some(code.into());
+    } else if let Some((id, name)) = line.strip_prefix("Connecting: PlayerID: ").and_then(person) {
+        players.people.retain(|p| p.0 != id);
+        players.people.push((id, Some(name)));
+    } else if let Some((id, _)) = line
+        .strip_prefix("Disconnecting: PlayerID: ")
+        .and_then(person)
+    {
+        players.people.retain(|p| p.0 != id);
     }
 }
 
@@ -706,6 +801,33 @@ mod tests {
             players.status().unwrap(),
             json!({"online":1,"max":null,"sample":[{"id":"Freya B","name":"Freya B"}],
                 "version":"1.4.6.2","code":null})
+        );
+    }
+
+    #[test]
+    fn unturneds_console_says_who_plays() {
+        let mut players = Players::default();
+        for line in [
+            "Game version: 3.26.3.17 Engine version: 2022.3.62f3",
+            "Loading level: 90%",
+            "Server Code: 90300000000000001",
+        ] {
+            unturned(&mut players, line);
+        }
+        assert_eq!(players.status(), None, "it still starts");
+        for line in [
+            "Loading level: 100%",
+            "Connecting: PlayerID: 76561190000000001 Name: Olaf Character: Ola Character: Red",
+            "Connecting: PlayerID: 76561190000000002 Name: Freya Character: Freya",
+            "[World] Red [Olaf]: \"Disconnecting: PlayerID: 76561190000000002 Name: a Character: b\"",
+            "Disconnecting: PlayerID: 76561190000000001 Name: Olaf Character: Ola Character: Red",
+        ] {
+            unturned(&mut players, line);
+        }
+        assert_eq!(
+            players.status().unwrap(),
+            json!({"online":1,"max":null,"sample":[{"id":"76561190000000002","name":"Freya"}],
+                "version":"3.26.3.17","code":"90300000000000001"})
         );
     }
 

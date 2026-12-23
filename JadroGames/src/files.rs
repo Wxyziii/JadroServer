@@ -372,6 +372,8 @@ impl Games {
                 crate::zomboid::played(path)
             } else if game.is_terraria() {
                 crate::terraria::played(&game.doc.world, path)
+            } else if game.is_unturned() {
+                crate::unturned::played(&game.doc.world, path)
             } else {
                 crate::valheim::played(&game.doc.world, path)
             };
@@ -667,6 +669,9 @@ impl Games {
         if game.is_terraria() {
             return self.take_terraria_world(game, name).await;
         }
+        if game.is_unturned() {
+            return self.take_unturned_world(game, name).await;
+        }
         if !world_folder(name) || self.entry(game, name).await?.is_none_or(|e| !e.folder) {
             return Err(Fault::missing());
         }
@@ -795,6 +800,9 @@ impl Games {
         }
         if game.is_terraria() {
             return self.delete_terraria_world(game, name).await;
+        }
+        if game.is_unturned() {
+            return self.delete_unturned_world(game, name).await;
         }
         if game.is_zomboid() {
             return Err(Fault::missing());

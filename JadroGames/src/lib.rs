@@ -28,6 +28,8 @@ mod sources;
 mod steam;
 mod terraria;
 mod transfer;
+mod unturned;
+mod unturned_files;
 mod valheim;
 mod watch;
 mod web;
@@ -80,7 +82,7 @@ pub struct Inner {
     playit_poke: tokio::sync::Notify,
     /// Held while a machine's copy of a Steam game changes or a server starts from it.
     steam: tokio::sync::Mutex<()>,
-    /// Zomboid servers whose new mods are being looked into.
+    /// Servers whose new mods are being looked into.
     learning: Mutex<std::collections::BTreeSet<String>>,
     /// Held while an ARK map gets its ports.
     adding: tokio::sync::Mutex<()>,
@@ -141,6 +143,7 @@ pub struct Doc {
     pub valheim: Option<valheim::Valheim>,
     pub zomboid: Option<zomboid::Zomboid>,
     pub terraria: Option<terraria::Terraria>,
+    pub unturned: Option<unturned::Unturned>,
     /// When the machine's copy of a game from Steam was last compared with Steam.
     pub steam_checked: i64,
 }
