@@ -18300,6 +18300,76 @@
         }
       }
     },
+    "/v1/games/terraria": {
+      "get": {
+        "operationId": "terrariaOptions",
+        "description": "Administrator only. The special seeds, Journey powers and languages there are.",
+        "tags": [
+          "Games"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TerrariaOptions"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createTerrariaServer",
+        "description": "Administrator only. The first server on a machine downloads the game. The machine's catalog entry must list `terraria` in `steam`.",
+        "tags": [
+          "Games"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TerrariaDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveJob"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/games/servers/{id}/valheim": {
       "get": {
         "operationId": "valheimSettings",
@@ -18709,6 +18779,195 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/games/servers/{id}/terraria": {
+      "get": {
+        "operationId": "terrariaSettings",
+        "description": "Administrator only. 404 for other games.",
+        "tags": [
+          "Games"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TerrariaSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "saveTerrariaSettings",
+        "description": "Administrator only. They count from the next start. 409 when `revision` is old.",
+        "tags": [
+          "Games"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "revision",
+                  "rules"
+                ],
+                "properties": {
+                  "revision": {
+                    "type": "integer"
+                  },
+                  "rules": {
+                    "$ref": "#/components/schemas/TerrariaRules"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TerrariaSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/games/servers/{id}/terraria/world": {
+      "post": {
+        "operationId": "newTerrariaWorld",
+        "description": "Administrator only. For a stopped server. The world is made at the next start; the others are kept.",
+        "tags": [
+          "Games"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "size": {
+                    "type": "integer",
+                    "enum": [
+                      1,
+                      2,
+                      3
+                    ],
+                    "description": "1 small, 2 medium, 3 large."
+                  },
+                  "difficulty": {
+                    "type": "integer",
+                    "enum": [
+                      0,
+                      1,
+                      2,
+                      3
+                    ],
+                    "description": "0 classic, 1 expert, 2 master, 3 journey."
+                  },
+                  "seed": {
+                    "type": "string"
+                  },
+                  "secrets": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TerrariaSettings"
                 }
               }
             }
@@ -24639,6 +24898,162 @@
                 }
               }
             }
+          }
+        }
+      },
+      "TerrariaMaking": {
+        "type": "object",
+        "properties": {
+          "size": {
+            "type": "integer",
+            "enum": [
+              1,
+              2,
+              3
+            ],
+            "description": "1 small, 2 medium, 3 large."
+          },
+          "difficulty": {
+            "type": "integer",
+            "enum": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "description": "0 classic, 1 expert, 2 master, 3 journey."
+          },
+          "seed": {
+            "type": "string"
+          },
+          "secrets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "TerrariaRules": {
+        "type": "object",
+        "properties": {
+          "password": {
+            "type": "string",
+            "description": "Empty lets everybody in."
+          },
+          "max_players": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 255
+          },
+          "motd": {
+            "type": "string"
+          },
+          "secure": {
+            "type": "boolean"
+          },
+          "language": {
+            "type": "string"
+          },
+          "npcstream": {
+            "type": "integer"
+          },
+          "locked": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Powers of Journey mode that nobody may use."
+          }
+        }
+      },
+      "TerrariaOptions": {
+        "type": "object",
+        "properties": {
+          "secrets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "powers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "TerrariaDraft": {
+        "type": "object",
+        "required": [
+          "name",
+          "machine_id",
+          "memory_bytes",
+          "networks",
+          "world"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "machine_id": {
+            "type": "string"
+          },
+          "memory_bytes": {
+            "type": "integer",
+            "description": "At least 2 GiB."
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Null chooses a free one."
+          },
+          "networks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "world": {
+            "type": "string"
+          },
+          "making": {
+            "$ref": "#/components/schemas/TerrariaMaking"
+          },
+          "rules": {
+            "$ref": "#/components/schemas/TerrariaRules"
+          }
+        }
+      },
+      "TerrariaSettings": {
+        "type": "object",
+        "required": [
+          "revision",
+          "world",
+          "rules",
+          "options"
+        ],
+        "properties": {
+          "revision": {
+            "type": "integer"
+          },
+          "world": {
+            "type": "string"
+          },
+          "rules": {
+            "$ref": "#/components/schemas/TerrariaRules"
+          },
+          "options": {
+            "$ref": "#/components/schemas/TerrariaOptions"
           }
         }
       }
