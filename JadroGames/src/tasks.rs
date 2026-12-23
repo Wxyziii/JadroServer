@@ -159,8 +159,11 @@ impl Games {
             return skipped(OFF);
         }
         if action == "backup" {
-            self.back_up_world(&map, "schedule").await?;
-            return Ok(Outcome::Done);
+            return match self.back_up_world(&map, "schedule").await {
+                Ok(_) => Ok(Outcome::Done),
+                Err(fault) if fault.status == 404 => skipped("There is no world to back up yet"),
+                Err(fault) => Err(fault),
+            };
         }
         let what = if action == "stop" {
             "stops"
