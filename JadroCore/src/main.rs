@@ -1,3 +1,4 @@
+mod actions;
 mod alerts;
 mod background;
 mod gateway;
@@ -133,6 +134,7 @@ async fn main() -> Result<()> {
     }
     tokio::spawn(background::watch_connections(core.clone(), offline_seconds));
     tokio::spawn(alerts::watch(core.clone()));
+    tokio::spawn(core.tasks().keep());
     tokio::spawn(background::maintain(
         core.db,
         retention_days * 86400,

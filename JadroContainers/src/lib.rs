@@ -19,4 +19,4 @@ mod server;
 pub use docker::Docker;
 #[cfg(unix)]
 pub use host::Host;
-pub use server::{capabilities, routes};
+pub use server::{act_by_name, act_on_project, capabilities, names, routes};

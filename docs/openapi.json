@@ -12913,7 +12913,7 @@
       },
       "put": {
         "operationId": "setGameSchedules",
-        "description": "Administrator only. Replaces all. cron has five fields in the server's local time.",
+        "description": "Administrator only. Replaces all. cron has five fields in the schedule's time zone.",
         "tags": [
           "Games"
         ],
@@ -19445,6 +19445,386 @@
           }
         }
       }
+    },
+    "/v1/actions": {
+      "get": {
+        "operationId": "listActions",
+        "description": "What can be scheduled, and for what. Machines that don't answer within seconds are left out. Requires administrator access.",
+        "tags": [
+          "Tasks"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "targets",
+                    "time_zone"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TaskAction"
+                      }
+                    },
+                    "targets": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TaskTarget"
+                      }
+                    },
+                    "time_zone": {
+                      "type": "string",
+                      "description": "The time zone of the computer Core runs on."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks": {
+      "get": {
+        "operationId": "listTasks",
+        "description": "Every scheduled task, and the schedules set inside game servers, which name their server in `managed_by` and are changed there. Requires administrator access.",
+        "tags": [
+          "Tasks"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_after"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Task"
+                      }
+                    },
+                    "next_after": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createTask",
+        "description": "Requires administrator access.",
+        "tags": [
+          "Tasks"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{id}": {
+      "get": {
+        "operationId": "getTask",
+        "description": "Requires administrator access.",
+        "tags": [
+          "Tasks"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "changeTask",
+        "description": "Replaces the task; `revision` must be the current one. Requires administrator access.",
+        "tags": [
+          "Tasks"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteTask",
+        "description": "Deletes the task with its history. A run that is going on finishes. Requires administrator access.",
+        "tags": [
+          "Tasks"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{id}/run": {
+      "post": {
+        "operationId": "runTask",
+        "description": "Runs the task now, also a disabled one. Answers at once; follow it in the history. 409 while a run is going on. Requires administrator access.",
+        "tags": [
+          "Tasks"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{id}/runs": {
+      "get": {
+        "operationId": "listTaskRuns",
+        "description": "The last 100 runs, newest first. Requires administrator access.",
+        "tags": [
+          "Tasks"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_after"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TaskRun"
+                      }
+                    },
+                    "next_after": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -24139,6 +24519,13 @@
           },
           "enabled": {
             "type": "boolean"
+          },
+          "time_zone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Such as Europe/Oslo; without one, the time of the computer Core runs on"
           }
         }
       },
@@ -25839,6 +26226,303 @@
                 "downloaded": {
                   "type": "boolean"
                 }
+              }
+            }
+          }
+        }
+      },
+      "TaskAction": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "target",
+          "fields"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Such as game.restart"
+          },
+          "title": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "game",
+              "ark",
+              "container",
+              "project",
+              "backup"
+            ]
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "text",
+                    "minutes"
+                  ]
+                },
+                "most": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      },
+      "TaskTarget": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id",
+          "name",
+          "machine_id",
+          "detail",
+          "without"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "machine_id": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string",
+            "description": "The game, or the machine's name"
+          },
+          "without": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Actions of its kind that it can't do"
+          }
+        }
+      },
+      "TaskRun": {
+        "type": "object",
+        "required": [
+          "id",
+          "actor",
+          "started_at",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "actor": {
+            "type": "string",
+            "description": "`schedule`, or who ran it"
+          },
+          "planned_at": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "started_at": {
+            "type": "integer"
+          },
+          "finished_at": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "running",
+              "succeeded",
+              "failed",
+              "skipped"
+            ]
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "TaskDraft": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "action",
+          "target",
+          "cron",
+          "time_zone"
+        ],
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "description": "Required for a change"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "action": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string",
+            "description": "A target's id"
+          },
+          "input": {
+            "type": "object",
+            "description": "The action's fields"
+          },
+          "cron": {
+            "type": "string",
+            "description": "Minute, hour, day, month and weekday in the time zone"
+          },
+          "time_zone": {
+            "type": "string",
+            "description": "Such as Europe/Oslo. A time the clock skips in spring is due right after; one that comes twice in autumn is due once."
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "catch_up": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether a run that was missed while Core was off is made up for, once."
+          }
+        }
+      },
+      "Task": {
+        "type": "object",
+        "required": [
+          "id",
+          "revision",
+          "name",
+          "action",
+          "target",
+          "input",
+          "cron",
+          "time_zone",
+          "enabled",
+          "catch_up",
+          "next_at",
+          "upcoming",
+          "failures",
+          "last_run",
+          "managed_by"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "target": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "machine_id": {
+                "type": "string"
+              },
+              "missing": {
+                "type": "boolean",
+                "description": "It was deleted"
+              }
+            }
+          },
+          "input": {
+            "type": "object"
+          },
+          "cron": {
+            "type": "string"
+          },
+          "time_zone": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "catch_up": {
+            "type": "boolean"
+          },
+          "next_at": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "upcoming": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "Its times in the next two days, at most 60"
+          },
+          "failures": {
+            "type": "integer",
+            "description": "In a row"
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "managed_by": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Set for a schedule that is changed inside its game server",
+            "properties": {
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
               }
             }
           }

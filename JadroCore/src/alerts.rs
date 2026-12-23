@@ -118,6 +118,19 @@ async fn report(core: &Core, machine: &str, found: Vec<Finding>) -> Result<(), s
     Ok(())
 }
 
+/// The machine Core runs on: the one with its name, or the first there was.
+pub(super) async fn own_machine(db: &sqlx::SqlitePool) -> Result<Option<String>, sqlx::Error> {
+    let host = tokio::fs::read_to_string("/etc/hostname")
+        .await
+        .unwrap_or_default();
+    sqlx::query_scalar(
+        "SELECT id FROM machines WHERE revoked_at IS NULL ORDER BY name=? DESC, rowid LIMIT 1",
+    )
+    .bind(host.trim())
+    .fetch_optional(db)
+    .await
+}
+
 async fn check(core: &Core) -> Result<(), sqlx::Error> {
     let machines: Vec<(String, String)> =
         sqlx::query_as("SELECT id,name FROM machines WHERE revoked_at IS NULL ORDER BY rowid")
@@ -146,15 +159,8 @@ async fn check(core: &Core) -> Result<(), sqlx::Error> {
         };
         report(core, machine, disks(&sample, before)).await?;
     }
-    // Backups belong to the machine Core runs on: the one with its name, or the first there was.
-    let host = tokio::fs::read_to_string("/etc/hostname")
-        .await
-        .unwrap_or_default();
-    let Some((machine, _)) = machines
-        .iter()
-        .find(|(_, name)| name == host.trim())
-        .or(machines.first())
-    else {
+    // Backups belong to the machine Core runs on.
+    let Some(machine) = &own_machine(&core.db).await? else {
         return Ok(());
     };
     let now = std::time::SystemTime::now()

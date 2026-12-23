@@ -1,0 +1,22 @@
+[package]
+name = "jadro-tasks"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+axum.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
+iana-time-zone = "0.1"
+jadro-database = { path = "../JadroDatabase" }
+jadro-identity = { path = "../JadroIdentity" }
+jadro-link = { path = "../JadroLink" }
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true }

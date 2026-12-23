@@ -43,7 +43,7 @@ pub(super) fn router(core: Core) -> Router {
         .merge(jadro_backup::request_routes(
             core.identity.clone(),
             core.db.clone(),
-            cfg!(target_os = "linux") && std::env::var("JADRO_BACKUP_MANUAL").as_deref() == Ok("1"),
+            jadro_backup::manual_configured(),
         ))
         .merge(jadro_backup::retention_routes(
             core.identity.clone(),
@@ -81,6 +81,7 @@ pub(super) fn router(core: Core) -> Router {
                 .map(jadro_games::routes)
                 .unwrap_or_default(),
         )
+        .merge(core.tasks().routes())
         .merge(jadro_backup::destination_routes(core.identity.clone()))
         .merge(jadro_backup::offsite_routes(core.identity.clone()))
         .merge(jadro_backup::routes(
@@ -295,6 +296,7 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
             "workloads.manage",
             "audit.view",
             "backups.manage",
+            "tasks.manage",
             "accounts.manage",
             "devices.manage",
         ]);

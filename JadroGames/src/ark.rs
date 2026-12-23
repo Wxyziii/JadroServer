@@ -657,6 +657,27 @@ impl Games {
         Ok(())
     }
 
+    pub(crate) async fn restart_map(&self, id: &str) -> Reply<()> {
+        self.stop_only(id, false).await?;
+        // A map that ran out of memory already says why it stays off.
+        if self.map_ran_out(id) {
+            return Ok(());
+        }
+        self.start_map(id).await
+    }
+
+    /// A start nobody waits for: not without room, nor with memory that wasn't enough before.
+    pub(crate) async fn start_map_by_itself(&self, map: &Map) -> Reply<()> {
+        if let Some(why) = Self::map_starved(map) {
+            return Err(Fault::conflict(why));
+        }
+        let free = self.room(map).await?;
+        if free < map.doc.memory_mb {
+            return Err(Fault::conflict(Self::no_room(map, free)));
+        }
+        self.start_map(&map.id).await
+    }
+
     /// Without the backup, for a map that starts again at once.
     async fn stop_only(&self, id: &str, kill: bool) -> Reply<()> {
         let _busy = self.claim_map(id, "stopping")?;
@@ -1977,12 +1998,7 @@ async fn act(
             "start" => me.start_map(&id).await,
             "stop" => me.stop_map(&id, false).await,
             "kill" => me.stop_map(&id, true).await,
-            _ => match me.stop_only(&id, false).await {
-                // The map already says why it stays off.
-                Ok(()) if me.map_ran_out(&id) => Ok(()),
-                Ok(()) => me.start_map(&id).await,
-                Err(fault) => Err(fault),
-            },
+            _ => me.restart_map(&id).await,
         };
         if let Err(fault) = result {
             let _ = me

@@ -84,6 +84,82 @@ pub fn routes<S: Clone + Send + Sync + 'static>(
         })
 }
 
+/// A machine's containers and Compose projects by name, for scheduled tasks. Jadro's own, such as
+/// game servers, are left out.
+pub async fn names(db: &SqlitePool, hub: &Hub, machine: &str) -> Reply<(Vec<String>, Vec<String>)> {
+    let patience = Duration::from_secs(5);
+    let names = |rows: Value| -> Vec<String> {
+        let rows = rows.as_array().into_iter().flatten();
+        rows.filter_map(|r| r["name"].as_str().map(str::to_owned))
+            .filter(|n| {
+                !["jadro-game-", "jadro-ark-", "jadro-playit"]
+                    .iter()
+                    .any(|own| n.starts_with(own))
+            })
+            .collect()
+    };
+    let (containers, projects) = tokio::try_join!(
+        hub.ask(machine, &Call::Containers, patience),
+        hub.ask(machine, &Call::Projects, patience)
+    )?;
+    // A saved project that isn't running is unknown to Docker.
+    let mut projects = names(projects);
+    let saved: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM docker_projects WHERE machine_id=? ORDER BY name")
+            .bind(machine)
+            .fetch_all(db)
+            .await?;
+    projects.extend(saved);
+    projects.sort();
+    projects.dedup();
+    Ok((names(containers), projects))
+}
+
+/// Starts, stops or restarts a container by its name, which it keeps when it is made anew.
+pub async fn act_by_name(hub: &Hub, machine: &str, name: &str, action: &str) -> Reply<()> {
+    let rows: Value = hub
+        .ask(machine, &Call::Containers, Duration::from_secs(60))
+        .await?;
+    let id = rows
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["name"] == name)
+        .and_then(|r| r["id"].as_str())
+        .ok_or_else(|| Fault::new(404, format!("The container “{name}” is gone")))?;
+    let call = Call::ContainerAction {
+        id: id.into(),
+        action: action.into(),
+    };
+    hub.ask::<Value>(machine, &call, Duration::from_secs(600))
+        .await
+        .map(drop)
+}
+
+pub async fn act_on_project(
+    db: &SqlitePool,
+    hub: &Hub,
+    machine: &str,
+    name: &str,
+    action: &str,
+) -> Reply<()> {
+    let compose: Option<String> =
+        sqlx::query_scalar("SELECT compose FROM docker_projects WHERE machine_id=? AND name=?")
+            .bind(machine)
+            .bind(name)
+            .fetch_optional(db)
+            .await?;
+    let call = Call::ProjectAction {
+        name: name.into(),
+        action: action.into(),
+        compose,
+    };
+    // Pulling images takes as long as the connection needs.
+    hub.ask::<Value>(machine, &call, Duration::from_secs(3600))
+        .await
+        .map(drop)
+}
+
 impl App {
     /// The administrator, if the machine offers containers.
     async fn admin(&self, headers: &HeaderMap, machine: &str) -> Reply<String> {
