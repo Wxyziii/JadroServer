@@ -23316,6 +23316,9 @@
                 "type": "boolean"
               }
             }
+          },
+          "memory_warning": {
+            "$ref": "#/components/schemas/MemoryWarning"
           }
         }
       },
@@ -25054,6 +25057,38 @@
           },
           "options": {
             "$ref": "#/components/schemas/TerrariaOptions"
+          }
+        }
+      },
+      "MemoryWarning": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "A game server close to its memory limit, or one that stopped because it ran out",
+        "required": [
+          "kind",
+          "text",
+          "suggested_bytes"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "high",
+              "out"
+            ]
+          },
+          "text": {
+            "type": "string"
+          },
+          "suggested_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "A limit that should do; null when its machine has no more to give"
           }
         }
       }

@@ -306,7 +306,10 @@ impl Games {
         let mut result = work.await;
         drop(claims);
         for id in &stopped {
-            let started = self.start(id).await;
+            let started = match self.check_starved(id).await {
+                Ok(()) => self.start(id).await,
+                starved => starved,
+            };
             result = result.and(started);
         }
         result

@@ -624,6 +624,7 @@ async fn act(
         }),
         "restart" => job!(games, actor, game, &kind, "stopping", 2, async move {
             me.halt(&id, "stop").await?;
+            me.check_starved(&id).await?;
             me.start(&id).await
         }),
         "update" if game.steam().is_some() => {

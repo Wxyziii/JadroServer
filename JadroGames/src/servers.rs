@@ -539,6 +539,7 @@ impl Games {
                 g.doc.wanted = true;
                 g.doc.crashed = false;
                 g.doc.detail = None;
+                g.doc.out_of_memory_mb = None;
             })
             .await?;
             lock_crashes(self, id);
@@ -565,7 +566,15 @@ impl Games {
         if !game.doc.installed {
             return Ok(());
         }
-        self.container(&game, action).await
+        self.container(&game, action).await?;
+        let ran_out = action == "stop"
+            && crate::lock(&self.live)
+                .get(id)
+                .is_some_and(|l| crate::memory::ended_so(&l.row));
+        if ran_out {
+            self.note_ran_out(&game, true).await;
+        }
+        Ok(())
     }
 
     /// Moves to another version, or makes sure the same one is installed again.
@@ -688,6 +697,11 @@ impl Games {
                     g.name = name.into();
                 }
                 g.doc.memory_mb = memory_mb;
+                if g.doc.out_of_memory_mb.is_some_and(|had| had < memory_mb) {
+                    g.doc.out_of_memory_mb = None;
+                    g.doc.crashed = false;
+                    g.doc.detail = None;
+                }
                 g.port = port;
                 g.doc.networks = networks;
                 if let Some(public) = public {
@@ -856,6 +870,14 @@ impl Games {
             "players_online":if state == "running" { row["status"]["online"].clone() } else { Value::Null },
             "max_players":game.doc.max_players,"motd":game.doc.motd,"cpu_percent":number("cpu_percent"),
             "memory_bytes":number("memory_bytes"),"memory_limit_bytes":game.doc.memory_mb << 20,
+            "memory_warning":crate::memory::warning(
+                game.doc.out_of_memory_mb.filter(|_| !on),
+                game.doc.detail.as_deref(),
+                on && live.pressure.high,
+                row["memory_bytes"].as_u64(),
+                game.doc.memory_mb,
+                offers.get(&game.machine).map_or(0, |o| o.memory_mb),
+            ),
             "playit":self.playit_state(game),"tps":null,"started_at":number("started_at"),"world_bytes":live.world_bytes,
             "last_backup_at":last,"online_mode":game.doc.online_mode,"whitelist":game.doc.whitelist,
             "can_manage":true,"icon":self.web.icon(pack.and_then(|p| p.icon.as_deref())),
@@ -908,6 +930,7 @@ impl Games {
 fn lock_crashes(games: &Games, id: &str) {
     if let Some(live) = crate::lock(&games.live).get_mut(id) {
         live.crashes.clear();
+        live.starved = false;
     }
 }
 

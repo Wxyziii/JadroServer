@@ -5,9 +5,11 @@
 
 use crate::{
     contract::{Call, FileCall, GameSpec, valid_game, valid_name, valid_path},
-    engine::{Engine, finish, no_cli},
+    engine::{Engine, Lines, encode, finish, no_cli},
     host::{Follow, Inner, follow, seconds},
 };
+use http_body_util::BodyExt;
+use hyper::Method;
 use jadro_link::{Fault, Reply, Session};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, net::IpAddr, process::Stdio, time::Duration};
@@ -303,7 +305,8 @@ impl Games {
     async fn list(&self, host: &Inner) -> Reply<Value> {
         // Every server is measured at once (stats and a status ping of up to 2 s each), so the
         // list takes as long as the slowest server rather than the sum of all of them.
-        let rows = rows(&host.engine).await?;
+        let (rows, ran_out) = tokio::join!(rows(&host.engine), ran_out(&host.engine));
+        let (rows, ran_out) = (rows?, &ran_out);
         let items = futures_util::future::join_all(rows.iter().map(|row| async move {
             let state = &row["State"];
             let running = state["Status"] == "running";
@@ -334,6 +337,7 @@ impl Games {
                 "id": row["Config"]["Labels"]["org.jadro.game"], "container_id": id,
                 "state": state["Status"], "exit_code": state["ExitCode"],
                 "out_of_memory": state["OOMKilled"], "restart_count": row["RestartCount"],
+                "ran_out_at": ran_out.get(id), "steam": row["Config"]["Labels"]["org.jadro.steam"],
                 "started_at": seconds(&state["StartedAt"]), "cpu_percent": cpu,
                 "memory_bytes": memory, "memory_limit_bytes": row["HostConfig"]["Memory"],
                 "status": status,
@@ -886,6 +890,37 @@ async fn varint(stream: &mut TcpStream) -> Option<u32> {
         }
     }
     None
+}
+
+/// When each server last ran out of memory within a quarter of an hour. Docker starts a server
+/// again at once and forgets why it ended, so its events are asked.
+async fn ran_out(engine: &Engine) -> BTreeMap<String, i64> {
+    let mut found = BTreeMap::new();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let filters = encode(r#"{"type":["container"],"event":["oom"],"label":["org.jadro.game"]}"#);
+    let path = format!("/events?since={}&until={now}&filters={filters}", now - 900);
+    let read = async {
+        let mut body = engine.open(Method::GET, &path, None).await.ok()?;
+        let mut lines = Lines::default();
+        while let Some(Ok(frame)) = body.frame().await {
+            let Ok(data) = frame.into_data() else {
+                continue;
+            };
+            for line in lines.push(&data) {
+                let event: Value = serde_json::from_slice(&line).unwrap_or_default();
+                if let (Some(id), Some(at)) =
+                    (event["Actor"]["ID"].as_str(), event["time"].as_i64())
+                {
+                    found.insert(id.to_owned(), at);
+                }
+            }
+        }
+        Some(())
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(5), read).await;
+    found
 }
 
 #[cfg(test)]

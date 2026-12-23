@@ -389,6 +389,7 @@ impl Games {
                     if games.running(&game) {
                         let _busy = games.claim(&id, "restarting")?;
                         games.halt(&id, "stop").await?;
+                        games.check_starved(&id).await?;
                         games.start(&id).await?;
                     }
                 }

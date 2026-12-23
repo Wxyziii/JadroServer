@@ -18,6 +18,7 @@ mod configs;
 mod content;
 mod files;
 mod hosts;
+mod memory;
 mod packs;
 mod playit;
 mod routes;
@@ -124,6 +125,8 @@ pub struct Doc {
     pub wanted: bool,
     pub crashed: bool,
     pub detail: Option<String>,
+    /// The limit it had when it last ran out of memory, until it starts again.
+    pub out_of_memory_mb: Option<u64>,
     /// Settings for server.properties that apply at the next start.
     pub pending: BTreeMap<String, String>,
     pub schedules: Vec<backups::Schedule>,
