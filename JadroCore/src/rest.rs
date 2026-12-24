@@ -297,6 +297,7 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
             "audit.view",
             "backups.manage",
             "tasks.manage",
+            "automation.manage",
             "accounts.manage",
             "devices.manage",
         ]);
@@ -861,6 +862,7 @@ mod tests {
             drive: None,
             games: None,
             hub: jadro_link::Hub::default(),
+            watch: Default::default(),
         };
         let first = token();
         let second = token();

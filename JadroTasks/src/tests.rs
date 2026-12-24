@@ -9,6 +9,8 @@ struct Fake {
     fails: Arc<Mutex<bool>>,
     slow: Arc<Mutex<bool>>,
     trouble: Arc<Mutex<usize>>,
+    told: Arc<Mutex<Vec<String>>>,
+    facts: Arc<Mutex<Vec<rules::Fact>>>,
 }
 
 impl Host for Fake {
@@ -42,8 +44,23 @@ impl Host for Fake {
     async fn others(&self) -> Reply<Vec<Value>> {
         Ok(Vec::new())
     }
-    async fn trouble(&self, _: &str, _: &str) {
-        *self.trouble.lock().unwrap() += 1;
+    async fn tell(&self, _: &str, kind: &'static str, text: &str) {
+        if kind.ends_with(".failed") {
+            *self.trouble.lock().unwrap() += 1;
+        }
+        self.told.lock().unwrap().push(format!("{kind} {text}"));
+    }
+    async fn facts(&self) -> Reply<Vec<rules::Fact>> {
+        Ok(self.facts.lock().unwrap().clone())
+    }
+    async fn news(&self, _: Option<i64>) -> Reply<(i64, Vec<rules::News>)> {
+        Ok((0, Vec::new()))
+    }
+    async fn past(&self, _: &str, _: &rules::Fact) -> Reply<Option<Vec<rules::Past>>> {
+        Ok(None)
+    }
+    async fn reported(&self, _: &str) -> Reply<Option<Vec<(i64, String)>>> {
+        Ok(None)
     }
 }
 
@@ -58,6 +75,7 @@ async fn tasks() -> Tasks<Fake> {
         identity: Identity::new(db.clone(), "x".into(), None).unwrap(),
         db,
         host: Fake::default(),
+        watch: Default::default(),
     }
 }
 
@@ -226,4 +244,356 @@ async fn deleting_takes_the_history_along() {
         .await
         .unwrap();
     assert!(runs(&t).await.is_empty());
+}
+
+// ---- Rules ----
+
+use rules::{Fact, Hit, News, Past, Rule, Watch, would_have};
+
+fn rule(change: Value) -> Rule {
+    let mut all = json!({"trigger":"server.empty","minutes":60,"then":{"action":"server.stop"}});
+    all.as_object_mut()
+        .unwrap()
+        .extend(change.as_object().unwrap().clone());
+    serde_json::from_value(all).unwrap()
+}
+fn server(state: &str, players: u64) -> Fact {
+    Fact {
+        kind: "server",
+        target: "game",
+        id: "a".into(),
+        name: "Deep".into(),
+        machine_id: "m".into(),
+        state: state.into(),
+        players: Some(players),
+        ..Default::default()
+    }
+}
+fn at(minute: i64) -> chrono::DateTime<Utc> {
+    chrono::DateTime::from_timestamp(1_798_000_000 + minute * 60, 0).unwrap()
+}
+fn texts(hits: Vec<Hit>) -> Vec<String> {
+    hits.into_iter().map(|h| h.happened).collect()
+}
+
+#[test]
+fn a_lasting_state_counts_once_until_it_ends() {
+    let rules = [("r".to_owned(), rule(json!({})))];
+    let mut w = Watch::default();
+    let mut look = |state, players, minute| {
+        texts(w.look(&rules, vec![server(state, players)], &[], at(minute)))
+    };
+    assert!(look("running", 0, 0).is_empty());
+    assert!(look("running", 0, 59).is_empty());
+    assert_eq!(look("running", 0, 60), ["nobody played for an hour"]);
+    assert!(look("running", 0, 500).is_empty(), "once is enough");
+    assert!(look("running", 2, 501).is_empty());
+    assert!(look("running", 0, 502).is_empty(), "the time starts again");
+    assert_eq!(look("running", 0, 562).len(), 1);
+    assert!(look("stopped", 0, 563).is_empty());
+}
+
+#[test]
+fn events_need_a_before_and_respect_the_pause() {
+    let rules = [(
+        "r".to_owned(),
+        rule(json!({"trigger":"server.crashed","pause_minutes":15})),
+    )];
+    let mut w = Watch::default();
+    let mut look = |state, minute| texts(w.look(&rules, vec![server(state, 0)], &[], at(minute)));
+    assert!(
+        look("crashed", 0).is_empty(),
+        "it was so before Jadro looked"
+    );
+    assert!(look("running", 1).is_empty());
+    assert_eq!(look("crashed", 2), ["crashed"]);
+    assert!(look("running", 3).is_empty());
+    assert!(look("crashed", 4).is_empty(), "still resting");
+    look("running", 5);
+    assert_eq!(look("crashed", 20).len(), 1);
+}
+
+#[test]
+fn a_rule_does_not_react_to_its_own_work() {
+    let rules = [(
+        "r".to_owned(),
+        rule(
+            json!({"trigger":"server.stopped","then":{"action":"server.start"},"pause_minutes":5}),
+        ),
+    )];
+    let mut w = Watch::default();
+    w.look(&rules, vec![server("running", 0)], &[], at(0));
+    assert_eq!(
+        w.look(&rules, vec![server("stopped", 0)], &[], at(1)).len(),
+        1
+    );
+    w.look(&rules, vec![server("running", 0)], &[], at(8));
+    w.acted("r", "a", at(8).timestamp());
+    assert!(
+        w.look(&rules, vec![server("stopped", 0)], &[], at(9))
+            .is_empty()
+    );
+    w.look(&rules, vec![server("running", 0)], &[], at(20));
+    assert_eq!(
+        w.look(&rules, vec![server("stopped", 0)], &[], at(21))
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_lost_connection_is_no_stop_and_no_start() {
+    let rules = [
+        ("a".to_owned(), rule(json!({"trigger":"server.stopped"}))),
+        ("b".to_owned(), rule(json!({"trigger":"server.started"}))),
+    ];
+    let mut w = Watch::default();
+    for (i, state) in [
+        "running",
+        "unreachable",
+        "running",
+        "unreachable",
+        "stopped",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            w.look(&rules, vec![server(state, 0)], &[], at(i as i64))
+                .is_empty(),
+            "{state}"
+        );
+    }
+}
+
+#[test]
+fn joining_right_after_a_start_counts() {
+    let rules = [("r".to_owned(), rule(json!({"trigger":"server.joined"})))];
+    let mut w = Watch::default();
+    w.look(&rules, vec![server("starting", 0)], &[], at(0));
+    assert_eq!(
+        texts(w.look(&rules, vec![server("running", 1)], &[], at(1))),
+        ["someone joined (1 person plays)"]
+    );
+    assert!(
+        w.look(&rules, vec![server("running", 0)], &[], at(30))
+            .is_empty()
+    );
+    assert_eq!(
+        w.look(&rules, vec![server("running", 1)], &[], at(60))
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn hours_may_cross_midnight_in_a_persons_zone() {
+    let hours = json!({"from":22*60,"to":7*60,"time_zone":"Europe/Oslo"});
+    let r = rule(json!({"trigger":"server.memory","limit":90,"minutes":0,"hours":hours}));
+    let readings = |clock: &str| {
+        let at = chrono::NaiveDateTime::parse_from_str(clock, "%Y-%m-%d %H:%M").unwrap();
+        let at = at.and_utc().timestamp();
+        would_have(
+            &r,
+            &[Past {
+                at,
+                part: String::new(),
+                value: 95.0,
+            }],
+        )
+        .len()
+    };
+    assert_eq!(readings("2026-12-24 21:30"), 1, "22:30 in Oslo");
+    assert_eq!(readings("2026-12-24 05:59"), 1);
+    assert_eq!(readings("2026-12-24 06:00"), 0, "07:00 in Oslo");
+    assert_eq!(readings("2026-12-24 12:00"), 0);
+}
+
+#[test]
+fn disks_are_watched_one_by_one_and_reports_by_kind() {
+    let rules = [
+        (
+            "d".to_owned(),
+            rule(
+                json!({"trigger":"machine.disk","limit":90,"minutes":0,"then":{"action":"notify"}}),
+            ),
+        ),
+        (
+            "b".to_owned(),
+            rule(json!({"trigger":"backup.failed","then":{"action":"notify"}})),
+        ),
+    ];
+    let fact = Fact {
+        kind: "machine",
+        id: "m".into(),
+        name: "jadro".into(),
+        state: "online".into(),
+        disks: vec![("/".into(), 50.0), ("/srv/backups".into(), 93.4)],
+        ..Default::default()
+    };
+    let news = [News {
+        kind: "backup.failed".into(),
+        target: "backup".into(),
+        machine_id: "m".into(),
+    }];
+    let mut w = Watch::default();
+    assert_eq!(
+        texts(w.look(&rules, vec![fact], &news, at(0))),
+        [
+            "/srv/backups is 93 % full",
+            "The nightly backup fails (backup)"
+        ]
+    );
+}
+
+#[test]
+fn the_dry_run_counts_like_the_real_one() {
+    let r = rule(json!({"minutes":10,"pause_minutes":5}));
+    let past: Vec<Past> = [
+        (0, 0),
+        (5, 0),
+        (10, 0),
+        (15, 0),
+        (20, 1),
+        (25, 0),
+        (34, 0),
+        (35, 0),
+        (100, 0),
+        (105, 0),
+    ]
+    .into_iter()
+    .map(|(m, players)| Past {
+        at: at(m).timestamp(),
+        part: String::new(),
+        value: f64::from(players),
+    })
+    .collect();
+    let minutes: Vec<_> = would_have(&r, &past)
+        .into_iter()
+        .map(|t| (t - at(0).timestamp()) / 60)
+        .collect();
+    assert_eq!(minutes, [10, 35], "a gap in the readings starts over");
+}
+
+async fn with_rule(t: &Tasks<Fake>, change: Value) -> String {
+    let id = uuid::Uuid::new_v4().to_string();
+    let r = t.check_rule(rule(change), None).await.unwrap();
+    sqlx::query("INSERT INTO rules(id,name,enabled,document) VALUES(?,'Rule',1,?)")
+        .bind(&id)
+        .bind(serde_json::to_string(&r).unwrap())
+        .execute(&t.db)
+        .await
+        .unwrap();
+    id
+}
+async fn state(t: &Tasks<Fake>, new: Fact) {
+    *t.host.facts.lock().unwrap() = vec![new];
+    t.react(&[]).await.unwrap();
+}
+async fn rule_runs(t: &Tasks<Fake>) -> Vec<(String, String, String)> {
+    for _ in 0..200 {
+        let rows: Vec<(String, String, String)> =
+            sqlx::query_as("SELECT state,action,target FROM rule_runs ORDER BY id")
+                .fetch_all(&t.db)
+                .await
+                .unwrap();
+        if rows.iter().all(|r| r.0 != "running") {
+            return rows;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("a rule doesn't end");
+}
+
+#[tokio::test]
+async fn a_rule_acts_on_the_server_it_is_about() {
+    let t = tasks().await;
+    with_rule(
+        &t,
+        json!({"trigger":"server.crashed","then":{"action":"server.restart"}}),
+    )
+    .await;
+    state(&t, server("running", 0)).await;
+    state(&t, server("crashed", 0)).await;
+    assert_eq!(
+        rule_runs(&t).await,
+        [("succeeded".into(), "game.restart".into(), "a".into())]
+    );
+    assert_eq!(
+        *t.host.ran.lock().unwrap(),
+        [r#"game.restart a {"warn_minutes":0}"#]
+    );
+}
+
+#[tokio::test]
+async fn a_rule_that_asks_waits_and_does_nothing_twice() {
+    let t = tasks().await;
+    with_rule(
+        &t,
+        json!({"trigger":"server.crashed","approve":true,"pause_minutes":5}),
+    )
+    .await;
+    state(&t, server("running", 0)).await;
+    state(&t, server("crashed", 0)).await;
+    assert_eq!(rule_runs(&t).await[0].0, "waiting");
+    assert!(t.host.ran.lock().unwrap().is_empty());
+    assert_eq!(
+        *t.host.told.lock().unwrap(),
+        ["rule.waiting Rule: Deep crashed"]
+    );
+    sqlx::query("UPDATE rule_runs SET at=at-4000")
+        .execute(&t.db)
+        .await
+        .unwrap();
+    t.react(&[]).await.unwrap();
+    assert_eq!(rule_runs(&t).await[0].0, "expired");
+}
+
+#[tokio::test]
+async fn three_failures_switch_a_rule_off() {
+    let t = tasks().await;
+    let id = with_rule(&t, json!({"trigger":"server.crashed","pause_minutes":5})).await;
+    *t.host.fails.lock().unwrap() = true;
+    for _ in 0..4 {
+        lock(&t.watch).forget(&id);
+        state(&t, server("running", 0)).await;
+        state(&t, server("crashed", 0)).await;
+        rule_runs(&t).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert_eq!(rule_runs(&t).await.len(), 3);
+    assert_eq!(*t.host.trouble.lock().unwrap(), 1);
+    assert!(!t.stored_rules().await.unwrap()[0].enabled);
+}
+
+#[tokio::test]
+async fn rules_that_cant_work_are_refused() {
+    let t = tasks().await;
+    *t.host.facts.lock().unwrap() = vec![server("running", 0)];
+    for change in [
+        json!({"trigger":"moon.full"}),
+        json!({"subject":"nobody"}),
+        json!({"minutes":2000}),
+        json!({"pause_minutes":1}),
+        json!({"trigger":"server.memory","limit":101}),
+        json!({"then":{"action":"shell.run"}}),
+        json!({"then":{"action":"game.stop","target":"nobody"}}),
+        json!({"then":{"action":"game.command","target":"v","input":{"command":"x"}}}),
+        json!({"trigger":"machine.offline","then":{"action":"server.stop"}}),
+        json!({"hours":{"from":60,"to":60,"time_zone":"Europe/Oslo"}}),
+        json!({"hours":{"from":60,"to":90,"time_zone":"Mars"}}),
+    ] {
+        assert!(
+            t.check_rule(rule(change.clone()), None).await.is_err(),
+            "{change}"
+        );
+    }
+    let kept = t
+        .check_rule(rule(json!({"subject":"a","limit":5})), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        (kept.subject_name.as_deref(), kept.limit),
+        (Some("Deep"), None)
+    );
 }

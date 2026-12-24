@@ -28,6 +28,13 @@ pub struct Live {
     saving: bool,
 }
 
+impl Live {
+    /// How often it was started again since a person started it.
+    pub(crate) fn crashes(&self) -> i64 {
+        self.restarts
+    }
+}
+
 impl Games {
     pub(crate) fn running(&self, game: &Game) -> bool {
         let live = lock(&self.live);

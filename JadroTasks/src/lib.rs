@@ -4,6 +4,8 @@
 //! for the host. What an action does is up to the [`Host`], which Core implements.
 
 pub mod cron;
+mod rule_routes;
+pub mod rules;
 
 use axum::{
     Json, Router,
@@ -20,7 +22,12 @@ use jadro_link::{Fault, Reply};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
-use std::{collections::HashMap, future::Future, time::Duration};
+use std::{
+    collections::HashMap,
+    future::Future,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 /// Later than this, a run counts as missed.
 const LATE: i64 = 120;
@@ -133,7 +140,31 @@ pub trait Host: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = Reply<Outcome>> + Send;
     /// Schedules that are kept elsewhere, as items for the list.
     fn others(&self) -> impl Future<Output = Reply<Vec<Value>>> + Send;
-    fn trouble(&self, machine: &str, task: &str) -> impl Future<Output = ()> + Send;
+    /// Reports something about a machine, as a notification.
+    fn tell(
+        &self,
+        machine: &str,
+        kind: &'static str,
+        text: &str,
+    ) -> impl Future<Output = ()> + Send;
+    /// Every server and machine as it is now.
+    fn facts(&self) -> impl Future<Output = Reply<Vec<rules::Fact>>> + Send;
+    /// What was reported after a record, and the last record there is.
+    fn news(
+        &self,
+        after: Option<i64>,
+    ) -> impl Future<Output = Reply<(i64, Vec<rules::News>)>> + Send;
+    /// Earlier readings for a lasting state, oldest first; `None` if there are none kept.
+    fn past(
+        &self,
+        trigger: &str,
+        fact: &rules::Fact,
+    ) -> impl Future<Output = Reply<Option<Vec<rules::Past>>>> + Send;
+    /// When something was reported lately, and about what; `None` for what isn't recorded.
+    fn reported(
+        &self,
+        kind: &str,
+    ) -> impl Future<Output = Reply<Option<Vec<(i64, String)>>>> + Send;
 }
 
 #[derive(Clone)]
@@ -141,6 +172,12 @@ pub struct Tasks<H> {
     pub db: SqlitePool,
     pub identity: Identity,
     pub host: H,
+    /// Shared by everything that looks after the rules.
+    pub watch: Arc<Mutex<rules::Watch>>,
+}
+
+pub(crate) fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -466,7 +503,9 @@ impl<H: Host> Tasks<H> {
             _ => None,
         };
         if failures == Some(TROUBLE) {
-            self.host.trouble(&task.machine_id, &task.name).await;
+            self.host
+                .tell(&task.machine_id, "task.failed", &task.name)
+                .await;
         }
         self.tidy(&task.id).await
     }
@@ -543,6 +582,7 @@ impl<H: Host> Tasks<H> {
             )
             .route("/v1/tasks/{id}/run", post(run_now::<H>))
             .route("/v1/tasks/{id}/runs", get(runs::<H>))
+            .merge(rule_routes::routes())
             .with_state(self)
     }
 }
@@ -667,7 +707,7 @@ async fn runs<H: Host>(State(tasks): App<H>, Path(id): Path<String>, headers: He
 mod tests;
 
 #[cfg(test)]
-mod rules {
+mod inputs {
     use super::*;
 
     fn input(action: &str, given: Value) -> Reply<Value> {

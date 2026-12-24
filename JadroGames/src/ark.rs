@@ -468,6 +468,16 @@ impl Games {
                 .is_none_or(|row| row["state"] != "running")
     }
 
+    /// The Agent's last answer about a map, who plays there, and what Jadro does with it.
+    pub(crate) fn map_now(&self, id: &str) -> (Value, Option<u64>, Option<&'static str>) {
+        let live = lock(&self.ark);
+        (
+            live.rows.get(id).cloned().unwrap_or(Value::Null),
+            live.players.get(id).map(|p| p.len() as u64),
+            live.busy.get(id).copied(),
+        )
+    }
+
     pub(crate) fn map_running(&self, map: &Map) -> bool {
         lock(&self.ark)
             .rows

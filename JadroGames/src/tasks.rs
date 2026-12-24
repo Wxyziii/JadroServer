@@ -2,7 +2,10 @@
 
 use crate::{Game, Games};
 use jadro_link::{Fault, Reply};
-use jadro_tasks::{Outcome, Target, cron};
+use jadro_tasks::{
+    Outcome, Target, cron,
+    rules::{Fact, Past},
+};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -210,4 +213,94 @@ pub(crate) fn next_times(cron: &str, zone: chrono_tz::Tz, enabled: bool) -> (Val
         cron.next(zone, chrono::Utc::now()).map(|t| t.timestamp())
     });
     (json!(next), times)
+}
+
+/// Every game server and ARK map as it is now, for rules.
+impl Games {
+    pub async fn facts(&self) -> Reply<Vec<Fact>> {
+        let share = |row: &Value, limit_mb: u64| {
+            let used = row["memory_bytes"].as_f64()?;
+            (limit_mb > 0).then(|| (used / (limit_mb << 20) as f64 * 100.0).min(100.0))
+        };
+        let mut out = Vec::new();
+        for game in self.load(None, false).await? {
+            let live = crate::lock(&self.live)
+                .get(&game.id)
+                .cloned()
+                .unwrap_or_default();
+            let (state, _) = self.state(&game, &live);
+            let on = state == "running";
+            out.push(Fact {
+                kind: "server",
+                target: "game",
+                state: state.into(),
+                // Docker starts some again so fast that nobody sees them down.
+                crashes: live.crashes(),
+                out_of_memory: live.starved || game.doc.out_of_memory_mb.is_some(),
+                players: live.row["status"]["online"].as_u64().filter(|_| on),
+                cpu: live.row["cpu_percent"].as_f64().filter(|_| on),
+                memory: share(&live.row, game.doc.memory_mb).filter(|_| on),
+                disks: Vec::new(),
+                id: game.id,
+                name: game.name,
+                machine_id: game.machine,
+            });
+        }
+        for map in self.ark_maps(None).await? {
+            let (row, players, busy) = self.map_now(&map.id);
+            let connected = self.hub.capabilities(&map.machine).is_some();
+            let running = row["state"] == "running";
+            let state = match busy {
+                _ if !connected => "unreachable",
+                Some(doing) => doing,
+                None if running && self.starting(&map.id).is_some() => "starting",
+                None if running => "running",
+                None if map.doc.crashed => "crashed",
+                None => "stopped",
+            };
+            let on = state == "running";
+            out.push(Fact {
+                kind: "server",
+                target: "ark",
+                state: state.into(),
+                crashes: 0,
+                out_of_memory: map.doc.out_of_memory_mb.is_some(),
+                players: players.filter(|_| on),
+                cpu: row["cpu_percent"].as_f64().filter(|_| on),
+                memory: share(&row, map.doc.memory_mb).filter(|_| on),
+                disks: Vec::new(),
+                id: map.id,
+                name: map.name,
+                machine_id: map.machine,
+            });
+        }
+        Ok(out)
+    }
+
+    /// A day of a server's readings: its players, or its memory in percent.
+    pub async fn past(&self, id: &str, players: bool) -> Reply<Vec<Past>> {
+        let game = self.find(id).await?;
+        let limit = (game.doc.memory_mb << 20) as f64;
+        let rows: Vec<(i64, Option<i64>, Option<i64>)> = sqlx::query_as(
+            "SELECT time,players_online,memory_bytes FROM game_samples WHERE game_id=? ORDER BY time",
+        )
+        .bind(id)
+        .fetch_all(&self.jobs.db)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(at, online, memory)| {
+                let value = if players {
+                    online? as f64
+                } else {
+                    memory? as f64 / limit * 100.0
+                };
+                Some(Past {
+                    at,
+                    part: String::new(),
+                    value,
+                })
+            })
+            .collect())
+    }
 }
