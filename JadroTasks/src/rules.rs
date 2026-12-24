@@ -219,13 +219,20 @@ impl Rule {
     fn holds(&self, fact: &Fact) -> Vec<(String, bool, String)> {
         let limit = f64::from(self.limit.unwrap_or(100));
         let one = |value: Option<f64>, what: &str| match value {
-            Some(v) => vec![(String::new(), v > limit, format!("{what} at {v:.0} %"))],
+            Some(v) => vec![(
+                String::new(),
+                v > limit,
+                format!("{{}}: {what} at {v:.0} %"),
+            )],
             None => Vec::new(),
         };
         match self.trigger.as_str() {
             "server.empty" => {
                 let empty = fact.state == "running" && fact.players == Some(0);
-                let text = format!("nobody played for {}", span(self.minutes.unwrap_or(0)));
+                let text = format!(
+                    "Nobody played on {{}} for {}",
+                    span(self.minutes.unwrap_or(0))
+                );
                 vec![(String::new(), empty, text)]
             }
             "server.memory" if fact.state != "running" => {
@@ -240,7 +247,7 @@ impl Rule {
                     (
                         place.clone(),
                         *full > limit,
-                        format!("{place} is {full:.0} % full"),
+                        format!("{{}}: {place} is {full:.0} % full"),
                     )
                 })
                 .collect(),
@@ -251,6 +258,7 @@ impl Rule {
 
 fn span(minutes: u32) -> String {
     match minutes {
+        0 => "a moment".into(),
         1 => "1 minute".into(),
         60 => "an hour".into(),
         m if m % 60 == 0 => format!("{} hours", m / 60),
@@ -283,31 +291,31 @@ pub struct Watch {
     own: HashMap<(String, String), i64>,
 }
 
-/// What happened between two looks at a server or machine.
+/// What happened between two looks at a server or machine, with `{}` for its name.
 fn events(before: &Fact, now: &Fact) -> Vec<(&'static str, String)> {
     let mut found = Vec::new();
     let mut say = |id, text: &str| found.push((id, text.to_owned()));
     let turned = |to: &str| now.state == to && before.state != to;
     if now.kind == "machine" {
         if turned("offline") {
-            say("machine.offline", "stopped reporting");
+            say("machine.offline", "{} stopped reporting");
         } else if turned("online") {
-            say("machine.online", "reports again");
+            say("machine.online", "{} reports again");
         }
         return found;
     }
     if now.out_of_memory && !before.out_of_memory {
-        say("server.out_of_memory", "ran out of memory");
+        say("server.out_of_memory", "{} ran out of memory");
     }
     if turned("crashed") || now.crashes > before.crashes {
-        say("server.crashed", "crashed");
+        say("server.crashed", "{} crashed");
     }
     // A machine that comes back tells nothing new about its servers.
     if turned("running") && before.state != "unreachable" {
-        say("server.started", "is ready to play");
+        say("server.started", "{} is ready to play");
     }
     if turned("stopped") && before.state != "unreachable" {
-        say("server.stopped", "stopped");
+        say("server.stopped", "{} stopped");
     }
     // Someone may join before the first look at a server that just started.
     let was = match before.state.as_str() {
@@ -324,7 +332,7 @@ fn events(before: &Fact, now: &Fact) -> Vec<(&'static str, String)> {
         } else {
             "more people play"
         };
-        say("server.joined", &format!("someone joined ({text})"));
+        say("server.joined", &format!("Someone joined {{}} ({text})"));
     }
     found
 }
@@ -379,7 +387,7 @@ impl Watch {
                     name: fact.name.clone(),
                     machine_id: fact.machine_id.clone(),
                     target: fact.target,
-                    happened: text,
+                    happened: text.replace("{}", &fact.name),
                 };
                 if let Some((_, text)) = happened.iter().find(|(e, _)| *e == rule.trigger)
                     && !self.own_doing(id, &fact.id, now.timestamp())
@@ -434,6 +442,11 @@ impl Watch {
             self.before.insert(fact.id.clone(), fact);
         }
         hits
+    }
+
+    /// When a rule last applied to something, from before a restart.
+    pub fn recall(&mut self, rule: String, subject: String, at: i64) {
+        self.last.insert((rule, subject), at);
     }
 
     pub fn forget(&mut self, rule: &str) {
@@ -631,11 +644,7 @@ impl<H: Host> Tasks<H> {
 
     /// Writes down that a rule applied and does what it says.
     async fn fire(&self, stored: &Stored, rule: &Rule, hit: Hit) -> Reply<()> {
-        let subject = if hit.name.is_empty() {
-            hit.happened.clone()
-        } else {
-            format!("{} {}", hit.name, hit.happened)
-        };
+        let subject = hit.happened.clone();
         let same = SAME.iter().any(|(id, _)| *id == rule.then.action);
         let (action, target, target_name) = if same {
             let action = rule.then.action.replacen("server", hit.target, 1);
@@ -782,12 +791,29 @@ impl<H: Host> Tasks<H> {
         Ok(())
     }
 
+    /// A restart doesn't end the rest a rule takes.
+    pub(crate) async fn recall(&self) -> Reply<()> {
+        let rows: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT rule_id,subject,max(at) FROM rule_runs GROUP BY rule_id,subject",
+        )
+        .fetch_all(&self.db)
+        .await?;
+        let mut watch = crate::lock(&self.watch);
+        for (rule, subject, at) in rows {
+            watch.recall(rule, subject, at);
+        }
+        Ok(())
+    }
+
     /// Watches until Core stops.
     pub async fn keep_rules(self) {
         let closed = sqlx::query("UPDATE rule_runs SET state='failed',finished_at=unixepoch(),message='Jadro restarted meanwhile' WHERE state='running'")
             .execute(&self.db).await;
         if let Err(error) = closed {
             tracing::error!(%error, "cannot close interrupted rules");
+        }
+        if let Err(error) = self.recall().await {
+            tracing::error!(%error, "cannot read when rules last applied");
         }
         // Agents need a moment to connect, or everything would look as if it had just started.
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;

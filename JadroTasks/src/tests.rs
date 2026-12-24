@@ -285,7 +285,10 @@ fn a_lasting_state_counts_once_until_it_ends() {
     };
     assert!(look("running", 0, 0).is_empty());
     assert!(look("running", 0, 59).is_empty());
-    assert_eq!(look("running", 0, 60), ["nobody played for an hour"]);
+    assert_eq!(
+        look("running", 0, 60),
+        ["Nobody played on Deep for an hour"]
+    );
     assert!(look("running", 0, 500).is_empty(), "once is enough");
     assert!(look("running", 2, 501).is_empty());
     assert!(look("running", 0, 502).is_empty(), "the time starts again");
@@ -306,7 +309,7 @@ fn events_need_a_before_and_respect_the_pause() {
         "it was so before Jadro looked"
     );
     assert!(look("running", 1).is_empty());
-    assert_eq!(look("crashed", 2), ["crashed"]);
+    assert_eq!(look("crashed", 2), ["Deep crashed"]);
     assert!(look("running", 3).is_empty());
     assert!(look("crashed", 4).is_empty(), "still resting");
     look("running", 5);
@@ -373,7 +376,7 @@ fn joining_right_after_a_start_counts() {
     w.look(&rules, vec![server("starting", 0)], &[], at(0));
     assert_eq!(
         texts(w.look(&rules, vec![server("running", 1)], &[], at(1))),
-        ["someone joined (1 person plays)"]
+        ["Someone joined Deep (1 person plays)"]
     );
     assert!(
         w.look(&rules, vec![server("running", 0)], &[], at(30))
@@ -440,7 +443,7 @@ fn disks_are_watched_one_by_one_and_reports_by_kind() {
     assert_eq!(
         texts(w.look(&rules, vec![fact], &news, at(0))),
         [
-            "/srv/backups is 93 % full",
+            "jadro: /srv/backups is 93 % full",
             "The nightly backup fails (backup)"
         ]
     );
@@ -596,4 +599,25 @@ async fn rules_that_cant_work_are_refused() {
         (kept.subject_name.as_deref(), kept.limit),
         (Some("Deep"), None)
     );
+}
+
+#[tokio::test]
+async fn a_restart_does_not_end_the_rest() {
+    let t = tasks().await;
+    let full = || Fact {
+        kind: "machine",
+        id: "m".into(),
+        name: "jadro".into(),
+        state: "online".into(),
+        disks: vec![("/".into(), 95.0)],
+        ..Default::default()
+    };
+    let disk = json!({"trigger":"machine.disk","limit":90,"minutes":0,"then":{"action":"notify"},"pause_minutes":1440});
+    with_rule(&t, disk).await;
+    state(&t, full()).await;
+    assert_eq!(rule_runs(&t).await.len(), 1);
+    *lock(&t.watch) = Watch::default();
+    t.recall().await.unwrap();
+    state(&t, full()).await;
+    assert_eq!(rule_runs(&t).await.len(), 1);
 }
