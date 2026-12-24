@@ -3162,6 +3162,17 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "every",
+            "in": "query",
+            "required": false,
+            "description": "Only the last reading of each stretch of this many seconds, for charts of a long time",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400
+            }
           }
         ],
         "responses": {
@@ -20996,10 +21007,11 @@
               "enum": [
                 "processes",
                 "services",
-                "terminal"
+                "terminal",
+                "containers"
               ]
             },
-            "description": "Which pages about the system itself this machine has"
+            "description": "Which pages this machine has"
           }
         }
       },
