@@ -11,6 +11,8 @@ jadro-containers = { path = "../JadroContainers" }
 jadro-database = { path = "../JadroDatabase" }
 jadro-identity = { path = "../JadroIdentity" }
 jadro-link = { path = "../JadroLink" }
+jadro-tasks = { path = "../JadroTasks" }
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 hex.workspace = true

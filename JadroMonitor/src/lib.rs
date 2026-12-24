@@ -19,6 +19,11 @@ pub struct Sampler {
     nvidia: nvidia::Sampler,
 }
 
+/// The services this machine's administrator chose to watch; none if the list is wrong.
+pub fn monitored_units() -> Vec<String> {
+    service_monitor::configure().unwrap_or_default()
+}
+
 impl Sampler {
     pub fn configure() -> Result<Self> {
         let units = service_monitor::configure()?;

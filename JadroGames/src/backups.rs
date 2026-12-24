@@ -1,7 +1,6 @@
 //! Backups beside the server's own folder, and what happens on a schedule.
 
 use crate::{Doc, Game, Games, addons::Addon};
-use chrono::{DateTime, Datelike, Local, Timelike};
 use jadro_containers::contract::FileCall;
 use jadro_link::{Fault, Reply};
 use serde::{Deserialize, Serialize};
@@ -17,6 +16,9 @@ pub struct Schedule {
     id: String,
     action: String,
     cron: String,
+    /// Such as `Europe/Oslo`. Without one, the time is that of Core's computer.
+    #[serde(default)]
+    time_zone: Option<String>,
     #[serde(default)]
     command: Option<String>,
     #[serde(default)]
@@ -31,54 +33,21 @@ struct Snapshot {
     addons: Vec<(String, String, Addon)>,
 }
 
-/// Five fields as cron knows them: minute, hour, day, month, weekday.
-fn field(text: &str, low: u32, high: u32, value: Option<u32>) -> Option<bool> {
-    let mut hit = false;
-    for part in text.split(',') {
-        let (range, step) = match part.split_once('/') {
-            Some((range, step)) => (range, step.parse().ok().filter(|s| *s > 0)?),
-            None => (part, 1),
-        };
-        let (from, to) = match range {
-            "*" => (low, high),
-            range => match range.split_once('-') {
-                Some((a, b)) => (a.parse().ok()?, b.parse().ok()?),
-                None => {
-                    let from = range.parse().ok()?;
-                    (from, if part.contains('/') { high } else { from })
-                }
-            },
-        };
-        if from < low || to > high || from > to {
-            return None;
-        }
-        hit |= value.is_some_and(|v| (from..=to).contains(&v) && (v - from) % step == 0);
+impl Schedule {
+    /// In the shape of a scheduled task, which it is shown among.
+    pub(crate) fn as_task(&self, game: &Game) -> Value {
+        let zone = crate::tasks::zone(self.time_zone.as_deref());
+        let (next, upcoming) = crate::tasks::next_times(&self.cron, zone, self.enabled);
+        json!({
+            "id":format!("game:{}:{}", game.id, self.id),"revision":0,"name":game.name,
+            "action":format!("game.{}", self.action),
+            "target":{"kind":"game","id":game.id,"name":game.name,"machine_id":game.machine,"missing":false},
+            "input":{"command":self.command,"warn_minutes":self.warn_minutes},
+            "cron":self.cron,"time_zone":zone.name(),"enabled":self.enabled,"catch_up":false,
+            "next_at":next,"upcoming":upcoming,"failures":0,"last_run":null,
+            "managed_by":{"kind":"game","id":game.id},
+        })
     }
-    Some(hit)
-}
-
-fn due(cron: &str, at: Option<&DateTime<Local>>) -> Option<bool> {
-    let fields: Vec<_> = cron.split_whitespace().collect();
-    let [minute, hour, day, month, weekday] = fields[..] else {
-        return None;
-    };
-    let minute = field(minute, 0, 59, at.map(Timelike::minute))?;
-    let hour = field(hour, 0, 23, at.map(Timelike::hour))?;
-    let days = field(day, 1, 31, at.map(Datelike::day))?;
-    let month = field(month, 1, 12, at.map(Datelike::month))?;
-    let number = at.map(|t| t.weekday().num_days_from_sunday());
-    // Sunday is both 0 and 7.
-    let mut weekdays = field(weekday, 0, 7, number)?;
-    if number == Some(0) {
-        weekdays |= field(weekday, 0, 7, Some(7))?;
-    }
-    // As in cron: with both given, either may match.
-    let date = if day.starts_with('*') || weekday.starts_with('*') {
-        days && weekdays
-    } else {
-        days || weekdays
-    };
-    Some(minute && hour && month && date)
 }
 
 impl Games {
@@ -305,11 +274,9 @@ impl Games {
             if item.action == "command" && game.is_valheim() {
                 return Err(Fault::invalid("Valheim's server takes no commands"));
             }
-            if due(&item.cron, None).is_none() {
-                return Err(Fault::invalid(format!(
-                    "“{}” isn't a time Jadro understands",
-                    item.cron
-                )));
+            jadro_tasks::parse_cron(&item.cron)?;
+            if let Some(zone) = &item.time_zone {
+                jadro_tasks::parse_zone(zone)?;
             }
             let command = item.command.as_deref().unwrap_or_default();
             if item.action == "command"
@@ -334,10 +301,10 @@ impl Games {
     }
 
     pub(crate) async fn keep_schedules(self) {
-        let mut last = Local::now().timestamp() / 60;
+        let mut last = chrono::Utc::now().timestamp() / 60;
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
-            let now = Local::now();
+            let now = chrono::Utc::now();
             let minute = now.timestamp() / 60;
             // What was missed while the computer slept isn't made up for, and a clock that
             // was set back doesn't repeat anything.
@@ -345,9 +312,12 @@ impl Games {
                 continue;
             }
             last = minute;
+            let now = chrono::DateTime::from_timestamp(minute * 60, 0).unwrap_or(now);
             for game in self.load(None, false).await.unwrap_or_default() {
                 for item in game.doc.schedules.clone() {
-                    if item.enabled && due(&item.cron, Some(&now)) == Some(true) {
+                    let zone = crate::tasks::zone(item.time_zone.as_deref());
+                    let cron = jadro_tasks::cron::Cron::parse(&item.cron);
+                    if item.enabled && cron.is_some_and(|c| c.due(zone, now)) {
                         let (games, game) = (self.clone(), game.clone());
                         tokio::spawn(async move { games.scheduled(&game, item).await });
                     }
@@ -372,23 +342,7 @@ impl Games {
                 }
                 "restart" => {
                     let minutes = item.warn_minutes.unwrap_or(0);
-                    for left in (1..=minutes).rev() {
-                        // Valheim has no way to tell players.
-                        if !game.is_valheim()
-                            && (left == minutes || matches!(left, 1 | 2 | 5 | 10 | 15 | 30))
-                        {
-                            let unit = if left == 1 { "minute" } else { "minutes" };
-                            let words = format!("The server restarts in {left} {unit}");
-                            let command = if game.is_zomboid() {
-                                format!("servermsg \"{words}\"")
-                            } else {
-                                format!("say {words}")
-                            };
-                            games.command(&game, &command).await?;
-                        }
-                        tokio::time::sleep(Duration::from_secs(60)).await;
-                    }
-                    // Someone may have stopped it during the warning.
+                    games.count_down(&game, minutes, "restarts").await?;
                     if games.running(&game) {
                         let _busy = games.claim(&id, "restarting")?;
                         games.halt(&id, "stop").await?;
@@ -424,36 +378,4 @@ impl Games {
 
 fn item_name(action: &str) -> &str {
     action.rsplit('.').next().unwrap_or(action)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use chrono::TimeZone;
-
-    #[test]
-    fn cron_times_match_as_people_expect() {
-        // 20 December 2026 is a Sunday.
-        let at = |h, m| Local.with_ymd_and_hms(2026, 12, 20, h, m, 0).unwrap();
-        let hit = |cron: &str, h, m| due(cron, Some(&at(h, m)));
-        assert_eq!(hit("0 4 * * *", 4, 0), Some(true));
-        assert_eq!(hit("0 4 * * *", 4, 1), Some(false));
-        assert_eq!(hit("*/15 * * * *", 4, 45), Some(true));
-        assert_eq!(hit("5/10 * * * *", 4, 25), Some(true));
-        assert_eq!(hit("0 4 * * 0", 4, 0), Some(true));
-        assert_eq!(hit("0 4 * * 7", 4, 0), Some(true));
-        assert_eq!(hit("0 4 * * 1-5", 4, 0), Some(false));
-        assert_eq!(hit("0 4 1 * 0", 4, 0), Some(true), "either day may match");
-        for bad in [
-            "",
-            "* * * *",
-            "60 * * * *",
-            "a * * * *",
-            "*/0 * * * *",
-            "5-1 * * * *",
-            "* * 0 * *",
-        ] {
-            assert_eq!(due(bad, None), None, "{bad}");
-        }
-    }
 }

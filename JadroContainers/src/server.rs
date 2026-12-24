@@ -3,13 +3,13 @@
 use crate::contract::{Call, Draft, compose_problem, valid_name};
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, Query, State, WebSocketUpgrade, ws::Message},
+    extract::{DefaultBodyLimit, Path, Query, State, WebSocketUpgrade},
     http::{HeaderMap, StatusCode},
     response::Response,
     routing::{delete, get, post, put},
 };
 use jadro_identity::Identity;
-use jadro_link::{Fault, Hub, Jobs, Page, Reply, pump};
+use jadro_link::{Fault, Hub, Jobs, Page, Reply, pump, terminal_input};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
@@ -82,6 +82,82 @@ pub fn routes<S: Clone + Send + Sync + 'static>(
             jobs,
             hub,
         })
+}
+
+/// A machine's containers and Compose projects by name, for scheduled tasks. Jadro's own, such as
+/// game servers, are left out.
+pub async fn names(db: &SqlitePool, hub: &Hub, machine: &str) -> Reply<(Vec<String>, Vec<String>)> {
+    let patience = Duration::from_secs(5);
+    let names = |rows: Value| -> Vec<String> {
+        let rows = rows.as_array().into_iter().flatten();
+        rows.filter_map(|r| r["name"].as_str().map(str::to_owned))
+            .filter(|n| {
+                !["jadro-game-", "jadro-ark-", "jadro-playit"]
+                    .iter()
+                    .any(|own| n.starts_with(own))
+            })
+            .collect()
+    };
+    let (containers, projects) = tokio::try_join!(
+        hub.ask(machine, &Call::Containers, patience),
+        hub.ask(machine, &Call::Projects, patience)
+    )?;
+    // A saved project that isn't running is unknown to Docker.
+    let mut projects = names(projects);
+    let saved: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM docker_projects WHERE machine_id=? ORDER BY name")
+            .bind(machine)
+            .fetch_all(db)
+            .await?;
+    projects.extend(saved);
+    projects.sort();
+    projects.dedup();
+    Ok((names(containers), projects))
+}
+
+/// Starts, stops or restarts a container by its name, which it keeps when it is made anew.
+pub async fn act_by_name(hub: &Hub, machine: &str, name: &str, action: &str) -> Reply<()> {
+    let rows: Value = hub
+        .ask(machine, &Call::Containers, Duration::from_secs(60))
+        .await?;
+    let id = rows
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["name"] == name)
+        .and_then(|r| r["id"].as_str())
+        .ok_or_else(|| Fault::new(404, format!("The container “{name}” is gone")))?;
+    let call = Call::ContainerAction {
+        id: id.into(),
+        action: action.into(),
+    };
+    hub.ask::<Value>(machine, &call, Duration::from_secs(600))
+        .await
+        .map(drop)
+}
+
+pub async fn act_on_project(
+    db: &SqlitePool,
+    hub: &Hub,
+    machine: &str,
+    name: &str,
+    action: &str,
+) -> Reply<()> {
+    let compose: Option<String> =
+        sqlx::query_scalar("SELECT compose FROM docker_projects WHERE machine_id=? AND name=?")
+            .bind(machine)
+            .bind(name)
+            .fetch_optional(db)
+            .await?;
+    let call = Call::ProjectAction {
+        name: name.into(),
+        action: action.into(),
+        compose,
+    };
+    // Pulling images takes as long as the connection needs.
+    hub.ask::<Value>(machine, &call, Duration::from_secs(3600))
+        .await
+        .map(drop)
 }
 
 impl App {
@@ -604,12 +680,6 @@ async fn logs(
     }))
 }
 
-#[derive(Deserialize)]
-struct Size {
-    rows: u16,
-    cols: u16,
-}
-
 async fn console(
     State(app): State<App>,
     Path((machine, id)): Path<(String, String)>,
@@ -635,32 +705,7 @@ async fn console(
     Ok(ws
         .max_message_size(16 * 1024)
         .on_upgrade(async move |socket| {
-            pump(
-                socket,
-                session,
-                app.identity,
-                headers,
-                true,
-                |message| async move {
-                    Ok(match message {
-                        Message::Binary(keys) => {
-                            let mut data = vec![0];
-                            data.extend_from_slice(&keys);
-                            Some(data)
-                        }
-                        Message::Text(text) => {
-                            serde_json::from_str::<Size>(&text).ok().map(|size| {
-                                let mut data = vec![1];
-                                data.extend(size.rows.to_be_bytes());
-                                data.extend(size.cols.to_be_bytes());
-                                data
-                            })
-                        }
-                        _ => None,
-                    })
-                },
-            )
-            .await;
+            pump(socket, session, app.identity, headers, true, terminal_input).await;
             if let Ok(mut connection) = db.acquire().await {
                 let _ =
                     jadro_database::audit(&mut connection, &actor, "docker.console.close", &target)

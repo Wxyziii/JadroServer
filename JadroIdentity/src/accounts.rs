@@ -154,6 +154,47 @@ async fn password(
     Ok(StatusCode::NO_CONTENT)
 }
 
+impl Identity {
+    /// Whether this is the password of the account that is signed in. For what a device that was
+    /// left signed in must not be enough for. Wrong ones count as at sign-in. The administrator
+    /// token has no password, so it can confirm nothing.
+    pub async fn confirm(&self, headers: &HeaderMap, password: String) -> Api<bool> {
+        let session = Self::header_hash(headers)?;
+        let (operator, _) = self
+            .session(&session)
+            .await?
+            .ok_or(ApiError(StatusCode::FORBIDDEN))?;
+        if !valid_password(&password) {
+            return Ok(false);
+        }
+        let hash: String = sqlx::query_scalar("SELECT password_hash FROM operators WHERE id=?")
+            .bind(&operator)
+            .fetch_one(&self.db)
+            .await?;
+        let limit_key = format!("account:{operator}");
+        self.login.login_allowed(&limit_key).await?;
+        let permit = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            self.login.hashing.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+        let right = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            PasswordHash::new(&hash).is_ok_and(|hash| {
+                Argon2::default()
+                    .verify_password(password.as_bytes(), &hash)
+                    .is_ok()
+            })
+        })
+        .await
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+        self.login.login_result(&limit_key, right).await;
+        Ok(right)
+    }
+}
+
 pub(super) fn routes() -> Router<Identity> {
     use axum::routing::get;
 

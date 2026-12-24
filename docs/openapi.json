@@ -12913,7 +12913,7 @@
       },
       "put": {
         "operationId": "setGameSchedules",
-        "description": "Administrator only. Replaces all. cron has five fields in the server's local time.",
+        "description": "Administrator only. Replaces all. cron has five fields in the schedule's time zone.",
         "tags": [
           "Games"
         ],
@@ -19445,6 +19445,1442 @@
           }
         }
       }
+    },
+    "/v1/actions": {
+      "get": {
+        "operationId": "listActions",
+        "description": "What can be scheduled, and for what. Machines that don't answer within seconds are left out. Requires administrator access.",
+        "tags": [
+          "Tasks"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "targets",
+                    "time_zone"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TaskAction"
+                      }
+                    },
+                    "targets": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TaskTarget"
+                      }
+                    },
+                    "time_zone": {
+                      "type": "string",
+                      "description": "The time zone of the computer Core runs on."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks": {
+      "get": {
+        "operationId": "listTasks",
+        "description": "Every scheduled task, and the schedules set inside game servers, which name their server in `managed_by` and are changed there. Requires administrator access.",
+        "tags": [
+          "Tasks"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_after"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Task"
+                      }
+                    },
+                    "next_after": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createTask",
+        "description": "Requires administrator access.",
+        "tags": [
+          "Tasks"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{id}": {
+      "get": {
+        "operationId": "getTask",
+        "description": "Requires administrator access.",
+        "tags": [
+          "Tasks"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "changeTask",
+        "description": "Replaces the task; `revision` must be the current one. Requires administrator access.",
+        "tags": [
+          "Tasks"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteTask",
+        "description": "Deletes the task with its history. A run that is going on finishes. Requires administrator access.",
+        "tags": [
+          "Tasks"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{id}/run": {
+      "post": {
+        "operationId": "runTask",
+        "description": "Runs the task now, also a disabled one. Answers at once; follow it in the history. 409 while a run is going on. Requires administrator access.",
+        "tags": [
+          "Tasks"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{id}/runs": {
+      "get": {
+        "operationId": "listTaskRuns",
+        "description": "The last 100 runs, newest first. Requires administrator access.",
+        "tags": [
+          "Tasks"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_after"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TaskRun"
+                      }
+                    },
+                    "next_after": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rules": {
+      "get": {
+        "operationId": "listRules",
+        "description": "Every automation rule. Requires administrator access.",
+        "tags": [
+          "Automation"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_after"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AutomationRule"
+                      }
+                    },
+                    "next_after": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createRule",
+        "description": "Makes a rule. Requires administrator access.",
+        "tags": [
+          "Automation"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutomationRuleDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRule"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rules/choices": {
+      "get": {
+        "operationId": "listRuleChoices",
+        "description": "What rules can wait for and do, and what they can be about. Machines that don't answer within seconds are left out. Requires administrator access.",
+        "tags": [
+          "Automation"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "triggers": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AutomationTrigger"
+                      }
+                    },
+                    "subjects": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "server",
+                              "machine"
+                            ]
+                          },
+                          "target": {
+                            "type": "string",
+                            "description": "For a server `game` or `ark`"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "machine_id": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "same": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TaskAction"
+                      },
+                      "description": "Actions for the server the rule was triggered by"
+                    },
+                    "actions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TaskAction"
+                      }
+                    },
+                    "targets": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/TaskTarget"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rules/preview": {
+      "post": {
+        "operationId": "previewRule",
+        "description": "When a rule would have applied: over the last day for a lasting state, over the last week for something reported. `known` is false for what isn't recorded. Requires administrator access.",
+        "tags": [
+          "Automation"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutomationRuleDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "known",
+                    "items"
+                  ],
+                  "properties": {
+                    "known": {
+                      "type": "boolean"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "at": {
+                            "type": "integer"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rules/waiting": {
+      "get": {
+        "operationId": "listWaitingRuleRuns",
+        "description": "What asks for approval, from all rules. Requires administrator access.",
+        "tags": [
+          "Automation"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_after"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AutomationRun"
+                      }
+                    },
+                    "next_after": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rules/{id}": {
+      "get": {
+        "operationId": "getRule",
+        "description": "One rule. Requires administrator access.",
+        "tags": [
+          "Automation"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRule"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "changeRule",
+        "description": "Replaces the rule; `revision` must be the current one. A changed rule starts anew. Requires administrator access.",
+        "tags": [
+          "Automation"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutomationRuleDraft"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRule"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteRule",
+        "description": "Deletes the rule with its history. Requires administrator access.",
+        "tags": [
+          "Automation"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rules/{id}/runs": {
+      "get": {
+        "operationId": "listRuleRuns",
+        "description": "The last 100 times the rule applied, newest first. Requires administrator access.",
+        "tags": [
+          "Automation"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_after"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AutomationRun"
+                      }
+                    },
+                    "next_after": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rules/runs/{run}/{answer}": {
+      "post": {
+        "operationId": "answerRuleRun",
+        "description": "Approves or declines what a rule asked for. 409 if it was answered already or expired after an hour. Requires administrator access.",
+        "tags": [
+          "Automation"
+        ],
+        "parameters": [
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "answer",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "approve",
+                "decline"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRun"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/machines/{machine}/processes": {
+      "get": {
+        "operationId": "listProcesses",
+        "description": "What runs on a machine now. Ask every few seconds while a page is open; the first answer takes most of a second. 501 if the machine doesn't show its processes. Requires administrator access.",
+        "tags": [
+          "System"
+        ],
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProcessList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/machines/{machine}/processes/{pid}/quit": {
+      "post": {
+        "operationId": "quitProcess",
+        "description": "Asks a process to quit, or ends it at once with `force`. 409 with the reason if it may not be ended, 404 if it has ended already. Requires administrator access.",
+        "tags": [
+          "System"
+        ],
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "started"
+                ],
+                "properties": {
+                  "started": {
+                    "type": "string",
+                    "description": "From the list, so that another process that got the same number isn't hit"
+                  },
+                  "force": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Done, or still going on",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "output": {}
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/machines/{machine}/services": {
+      "get": {
+        "operationId": "listServices",
+        "description": "The services a machine watches or lets Jadro control. Requires administrator access.",
+        "tags": [
+          "System"
+        ],
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_after"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Service"
+                      }
+                    },
+                    "next_after": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/machines/{machine}/services/{unit}/actions": {
+      "post": {
+        "operationId": "actOnService",
+        "description": "403 if the machine doesn't allow it. Requires administrator access.",
+        "tags": [
+          "System"
+        ],
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "unit",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "action"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "start",
+                      "stop",
+                      "restart"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Done, or still going on",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "output": {}
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/machines/{machine}/services/{unit}/log": {
+      "get": {
+        "operationId": "readServiceLog",
+        "description": "The last lines of a service's log, oldest first. What looks like a password is hidden. Requires administrator access.",
+        "tags": [
+          "System"
+        ],
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "unit",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "lines",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 200,
+              "maximum": 1000
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_after"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ServiceLogLine"
+                      }
+                    },
+                    "next_after": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/machines/{machine}/terminal": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Whether a terminal can be opened",
+        "description": "Administrator only. `on` is the switch on the machine itself; see terminal.md.",
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "on",
+                    "user"
+                  ],
+                  "properties": {
+                    "on": {
+                      "type": "boolean"
+                    },
+                    "user": {
+                      "type": "string",
+                      "description": "The account on the machine it runs as"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Get a ticket for a terminal",
+        "description": "Administrator only, with the password of the account that is signed in. 422 if it is wrong; too many wrong ones give 429. The ticket opens one terminal, for this sign-in only.",
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "password"
+                ],
+                "properties": {
+                  "password": {
+                    "type": "string",
+                    "format": "password"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "A ticket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ticket",
+                    "expires_in"
+                  ],
+                  "properties": {
+                    "ticket": {
+                      "type": "string"
+                    },
+                    "expires_in": {
+                      "type": "integer",
+                      "description": "Seconds"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/machines/{machine}/terminal/session": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "A terminal",
+        "description": "Administrator only. WebSocket. Binary messages are the terminal's bytes; the text message {rows, cols} changes its size. A text message {error} says why it ended. Opening and closing are audited, what is typed never.",
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ticket",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rows",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "cols",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -19552,6 +20988,18 @@
                 "type": "null"
               }
             ]
+          },
+          "shows": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "processes",
+                "services",
+                "terminal"
+              ]
+            },
+            "description": "Which pages about the system itself this machine has"
           }
         }
       },
@@ -24139,6 +25587,13 @@
           },
           "enabled": {
             "type": "boolean"
+          },
+          "time_zone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Such as Europe/Oslo; without one, the time of the computer Core runs on"
           }
         }
       },
@@ -25841,6 +27296,798 @@
                 }
               }
             }
+          }
+        }
+      },
+      "TaskAction": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "target",
+          "fields"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Such as game.restart"
+          },
+          "title": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "game",
+              "ark",
+              "container",
+              "project",
+              "service",
+              "backup"
+            ]
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "text",
+                    "minutes"
+                  ]
+                },
+                "most": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      },
+      "TaskTarget": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id",
+          "name",
+          "machine_id",
+          "detail",
+          "without"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "machine_id": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string",
+            "description": "The game, or the machine's name"
+          },
+          "without": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Actions of its kind that it can't do"
+          }
+        }
+      },
+      "TaskRun": {
+        "type": "object",
+        "required": [
+          "id",
+          "actor",
+          "started_at",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "actor": {
+            "type": "string",
+            "description": "`schedule`, or who ran it"
+          },
+          "planned_at": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "started_at": {
+            "type": "integer"
+          },
+          "finished_at": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "running",
+              "succeeded",
+              "failed",
+              "skipped"
+            ]
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "TaskDraft": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "action",
+          "target",
+          "cron",
+          "time_zone"
+        ],
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "description": "Required for a change"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "action": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string",
+            "description": "A target's id"
+          },
+          "input": {
+            "type": "object",
+            "description": "The action's fields"
+          },
+          "cron": {
+            "type": "string",
+            "description": "Minute, hour, day, month and weekday in the time zone"
+          },
+          "time_zone": {
+            "type": "string",
+            "description": "Such as Europe/Oslo. A time the clock skips in spring is due right after; one that comes twice in autumn is due once."
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "catch_up": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether a run that was missed while Core was off is made up for, once."
+          }
+        }
+      },
+      "Task": {
+        "type": "object",
+        "required": [
+          "id",
+          "revision",
+          "name",
+          "action",
+          "target",
+          "input",
+          "cron",
+          "time_zone",
+          "enabled",
+          "catch_up",
+          "next_at",
+          "upcoming",
+          "failures",
+          "last_run",
+          "managed_by"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "target": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "machine_id": {
+                "type": "string"
+              },
+              "missing": {
+                "type": "boolean",
+                "description": "It was deleted"
+              }
+            }
+          },
+          "input": {
+            "type": "object"
+          },
+          "cron": {
+            "type": "string"
+          },
+          "time_zone": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "catch_up": {
+            "type": "boolean"
+          },
+          "next_at": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "upcoming": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "Its times in the next two days, at most 60"
+          },
+          "failures": {
+            "type": "integer",
+            "description": "In a row"
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "managed_by": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Set for a schedule that is changed inside its game server",
+            "properties": {
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "AutomationTrigger": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "subject",
+          "limit",
+          "minutes"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Such as server.empty"
+          },
+          "title": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string",
+            "enum": [
+              "server",
+              "machine",
+              "jadro"
+            ]
+          },
+          "limit": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "unit": {
+                "type": "string"
+              },
+              "least": {
+                "type": "integer"
+              },
+              "most": {
+                "type": "integer"
+              },
+              "usual": {
+                "type": "integer"
+              }
+            }
+          },
+          "minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Usual duration, for a state that has to last"
+          }
+        }
+      },
+      "Automation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "trigger",
+          "then"
+        ],
+        "properties": {
+          "trigger": {
+            "type": "string"
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "One server or machine; any of them without it"
+          },
+          "subject_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Filled in by Core"
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "minutes": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "hours": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The rule counts only between these minutes after midnight; `to` may be before `from`",
+            "required": [
+              "from",
+              "to",
+              "time_zone"
+            ],
+            "properties": {
+              "from": {
+                "type": "integer"
+              },
+              "to": {
+                "type": "integer"
+              },
+              "time_zone": {
+                "type": "string"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "description": "`notify`, an action for the same server such as `server.stop`, or a task's action"
+              },
+              "target": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "target_name": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Filled in by Core"
+              },
+              "input": {
+                "type": "object"
+              }
+            }
+          },
+          "approve": {
+            "type": "boolean",
+            "default": false,
+            "description": "Someone has to agree within an hour"
+          },
+          "pause_minutes": {
+            "type": "integer",
+            "default": 15,
+            "minimum": 5,
+            "maximum": 1440,
+            "description": "How long the rule rests for the same subject"
+          }
+        }
+      },
+      "AutomationRuleDraft": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "rule"
+        ],
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "description": "Required for a change"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "rule": {
+            "$ref": "#/components/schemas/Automation"
+          }
+        }
+      },
+      "AutomationRun": {
+        "type": "object",
+        "required": [
+          "id",
+          "rule_id",
+          "rule_name",
+          "at",
+          "happened",
+          "action",
+          "target_name",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "rule_id": {
+            "type": "string"
+          },
+          "rule_name": {
+            "type": "string"
+          },
+          "at": {
+            "type": "integer"
+          },
+          "finished_at": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "happened": {
+            "type": "string",
+            "description": "In words"
+          },
+          "action": {
+            "type": "string"
+          },
+          "target_name": {
+            "type": "string"
+          },
+          "input": {
+            "type": "object"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "running",
+              "succeeded",
+              "failed",
+              "skipped",
+              "declined",
+              "expired"
+            ]
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "actor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who approved or declined it"
+          },
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "AutomationRule": {
+        "type": "object",
+        "required": [
+          "id",
+          "revision",
+          "name",
+          "enabled",
+          "failures",
+          "rule",
+          "last_run"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "failures": {
+            "type": "integer",
+            "description": "In a row; three switch the rule off"
+          },
+          "rule": {
+            "$ref": "#/components/schemas/Automation"
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutomationRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ProcessList": {
+        "type": "object",
+        "required": [
+          "cores",
+          "kernel",
+          "can_quit",
+          "items"
+        ],
+        "properties": {
+          "cores": {
+            "type": "integer"
+          },
+          "kernel": {
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": "integer"
+              },
+              "cpu_percent": {
+                "type": "number"
+              }
+            },
+            "description": "The parts of the kernel, which aren't listed"
+          },
+          "can_quit": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Process"
+            }
+          }
+        }
+      },
+      "Process": {
+        "type": "object",
+        "required": [
+          "pid",
+          "parent",
+          "name",
+          "state",
+          "user",
+          "cpu_percent",
+          "memory_bytes",
+          "started",
+          "started_at",
+          "command",
+          "group",
+          "blocked"
+        ],
+        "properties": {
+          "pid": {
+            "type": "integer"
+          },
+          "parent": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "description": "Linux's letter, such as R or S"
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null for an account inside a container"
+          },
+          "cpu_percent": {
+            "type": "number",
+            "description": "100 is one processor core"
+          },
+          "memory_bytes": {
+            "type": "integer"
+          },
+          "started": {
+            "type": "string",
+            "description": "Identifies the process together with its number"
+          },
+          "started_at": {
+            "type": "integer"
+          },
+          "command": {
+            "type": "string",
+            "description": "What looks like a password is hidden"
+          },
+          "group": {
+            "type": "object",
+            "description": "What it belongs to",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "game",
+                  "ark",
+                  "container",
+                  "service",
+                  "user_service",
+                  "session",
+                  "system"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            }
+          },
+          "blocked": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it can't be ended; null if it can"
+          }
+        }
+      },
+      "Service": {
+        "type": "object",
+        "required": [
+          "name",
+          "title",
+          "state",
+          "can_control",
+          "can_read_log"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "description": "systemd's active state, or `missing`"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "once": {
+            "type": "boolean",
+            "description": "It does its work and ends, so being inactive is normal"
+          },
+          "memory_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "since": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "protected": {
+            "type": "boolean",
+            "description": "Jadro never controls it"
+          },
+          "can_control": {
+            "type": "boolean"
+          },
+          "can_read_log": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ServiceLogLine": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "integer"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "error",
+              "warning",
+              "info"
+            ]
+          },
+          "text": {
+            "type": "string"
           }
         }
       }

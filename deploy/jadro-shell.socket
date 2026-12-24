@@ -1,0 +1,16 @@
+[Unit]
+Description=Jadro Terminal, for the Agent only
+
+# This unit is the switch: enabled, administrators can open a terminal; disabled, nobody can.
+[Socket]
+ListenStream=/run/jadro-shell/socket
+SocketUser=root
+SocketGroup=jadro-agent
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

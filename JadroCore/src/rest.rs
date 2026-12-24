@@ -43,7 +43,7 @@ pub(super) fn router(core: Core) -> Router {
         .merge(jadro_backup::request_routes(
             core.identity.clone(),
             core.db.clone(),
-            cfg!(target_os = "linux") && std::env::var("JADRO_BACKUP_MANUAL").as_deref() == Ok("1"),
+            jadro_backup::manual_configured(),
         ))
         .merge(jadro_backup::retention_routes(
             core.identity.clone(),
@@ -81,6 +81,13 @@ pub(super) fn router(core: Core) -> Router {
                 .map(jadro_games::routes)
                 .unwrap_or_default(),
         )
+        .merge(core.tasks().routes())
+        .merge(jadro_system::routes(
+            core.identity.clone(),
+            core.jobs(),
+            core.hub.clone(),
+            core.clone(),
+        ))
         .merge(jadro_backup::destination_routes(core.identity.clone()))
         .merge(jadro_backup::offsite_routes(core.identity.clone()))
         .merge(jadro_backup::routes(
@@ -295,6 +302,8 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
             "workloads.manage",
             "audit.view",
             "backups.manage",
+            "tasks.manage",
+            "automation.manage",
             "accounts.manage",
             "devices.manage",
         ]);
@@ -305,6 +314,7 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
         let offered = jadro_containers::capabilities(&core.db).await?;
         let games = core.games.is_some();
         capabilities.extend(offered.iter().filter(|c| games || !c.starts_with("games.")));
+        capabilities.extend(jadro_system::capabilities(&core.db).await?);
     }
     if account_admin && jadro_backup::schedule_configured() {
         capabilities.push("backups.schedule");
@@ -429,9 +439,19 @@ async fn machines(
             "platform":row.get::<String,_>("platform"),"cpu_model":row.get::<String,_>("cpu_model"),
             "logical_cores":row.get::<i64,_>("logical_cores"), "memory_bytes":row.get::<i64,_>("memory_bytes"),
             "offline_at":row.get::<Option<i64>,_>("offline_at"),
-            "last_seen":row.get::<Option<i64>,_>("last_seen")
+            "last_seen":row.get::<Option<i64>,_>("last_seen"),
+            "shows":shows(row.get::<Option<String>,_>("live"))
         })).collect::<Vec<_>>()}),
     ))
+}
+
+/// Which pages about the system itself a machine has.
+fn shows(live: Option<String>) -> Vec<&'static str> {
+    let live: Value = live
+        .and_then(|l| serde_json::from_str(&l).ok())
+        .unwrap_or_default();
+    let all = ["processes", "services", "terminal"].into_iter();
+    all.filter(|w| live["system"][*w] == true).collect()
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -859,6 +879,7 @@ mod tests {
             drive: None,
             games: None,
             hub: jadro_link::Hub::default(),
+            watch: Default::default(),
         };
         let first = token();
         let second = token();

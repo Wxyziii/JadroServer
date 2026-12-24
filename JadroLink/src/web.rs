@@ -90,3 +90,23 @@ pub async fn pump<F, Fut>(
     }
     let _ = socket.send(Message::Close(None)).await;
 }
+
+/// What a person's terminal sends: keys as binary messages, and `{"rows":…,"cols":…}` as text.
+/// The first byte tells the Agent which it is: 0 for keys, 1 for a size.
+pub async fn terminal_input(message: Message) -> Reply<Option<Vec<u8>>> {
+    #[derive(Deserialize)]
+    struct Size {
+        rows: u16,
+        cols: u16,
+    }
+    Ok(match message {
+        Message::Binary(keys) => Some([&[0], &keys[..]].concat()),
+        Message::Text(text) => serde_json::from_str::<Size>(&text).ok().map(|size| {
+            let mut data = vec![1];
+            data.extend(size.rows.to_be_bytes());
+            data.extend(size.cols.to_be_bytes());
+            data
+        }),
+        _ => None,
+    })
+}

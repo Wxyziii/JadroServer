@@ -26,6 +26,7 @@ mod servers;
 mod software;
 mod sources;
 mod steam;
+mod tasks;
 mod terraria;
 mod transfer;
 mod unturned;

@@ -22,7 +22,7 @@ mod runs;
 mod schedule;
 use tokio::io::AsyncReadExt;
 
-pub use control::request_routes;
+pub use control::{manual_configured, request_routes, run_and_wait};
 pub use destination::destination_routes;
 pub use restore::restore_routes;
 pub use retention::retention_routes;

@@ -40,32 +40,61 @@ async fn execute(job: Assignment, sampler: &Sampler, docker: Option<&Docker>) ->
     }
 }
 
-/// Offers live container and game management if the host administrator enabled it.
+/// Offers the live work the host administrator enabled: containers, games, processes, services.
 #[cfg(unix)]
 async fn serve_live_calls(endpoint: &Endpoint, credential: &str) {
-    match jadro_containers::Host::configure().await {
-        Ok(Some(host)) => {
-            tokio::spawn(jadro_link::serve(
-                endpoint.connect_lazy(),
-                credential.to_owned(),
-                host.capabilities(),
-                move |request, session| host.clone().answer(request, session),
-            ));
+    let host = match jadro_containers::Host::configure().await {
+        Ok(host) => host,
+        Err(error) => {
+            tracing::warn!(%error, "live container management disabled");
+            None
         }
-        // Says so, or Core would keep offering what this host turned off.
-        Ok(None) => {
-            tokio::spawn(jadro_link::serve(
-                endpoint.connect_lazy(),
-                credential.to_owned(),
-                jadro_link::nothing(),
-                |_, session| async {
-                    let refused = jadro_link::Fault::new(403, "This machine doesn't allow it");
-                    (session, Err(refused))
-                },
-            ));
-        }
-        Err(error) => tracing::warn!(%error, "live container management disabled"),
+    };
+    #[cfg(target_os = "linux")]
+    let system = jadro_system::Host::configure(jadro_monitor::monitored_units());
+    // Also without any, or Core would keep offering what this host turned off.
+    let mut offers = host
+        .as_ref()
+        .map_or_else(jadro_link::nothing, jadro_containers::Host::capabilities);
+    #[cfg(target_os = "linux")]
+    if let Some(system) = &system {
+        offers["system"] = system.capabilities();
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = &mut offers;
+    tokio::spawn(jadro_link::serve(
+        endpoint.connect_lazy(),
+        credential.to_owned(),
+        offers,
+        move |request, session| {
+            let host = host.clone();
+            #[cfg(target_os = "linux")]
+            let system = system.clone();
+            async move {
+                #[cfg(target_os = "linux")]
+                let mut session = session;
+                #[cfg(target_os = "linux")]
+                if let Some(system) = system {
+                    let names = async {
+                        match &host {
+                            Some(host) => host.container_names().await,
+                            None => Default::default(),
+                        }
+                    };
+                    if let Some(result) = system.answer(&request, names, &mut session).await {
+                        return (session, result);
+                    }
+                }
+                match host {
+                    Some(host) => host.answer(request, session).await,
+                    None => {
+                        let refused = jadro_link::Fault::new(403, "This machine doesn't allow it");
+                        (session, Err(refused))
+                    }
+                }
+            }
+        },
+    ));
 }
 
 #[tokio::main(flavor = "current_thread")]

@@ -1,0 +1,14 @@
+# What Jadro may do as root on this machine. Only root can change this file, and a change counts at
+# once. Without a line below, Jadro may do none of it. A line that isn't understood switches
+# everything off.
+#
+# Quit or end processes: containers' processes and those of people's accounts. Never the system's,
+# services', Docker's or root's own.
+#allow processes
+#
+# Start, stop and restart a service, and read its log. Jadro's own services, SSH, Docker, Tailscale,
+# the network and systemd are refused even if they are listed.
+#allow service smbd.service
+#
+# Only read a service's log.
+#allow log jadro-core.service

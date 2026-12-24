@@ -1,3 +1,4 @@
+mod actions;
 mod alerts;
 mod background;
 mod gateway;
@@ -27,6 +28,8 @@ struct Core {
     games: Option<jadro_games::Games>,
     /// Agents that are connected for live calls.
     hub: jadro_link::Hub,
+    /// What the rules of the automation have seen.
+    watch: std::sync::Arc<std::sync::Mutex<jadro_tasks::rules::Watch>>,
 }
 
 #[derive(Clone)]
@@ -95,6 +98,7 @@ async fn main() -> Result<()> {
         events: broadcast::channel(256).0,
         games: None,
         hub: jadro_link::Hub::default(),
+        watch: Default::default(),
     };
     let jobs = core.jobs();
     jobs.recover().await?;
@@ -133,6 +137,8 @@ async fn main() -> Result<()> {
     }
     tokio::spawn(background::watch_connections(core.clone(), offline_seconds));
     tokio::spawn(alerts::watch(core.clone()));
+    tokio::spawn(core.tasks().keep());
+    tokio::spawn(core.tasks().keep_rules());
     tokio::spawn(background::maintain(
         core.db,
         retention_days * 86400,

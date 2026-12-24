@@ -1,0 +1,22 @@
+[package]
+name = "jadro-helper"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "jadro_helper"
+
+[[bin]]
+name = "jadro-helper"
+path = "src/main.rs"
+
+[[bin]]
+name = "jadro-shell"
+path = "src/shell.rs"
+
+[dependencies]
+serde.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+serde_json.workspace = true
+rustix = { version = "1", features = ["net", "process", "pty", "termios"] }
