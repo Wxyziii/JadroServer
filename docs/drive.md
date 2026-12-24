@@ -11,7 +11,7 @@ For Linux staging, set JADRO_DRIVE_MOUNT to the exact mounted filesystem path an
 1. POST /v1/drive/uploads with path and size in bytes. The response contains id, offset and size.
 2. PATCH /v1/drive/uploads/ID/bytes with up to 4 MiB of bytes and the Upload-Offset header. Use the returned offset even after a 409 offset conflict. GET the upload to resume from the offset on disk.
 3. POST /v1/drive/uploads/ID/complete after all bytes are present. The target must be absent. DELETE the upload to cancel before publication.
-4. GET /v1/drive/files?path=PATH streams the file as an attachment. A single HTTP byte range, including a suffix range, is supported. For plain UTF-8 previews use /v1/drive/preview. Render the text as text, without interpreting HTML.
+4. GET /v1/drive/files?path=PATH streams the file as an attachment. With inline=true it is sent to be shown, for pictures, video, audio and PDF only; any other kind gives 415, because HTML or SVG could run a script. A single HTTP byte range, including a suffix range, is supported. For plain UTF-8 previews use /v1/drive/preview. Render the text as text, without interpreting HTML.
 
 Browse /v1/drive/entries with path, a name cursor after, limit and an optional contains filter for a single directory. GET /v1/drive/usage returns per-operator logical byte counts for files, staged uploads and trash. Listing and usage work have scan bounds. Copy accepts a source and destination and copies regular files up to 256 MiB. Linux move and trash operations use atomic no-overwrite rename. Recycle preserves original paths for restoration. Restore into the existing original parent and resolve naming conflicts before retrying.
 
@@ -35,7 +35,7 @@ Authenticated operators can list the configured set with GET /v1/drive/volumes. 
 
 Set the Jadro-Drive-Volume header on file, transfer and recycle requests to select a specific volume. Omit it for the default. Paths, upload IDs and recycle IDs are local to their selected volume. A known unavailable volume returns HTTP 503 for filesystem operations. An unknown volume returns 404.
 
-Native WebSocket clients can send the same selection header when subscribing to /v1/drive/events. Events keep their existing format and refer to the selected volume. Browser clients that cannot supply handshake headers receive the default volume's events. Use the upload status endpoint with the selected volume to reconcile transfers.
+Native WebSocket clients can send the same selection header when subscribing to /v1/drive/events. Events keep their existing format and refer to the selected volume. Browser pages can't send headers with pictures, downloads and WebSockets, so any GET under /v1/drive may name the volume as volume=ID in the address instead. A header wins, and changes need the header. Use the upload status endpoint with the selected volume to reconcile transfers.
 
 Operators can use their private workspace on each configured volume. Host administrators configure registration and the default in a root-owned JSON file named by JADRO_DRIVE_VOLUMES_FILE. Each volumes entry has a name, a root with path and uuid, and an optional shares_backup_device boolean. Set only one storage configuration mode. Existing single-root deployments keep their primary volume ID. Volume-specific access policies remain pending.
 

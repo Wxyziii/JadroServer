@@ -4995,6 +4995,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "volume",
+            "in": "query",
+            "required": false,
+            "description": "The volume, where the Jadro-Drive-Volume header cannot be sent",
+            "schema": {
+              "type": "string"
+            }
           }
         ]
       }
@@ -5089,6 +5098,15 @@
               "maximum": 16,
               "default": 8
             }
+          },
+          {
+            "name": "volume",
+            "in": "query",
+            "required": false,
+            "description": "The volume, where the Jadro-Drive-Volume header cannot be sent",
+            "schema": {
+              "type": "string"
+            }
           }
         ]
       }
@@ -5122,7 +5140,18 @@
           "503": {
             "description": "The selected volume is unavailable or read-only"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "volume",
+            "in": "query",
+            "required": false,
+            "description": "The volume, where the Jadro-Drive-Volume header cannot be sent",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/v1/drive/events": {
@@ -5168,6 +5197,15 @@
               "maxLength": 1024
             },
             "description": "Existing relative directory to monitor for metadata changes, empty for root. Requires drive.directoryWatch. Omit to keep the original stream."
+          },
+          {
+            "name": "volume",
+            "in": "query",
+            "required": false,
+            "description": "The volume, where the Jadro-Drive-Volume header cannot be sent",
+            "schema": {
+              "type": "string"
+            }
           }
         ]
       }
@@ -5296,6 +5334,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "volume",
+            "in": "query",
+            "required": false,
+            "description": "The volume, where the Jadro-Drive-Volume header cannot be sent",
+            "schema": {
+              "type": "string"
+            }
           }
         ]
       }
@@ -5391,6 +5438,24 @@
               "default": false
             },
             "description": "Compute a full-file digest for files up to 256 MiB, including when a range is requested."
+          },
+          {
+            "name": "volume",
+            "in": "query",
+            "required": false,
+            "description": "The volume, where the Jadro-Drive-Volume header cannot be sent",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "inline",
+            "in": "query",
+            "required": false,
+            "description": "Send pictures, video, audio or PDF to be shown. 415 for any other kind",
+            "schema": {
+              "type": "boolean"
+            }
           }
         ]
       }
@@ -5441,6 +5506,15 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/DriveVolume"
+          },
+          {
+            "name": "volume",
+            "in": "query",
+            "required": false,
+            "description": "The volume, where the Jadro-Drive-Volume header cannot be sent",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5544,6 +5618,15 @@
             "name": "id",
             "in": "path",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "volume",
+            "in": "query",
+            "required": false,
+            "description": "The volume, where the Jadro-Drive-Volume header cannot be sent",
             "schema": {
               "type": "string"
             }
@@ -5824,6 +5907,15 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 100
+            }
+          },
+          {
+            "name": "volume",
+            "in": "query",
+            "required": false,
+            "description": "The volume, where the Jadro-Drive-Volume header cannot be sent",
+            "schema": {
+              "type": "string"
             }
           }
         ]
@@ -7269,6 +7361,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "volume",
+            "in": "query",
+            "required": false,
+            "description": "The volume, where the Jadro-Drive-Volume header cannot be sent",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -7324,6 +7425,15 @@
           {
             "name": "Jadro-Drive-Volume",
             "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "volume",
+            "in": "query",
+            "required": false,
+            "description": "The volume, where the Jadro-Drive-Volume header cannot be sent",
             "schema": {
               "type": "string"
             }
@@ -8007,6 +8117,15 @@
               "default": false
             },
             "description": "Compute a full-file digest for files up to 256 MiB, including when a range is requested."
+          },
+          {
+            "name": "inline",
+            "in": "query",
+            "required": false,
+            "description": "Send pictures, video, audio or PDF to be shown. 415 for any other kind",
+            "schema": {
+              "type": "boolean"
+            }
           }
         ]
       },
