@@ -99,6 +99,19 @@ impl Host {
             "games":self.0.games.as_ref().map(Games::offer)})
     }
 
+    /// The running containers' names by ID.
+    pub async fn container_names(&self) -> HashMap<String, String> {
+        let rows = self.0.engine.get("/containers/json").await;
+        let rows = rows.ok().and_then(|r| r.as_array().cloned());
+        rows.into_iter()
+            .flatten()
+            .filter_map(|r| {
+                let name = r["Names"][0].as_str()?.trim_start_matches('/').to_owned();
+                Some((r["Id"].as_str()?.to_owned(), name))
+            })
+            .collect()
+    }
+
     pub async fn answer(self, request: Value, mut session: Session) -> (Session, Reply<()>) {
         let result = match serde_json::from_value(request) {
             Ok(call) => self.0.perform(call, &mut session).await,

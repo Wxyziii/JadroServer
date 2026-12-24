@@ -2,7 +2,7 @@
 
 A task is one action for one target at set times. Core runs it by itself and keeps how it went. Administrators manage tasks under `/v1/tasks`; `GET /v1/actions` says what can be scheduled now.
 
-**Actions** come from a list in `JadroTasks`: starting, stopping, restarting and backing up game servers and ARK maps, a command for a game's console, starting, stopping and restarting containers and Compose projects, updating a project's images, and the nightly backup. No action takes a program or a command line for the host. New parts of Jadro add theirs to the list and to `JadroCore/src/actions.rs`.
+**Actions** come from a list in `JadroTasks`: starting, stopping, restarting and backing up game servers and ARK maps, a command for a game's console, starting, stopping and restarting containers and Compose projects, updating a project's images, the services a machine lets Jadro control, and the nightly backup. No action takes a program or a command line for the host. New parts of Jadro add theirs to the list and to `JadroCore/src/actions.rs`.
 
 **Times** have cron's five fields and a time zone. Four in the morning stays four in the morning when the clocks change. A time that is skipped in spring is due right after, and one that comes twice in autumn is due the first time only. Times with any hour (`*`) follow the ticking clock.
 

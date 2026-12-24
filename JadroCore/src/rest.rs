@@ -82,6 +82,12 @@ pub(super) fn router(core: Core) -> Router {
                 .unwrap_or_default(),
         )
         .merge(core.tasks().routes())
+        .merge(jadro_system::routes(
+            core.identity.clone(),
+            core.jobs(),
+            core.hub.clone(),
+            core.clone(),
+        ))
         .merge(jadro_backup::destination_routes(core.identity.clone()))
         .merge(jadro_backup::offsite_routes(core.identity.clone()))
         .merge(jadro_backup::routes(
@@ -308,6 +314,7 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
         let offered = jadro_containers::capabilities(&core.db).await?;
         let games = core.games.is_some();
         capabilities.extend(offered.iter().filter(|c| games || !c.starts_with("games.")));
+        capabilities.extend(jadro_system::capabilities(&core.db).await?);
     }
     if account_admin && jadro_backup::schedule_configured() {
         capabilities.push("backups.schedule");

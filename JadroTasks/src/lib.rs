@@ -49,7 +49,7 @@ pub struct Field {
 pub struct Action {
     pub id: &'static str,
     pub title: &'static str,
-    /// What it acts on: `game`, `ark`, `container`, `project` or `backup`.
+    /// What it acts on: `game`, `ark`, `container`, `project`, `service` or `backup`.
     pub target: &'static str,
     pub fields: &'static [Field],
 }
@@ -99,6 +99,9 @@ pub const ACTIONS: &[Action] = &[
     action("project.down", "Stop", "project", &[]),
     action("project.restart", "Restart", "project", &[]),
     action("project.update", "Update Images and Start", "project", &[]),
+    action("service.start", "Start", "service", &[]),
+    action("service.stop", "Stop", "service", &[]),
+    action("service.restart", "Restart", "service", &[]),
     action("backup.run", "Run the Nightly Backup Now", "backup", &[]),
 ];
 

@@ -24,6 +24,9 @@ for component in core agent; do
     install -m 0644 "$script_dir/jadro-$component.service" /etc/systemd/system/
 done
 install -d -m 0755 /opt/jadro/tools
+# The helper is switched on by hand; see docs/system.md.
+install -m 0644 "$script_dir/jadro-helper.service" /etc/systemd/system/
+[[ -e /etc/jadro/helper.conf ]] || install -m 0644 "$script_dir/helper.conf.example" /etc/jadro/helper.conf
 install -m 0755 "$script_dir/backup.sh" /opt/jadro/tools/backup
 install -m 0755 "$script_dir/backup-inventory.py" /opt/jadro/tools/backup-inventory.py
 install -m 0755 "$script_dir/backup-offsite.sh" /opt/jadro/tools/backup-offsite
@@ -50,6 +53,9 @@ for component in core agent; do
         install -m 0755 "$bin_dir/$binary" "$destination/$binary"
     fi
 done
+if [[ -x "$bin_dir/jadro-helper" ]]; then
+    install -m 0755 "$bin_dir/jadro-helper" "$destination/jadro-helper"
+fi
 if [[ ! -L /opt/jadro/current ]]; then
     ln -s "$destination" /opt/jadro/current
 elif [[ "$(readlink /opt/jadro/current)" != "$destination" ]]; then

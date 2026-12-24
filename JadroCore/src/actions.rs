@@ -34,6 +34,18 @@ impl Core {
     }
 }
 
+impl jadro_system::Names for Core {
+    async fn owner(&self, container: &str) -> Option<(&'static str, String, String)> {
+        let games = self.games.as_ref()?;
+        let (kind, id) = match container.strip_prefix("jadro-game-") {
+            Some(id) => ("game", id),
+            None => ("ark", container.strip_prefix("jadro-ark-")?),
+        };
+        let name = games.task_target_name(kind, id).await.ok()??;
+        Some((kind, id.to_owned(), name))
+    }
+}
+
 impl Host for Core {
     async fn targets(&self) -> Reply<Vec<Target>> {
         let mut out = match &self.games {
@@ -57,6 +69,21 @@ impl Host for Core {
                     without: Vec::new(),
                 }));
             }
+        }
+        for (machine, title) in self.machines_with("system.services").await? {
+            let patience = std::time::Duration::from_secs(5);
+            let Ok(all) = jadro_system::services(&self.hub, &machine, patience).await else {
+                continue;
+            };
+            let names = all.iter().filter(|s| s["can_control"] == true);
+            out.extend(names.filter_map(|s| s["name"].as_str()).map(|unit| Target {
+                kind: "service",
+                id: format!("{machine}/{unit}"),
+                name: unit.trim_end_matches(".service").into(),
+                machine_id: machine.clone(),
+                detail: title.clone(),
+                without: Vec::new(),
+            }));
         }
         if jadro_backup::manual_configured() {
             let machine = crate::alerts::own_machine(&self.db).await?;
@@ -105,6 +132,10 @@ impl Host for Core {
                 } else {
                     act(verb).await?;
                 }
+            }
+            "service" => {
+                let (machine, unit) = within(target)?;
+                jadro_system::act_on_service(&self.hub, machine, unit, verb).await?;
             }
             "backup" => jadro_backup::run_and_wait()
                 .await

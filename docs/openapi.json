@@ -20357,6 +20357,346 @@
           }
         }
       }
+    },
+    "/v1/machines/{machine}/processes": {
+      "get": {
+        "operationId": "listProcesses",
+        "description": "What runs on a machine now. Ask every few seconds while a page is open; the first answer takes most of a second. 501 if the machine doesn't show its processes. Requires administrator access.",
+        "tags": [
+          "System"
+        ],
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProcessList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/machines/{machine}/processes/{pid}/quit": {
+      "post": {
+        "operationId": "quitProcess",
+        "description": "Asks a process to quit, or ends it at once with `force`. 409 with the reason if it may not be ended, 404 if it has ended already. Requires administrator access.",
+        "tags": [
+          "System"
+        ],
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "started"
+                ],
+                "properties": {
+                  "started": {
+                    "type": "string",
+                    "description": "From the list, so that another process that got the same number isn't hit"
+                  },
+                  "force": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Done, or still going on",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "output": {}
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/machines/{machine}/services": {
+      "get": {
+        "operationId": "listServices",
+        "description": "The services a machine watches or lets Jadro control. Requires administrator access.",
+        "tags": [
+          "System"
+        ],
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_after"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Service"
+                      }
+                    },
+                    "next_after": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/machines/{machine}/services/{unit}/actions": {
+      "post": {
+        "operationId": "actOnService",
+        "description": "403 if the machine doesn't allow it. Requires administrator access.",
+        "tags": [
+          "System"
+        ],
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "unit",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "action"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "start",
+                      "stop",
+                      "restart"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Done, or still going on",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "output": {}
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/machines/{machine}/services/{unit}/log": {
+      "get": {
+        "operationId": "readServiceLog",
+        "description": "The last lines of a service's log, oldest first. What looks like a password is hidden. Requires administrator access.",
+        "tags": [
+          "System"
+        ],
+        "parameters": [
+          {
+            "name": "machine",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "unit",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "lines",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 200,
+              "maximum": 1000
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "next_after"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ServiceLogLine"
+                      }
+                    },
+                    "next_after": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The message says what went wrong in a sentence for people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -26786,6 +27126,7 @@
               "ark",
               "container",
               "project",
+              "service",
               "backup"
             ]
           },
@@ -27358,6 +27699,199 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "ProcessList": {
+        "type": "object",
+        "required": [
+          "cores",
+          "kernel",
+          "can_quit",
+          "items"
+        ],
+        "properties": {
+          "cores": {
+            "type": "integer"
+          },
+          "kernel": {
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": "integer"
+              },
+              "cpu_percent": {
+                "type": "number"
+              }
+            },
+            "description": "The parts of the kernel, which aren't listed"
+          },
+          "can_quit": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Process"
+            }
+          }
+        }
+      },
+      "Process": {
+        "type": "object",
+        "required": [
+          "pid",
+          "parent",
+          "name",
+          "state",
+          "user",
+          "cpu_percent",
+          "memory_bytes",
+          "started",
+          "started_at",
+          "command",
+          "group",
+          "blocked"
+        ],
+        "properties": {
+          "pid": {
+            "type": "integer"
+          },
+          "parent": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "description": "Linux's letter, such as R or S"
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null for an account inside a container"
+          },
+          "cpu_percent": {
+            "type": "number",
+            "description": "100 is one processor core"
+          },
+          "memory_bytes": {
+            "type": "integer"
+          },
+          "started": {
+            "type": "string",
+            "description": "Identifies the process together with its number"
+          },
+          "started_at": {
+            "type": "integer"
+          },
+          "command": {
+            "type": "string",
+            "description": "What looks like a password is hidden"
+          },
+          "group": {
+            "type": "object",
+            "description": "What it belongs to",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "game",
+                  "ark",
+                  "container",
+                  "service",
+                  "user_service",
+                  "session",
+                  "system"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            }
+          },
+          "blocked": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it can't be ended; null if it can"
+          }
+        }
+      },
+      "Service": {
+        "type": "object",
+        "required": [
+          "name",
+          "title",
+          "state",
+          "can_control",
+          "can_read_log"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "description": "systemd's active state, or `missing`"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "once": {
+            "type": "boolean",
+            "description": "It does its work and ends, so being inactive is normal"
+          },
+          "memory_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "since": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "protected": {
+            "type": "boolean",
+            "description": "Jadro never controls it"
+          },
+          "can_control": {
+            "type": "boolean"
+          },
+          "can_read_log": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ServiceLogLine": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "integer"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "error",
+              "warning",
+              "info"
+            ]
+          },
+          "text": {
+            "type": "string"
           }
         }
       }

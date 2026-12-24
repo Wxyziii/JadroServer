@@ -28,4 +28,5 @@ jadro-media = { path = "../JadroMedia" }
 jadro-monitor = { path = "../JadroMonitor" }
 jadro-network = { path = "../JadroNetwork" }
 jadro-protocol = { path = "../JadroProtocol" }
+jadro-system = { path = "../JadroSystem" }
 jadro-tasks = { path = "../JadroTasks" }

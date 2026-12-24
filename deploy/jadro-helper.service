@@ -1,0 +1,42 @@
+[Unit]
+Description=Jadro Helper, the few things Jadro needs root for
+Documentation=file:/etc/jadro/helper.conf
+After=local-fs.target
+
+[Service]
+# The socket belongs to the Agent's group; the program checks the caller's user as well.
+Group=jadro-agent
+UMask=0117
+RuntimeDirectory=jadro-helper
+RuntimeDirectoryMode=0750
+ExecStart=/opt/jadro/current/jadro-helper /run/jadro-helper/socket /etc/jadro/helper.conf jadro-agent
+Restart=on-failure
+RestartSec=5
+# Root, but with only the right to end processes. systemd does the rest on request.
+CapabilityBoundingSet=CAP_KILL
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+MemoryMax=64M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

@@ -4,7 +4,7 @@ members = [
     "JadroCore", "JadroAgent", "JadroIdentity", "JadroDrive",
     "JadroContainers", "JadroBackup", "JadroMonitor", "JadroNetwork",
     "JadroDatabase", "JadroProtocol", "JadroCommon", "JadroMedia",
-    "JadroLink", "JadroGames", "JadroTasks",
+    "JadroLink", "JadroGames", "JadroTasks", "JadroHelper", "JadroSystem",
 ]
 default-members = ["JadroCore", "JadroAgent"]
 

@@ -18,6 +18,8 @@ A client that obtains a live bearer can exercise its granted operations until re
 | Boundary | Enforcement and residual risk |
 | --- | --- |
 | Core to Agent | The host opts in to each kind of work. Calls are typed and checked on both sides. Core can start containers on that daemon, so a compromised Core controls everything in it, but not the host: the daemon is rootless and the Agent refuses privileged options. |
+| Agent to root | `jadro-helper` accepts only the Agent's user on a local socket, knows four typed operations and never runs a command it is sent. A file only root can write switches each on and names the services; one mistake in it, or other write access to it, switches everything off. Jadro, SSH, Docker, the network, systemd, services' and root's own processes are refused always. A compromised Core or Agent can therefore end containers' processes and act on the listed services, if those are switched on, and nothing else. The helper keeps its own record in the system's journal. |
+| Process list and logs | Administrators only, and only from machines whose host switched it on. Command lines and logs can hold secrets; what looks like one is hidden, which is a help and no guarantee. |
 | Administrator to containers | Every change and console is audited. Sessions are checked again every five seconds while a stream is open. |
 | Compose files and modpacks | Read as hostile input. Compose files are normalized and checked, and only the result runs. Archives are checked for paths, links and size before anything is written. |
 | Download sites | A fixed list of hosts over HTTPS, also after redirects. Files are compared with published hashes, which protects against damage and mirrors but not against a compromised site. |

@@ -10,6 +10,7 @@ jadro-containers = { path = "../JadroContainers" }
 jadro-link = { path = "../JadroLink" }
 jadro-monitor = { path = "../JadroMonitor" }
 jadro-protocol = { path = "../JadroProtocol" }
+jadro-system = { path = "../JadroSystem" }
 tokio = { version = "1", features = ["fs", "macros", "rt", "time"] }
 tonic = { version = "0.14", features = ["tls-ring"] }
 tracing = "0.1"
