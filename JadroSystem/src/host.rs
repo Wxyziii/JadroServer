@@ -96,12 +96,17 @@ fn users() -> HashMap<u32, String> {
         .collect()
 }
 
-/// When the computer started, in seconds since 1970.
-fn booted() -> i64 {
+/// When the computer started, in seconds since 1970, and how many processor cores it has.
+fn computer() -> (i64, usize) {
     let text = fs::read_to_string("/proc/stat").unwrap_or_default();
-    text.lines()
-        .find_map(|l| l.strip_prefix("btime ")?.trim().parse().ok())
-        .unwrap_or(0)
+    let started = text
+        .lines()
+        .find_map(|l| l.strip_prefix("btime ")?.trim().parse().ok());
+    let core = |l: &&str| l.starts_with("cpu") && !l.starts_with("cpu ");
+    (
+        started.unwrap_or(0),
+        text.lines().filter(core).count().max(1),
+    )
 }
 
 impl From<Broken> for Fault {
@@ -243,7 +248,7 @@ impl Host {
             ((used as f64 / span * 1000.0).round() / 10.0).min(100_000.0)
         };
         let (names, permit) = tokio::join!(names, self.permit());
-        let (users, booted) = (users(), booted());
+        let (users, (booted, cores)) = (users(), computer());
         let (mut kernel, mut rows) = ((0, 0.0), Vec::new());
         for p in &all {
             if p.stat.kernel {
@@ -288,7 +293,6 @@ impl Host {
             }));
         }
         *self.0.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
-        let cores = std::thread::available_parallelism().map_or(1, usize::from);
         Ok(
             json!({"cores":cores,"kernel":{"count":kernel.0,"cpu_percent":(kernel.1 * 10.0).round() / 10.0},
             "can_quit":permit.processes,"items":rows}),

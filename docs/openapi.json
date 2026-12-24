@@ -20804,6 +20804,17 @@
                 "type": "null"
               }
             ]
+          },
+          "shows": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "processes",
+                "services"
+              ]
+            },
+            "description": "Which pages about the system itself this machine has"
           }
         }
       },

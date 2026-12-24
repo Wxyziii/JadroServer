@@ -439,9 +439,19 @@ async fn machines(
             "platform":row.get::<String,_>("platform"),"cpu_model":row.get::<String,_>("cpu_model"),
             "logical_cores":row.get::<i64,_>("logical_cores"), "memory_bytes":row.get::<i64,_>("memory_bytes"),
             "offline_at":row.get::<Option<i64>,_>("offline_at"),
-            "last_seen":row.get::<Option<i64>,_>("last_seen")
+            "last_seen":row.get::<Option<i64>,_>("last_seen"),
+            "shows":shows(row.get::<Option<String>,_>("live"))
         })).collect::<Vec<_>>()}),
     ))
+}
+
+/// Which pages about the system itself a machine has: `processes`, `services`.
+fn shows(live: Option<String>) -> Vec<&'static str> {
+    let live: Value = live
+        .and_then(|l| serde_json::from_str(&l).ok())
+        .unwrap_or_default();
+    let all = ["processes", "services"].into_iter();
+    all.filter(|w| live["system"][*w] == true).collect()
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
