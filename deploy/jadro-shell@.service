@@ -1,0 +1,25 @@
+[Unit]
+Description=Jadro Terminal session
+CollectMode=inactive-or-failed
+
+[Service]
+# An account of its own without any rights. It has no password and counts as expired, so SSH, cron,
+# su and sudo refuse it; see docs/terminal.md.
+User=jadro-shell
+WorkingDirectory=~
+ExecStart=-/opt/jadro/current/jadro-shell
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+# Closing the terminal ends everything that was started in it.
+KillMode=control-group
+SendSIGHUP=yes
+TimeoutStopSec=5
+RuntimeMaxSec=12h
+# A mistake in a terminal must not take the machine down with it.
+MemoryMax=2G
+TasksMax=512
+CPUWeight=50
+OOMScoreAdjust=500
+OOMPolicy=continue

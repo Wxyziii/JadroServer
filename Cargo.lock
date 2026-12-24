@@ -1469,6 +1469,7 @@ name = "jadro-system"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "jadro-database",
  "jadro-helper",
  "jadro-identity",
  "jadro-link",
@@ -1477,6 +1478,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

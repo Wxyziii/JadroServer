@@ -24,7 +24,8 @@ for component in core agent; do
     install -m 0644 "$script_dir/jadro-$component.service" /etc/systemd/system/
 done
 install -d -m 0755 /opt/jadro/tools
-# The helper is switched on by hand; see docs/system.md.
+# The helper and the terminal are switched on by hand; see docs/system.md and docs/terminal.md.
+install -m 0644 "$script_dir/jadro-shell.socket" "$script_dir/jadro-shell@.service" /etc/systemd/system/
 install -m 0644 "$script_dir/jadro-helper.service" /etc/systemd/system/
 [[ -e /etc/jadro/helper.conf ]] || install -m 0644 "$script_dir/helper.conf.example" /etc/jadro/helper.conf
 install -m 0755 "$script_dir/backup.sh" /opt/jadro/tools/backup
@@ -53,9 +54,11 @@ for component in core agent; do
         install -m 0755 "$bin_dir/$binary" "$destination/$binary"
     fi
 done
-if [[ -x "$bin_dir/jadro-helper" ]]; then
-    install -m 0755 "$bin_dir/jadro-helper" "$destination/jadro-helper"
-fi
+for program in jadro-helper jadro-shell; do
+    if [[ -x "$bin_dir/$program" ]]; then
+        install -m 0755 "$bin_dir/$program" "$destination/$program"
+    fi
+done
 if [[ ! -L /opt/jadro/current ]]; then
     ln -s "$destination" /opt/jadro/current
 elif [[ "$(readlink /opt/jadro/current)" != "$destination" ]]; then

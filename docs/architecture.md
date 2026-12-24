@@ -16,7 +16,7 @@ The root Cargo workspace builds two executables. Core owns the HTTPS, WebSocket 
 | JadroContainers | Typed workload contract, Docker execution, live container management and the host side of game servers |
 | JadroGames | Game servers: records, official downloads, mods and modpacks, settings, backups and schedules (Core only) |
 | JadroSystem | Processes and services of a machine: the Agent's reading and Core's routes |
-| JadroHelper | A separate small program that runs as root and does a fixed list of things, as far as its file allows |
+| JadroHelper | A separate small program that runs as root and does a fixed list of things, as far as its file allows; and `jadro-shell`, which holds one terminal and runs without rights |
 | JadroTasks | Scheduled tasks and automation: the list of actions, times in time zones, rules, runs and their history |
 | JadroLink | Live calls between Core and its Agents, and the jobs that report on them |
 | JadroBackup | Backup status HTTP endpoint; host backup and restore scripts live in deploy/ |

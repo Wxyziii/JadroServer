@@ -1,18 +1,24 @@
-//! Core's side: `/v1/machines/{id}/processes` and `/v1/machines/{id}/services`.
+//! Core's side: `/v1/machines/{id}/processes`, `…/services` and `…/terminal`.
 
 use crate::contract::Call;
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, Query, State, ws::WebSocketUpgrade},
     http::{HeaderMap, StatusCode},
+    response::Response,
     routing::{get, post},
 };
 use jadro_helper::{Action, permit::valid_unit};
 use jadro_identity::Identity;
-use jadro_link::{Fault, Hub, Jobs, Reply};
+use jadro_link::{Fault, Hub, Jobs, Reply, pump, terminal_input};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
 
 /// Knows which containers are game servers and what those are called.
 pub trait Names: Clone + Send + Sync + 'static {
@@ -29,6 +35,7 @@ struct App<N> {
     jobs: Jobs,
     hub: Hub,
     names: N,
+    tickets: Tickets,
 }
 
 type Answer = Reply<Json<Value>>;
@@ -36,9 +43,10 @@ type Started = Reply<(StatusCode, Json<Value>)>;
 
 /// The administrator capabilities that some machine has offered.
 pub async fn capabilities(db: &sqlx::SqlitePool) -> Result<Vec<&'static str>, sqlx::Error> {
-    let (processes, services): (bool, bool) = sqlx::query_as(
+    let (processes, services, terminal): (bool, bool, bool) = sqlx::query_as(
         "SELECT coalesce(max(json_extract(live,'$.system.processes')),0),
-                coalesce(max(json_extract(live,'$.system.services')),0)
+                coalesce(max(json_extract(live,'$.system.services')),0),
+                coalesce(max(json_extract(live,'$.system.terminal')),0)
          FROM machines WHERE live IS NOT NULL AND revoked_at IS NULL",
     )
     .fetch_one(db)
@@ -49,6 +57,9 @@ pub async fn capabilities(db: &sqlx::SqlitePool) -> Result<Vec<&'static str>, sq
     }
     if services {
         out.push("services.view");
+    }
+    if terminal {
+        out.push("terminal.open");
     }
     Ok(out)
 }
@@ -90,11 +101,14 @@ pub fn routes<S: Clone + Send + Sync + 'static, N: Names>(
         .route(&at("services"), get(list_services::<N>))
         .route(&at("services/{unit}/actions"), post(act::<N>))
         .route(&at("services/{unit}/log"), get(log::<N>))
+        .route(&at("terminal"), get(state::<N>).post(unlock::<N>))
+        .route(&at("terminal/session"), get(terminal::<N>))
         .with_state(App {
             identity,
             jobs,
             hub,
             names,
+            tickets: Tickets::default(),
         })
 }
 
@@ -117,6 +131,12 @@ impl<N: Names> App<N> {
             )),
             None => Err(Fault::missing()),
         }
+    }
+
+    async fn record(&self, actor: &str, action: &str, target: &str) -> Reply<()> {
+        let mut connection = self.jobs.db.acquire().await?;
+        jadro_database::audit(&mut connection, actor, action, target).await?;
+        Ok(())
     }
 
     async fn list(&self, machine: &str) -> Reply<Value> {
@@ -265,4 +285,144 @@ async fn log<N: Names>(
         .ask(&machine, &call, Duration::from_secs(30))
         .await?;
     Ok(Json(json!({"items":items,"next_after":null})))
+}
+
+/// Permission to open one terminal, given for the password and good for a moment.
+struct Ticket {
+    id: String,
+    machine: String,
+    /// The sign-in that asked, by its digest. No other can use it.
+    session: String,
+    until: Instant,
+}
+
+#[derive(Clone, Default)]
+struct Tickets(Arc<Mutex<Vec<Ticket>>>);
+
+impl Tickets {
+    const LIFE: Duration = Duration::from_secs(30);
+
+    fn issue(&self, machine: &str, session: &str) -> String {
+        let id = Uuid::new_v4().simple().to_string();
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|t| t.until > Instant::now());
+        all.push(Ticket {
+            id: id.clone(),
+            machine: machine.into(),
+            session: session.into(),
+            until: Instant::now() + Self::LIFE,
+        });
+        id
+    }
+
+    /// Uses it up, also when it doesn't fit.
+    fn redeem(&self, id: &str, machine: &str, session: &str) -> bool {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(at) = all.iter().position(|t| t.id == id) else {
+            return false;
+        };
+        let ticket = all.swap_remove(at);
+        ticket.until > Instant::now() && ticket.machine == machine && ticket.session == session
+    }
+}
+
+async fn state<N: Names>(
+    State(app): State<App<N>>,
+    Path(machine): Path<String>,
+    headers: HeaderMap,
+) -> Answer {
+    app.admin(&headers, &machine, "terminal").await?;
+    let state: Value = app
+        .hub
+        .ask(&machine, &Call::TerminalState, Duration::from_secs(10))
+        .await?;
+    Ok(Json(state))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Unlock {
+    password: String,
+}
+
+/// Asks for the password again, so that a device left signed in isn't enough.
+async fn unlock<N: Names>(
+    State(app): State<App<N>>,
+    Path(machine): Path<String>,
+    headers: HeaderMap,
+    Json(Unlock { password }): Json<Unlock>,
+) -> Answer {
+    let actor = app.admin(&headers, &machine, "terminal").await?;
+    if !app.identity.confirm(&headers, password).await? {
+        app.record(&actor, "terminal.refused", &machine).await?;
+        return Err(Fault::invalid("This isn't your Jadro password"));
+    }
+    let ticket = app
+        .tickets
+        .issue(&machine, &Identity::header_hash(&headers)?);
+    Ok(Json(
+        json!({"ticket":ticket,"expires_in":Tickets::LIFE.as_secs()}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct Open {
+    ticket: String,
+    rows: Option<u16>,
+    cols: Option<u16>,
+}
+
+async fn terminal<N: Names>(
+    State(app): State<App<N>>,
+    Path(machine): Path<String>,
+    Query(open): Query<Open>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Reply<Response> {
+    let actor = app.admin(&headers, &machine, "terminal").await?;
+    let session = Identity::header_hash(&headers)?;
+    if !app.tickets.redeem(&open.ticket, &machine, &session) {
+        return Err(Fault::new(403, "Enter your password again"));
+    }
+    let device: Option<String> = sqlx::query_scalar(
+        "SELECT d.name FROM sessions s JOIN identity_devices d ON d.id=s.device_id WHERE s.token_hash=?",
+    )
+    .bind(&session)
+    .fetch_optional(&app.jobs.db)
+    .await?;
+    let target = format!("{machine}/{}", device.as_deref().unwrap_or("website"));
+    let call = Call::Terminal {
+        rows: open.rows.unwrap_or(24),
+        cols: open.cols.unwrap_or(80),
+    };
+    let session = app.hub.open(&machine, &call).await?;
+    app.record(&actor, "terminal.open", &target).await?;
+    Ok(ws
+        .max_message_size(64 * 1024)
+        .on_upgrade(async move |socket| {
+            let identity = app.identity.clone();
+            pump(socket, session, identity, headers, true, terminal_input).await;
+            let _ = app.record(&actor, "terminal.close", &target).await;
+        }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ticket_works_once_and_only_where_it_was_given() {
+        let tickets = Tickets::default();
+        let id = tickets.issue("m", "me");
+        assert!(tickets.redeem(&id, "m", "me"));
+        assert!(!tickets.redeem(&id, "m", "me"));
+        for (machine, session) in [("other", "me"), ("m", "someone")] {
+            let id = tickets.issue("m", "me");
+            assert!(!tickets.redeem(&id, machine, session));
+            assert!(!tickets.redeem(&id, "m", "me"), "a wrong try uses it up");
+        }
+        let id = tickets.issue("m", "me");
+        tickets.0.lock().unwrap()[0].until = Instant::now();
+        assert!(!tickets.redeem(&id, "m", "me"));
+    }
 }

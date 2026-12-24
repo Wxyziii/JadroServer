@@ -8,6 +8,7 @@
 pub mod permit;
 pub mod process;
 pub mod redact;
+pub mod terminal;
 
 use serde::{Deserialize, Serialize};
 

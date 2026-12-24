@@ -9,7 +9,7 @@
 - It listens on `/run/jadro-helper/socket`, which only the Agent's group can open, and checks that the caller is the Agent's user.
 - It knows four operations: tell what is allowed, end a process, start, stop or restart a service, and read a log. It never runs a command it is sent.
 - `/etc/jadro/helper.conf` says what is allowed; see `deploy/helper.conf.example`. Installed, it allows nothing. It is read anew for each request. If someone else than root could write it, or one line isn't understood, it allows nothing.
-- Whatever the file says, these are refused: Jadro's own services, SSH, Docker, Tailscale, the network, systemd and sign-in; and ending processes of the system, of services, of root and of Docker itself.
+- Whatever the file says, these are refused: Jadro's own services and the terminal, SSH, Docker, Tailscale, the network, systemd and sign-in; and ending processes of the system, of services, of root and of Docker itself.
 - A process is named by its number and start, and held while it is checked, so another one that got the same number isn't hit.
 - systemd confines it: no network, a read-only system, no home folders, and only the right to end processes.
 - What it did and refused is in `journalctl -u jadro-helper`.

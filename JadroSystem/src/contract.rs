@@ -7,8 +7,26 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum Call {
     Processes,
-    ProcessSignal { pid: u32, started: u64, force: bool },
+    ProcessSignal {
+        pid: u32,
+        started: u64,
+        force: bool,
+    },
     Services,
-    ServiceAction { unit: String, action: Action },
-    ServiceLog { unit: String, lines: u32 },
+    ServiceAction {
+        unit: String,
+        action: Action,
+    },
+    ServiceLog {
+        unit: String,
+        lines: u32,
+    },
+    /// Whether a terminal can be opened now, and as whom.
+    TerminalState,
+    /// Bytes the terminal shows come back. Each message to it starts with 0 for keys, or 1 for a
+    /// new size as two big-endian numbers, as for a container's console.
+    Terminal {
+        rows: u16,
+        cols: u16,
+    },
 }

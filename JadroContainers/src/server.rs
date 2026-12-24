@@ -3,13 +3,13 @@
 use crate::contract::{Call, Draft, compose_problem, valid_name};
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, Query, State, WebSocketUpgrade, ws::Message},
+    extract::{DefaultBodyLimit, Path, Query, State, WebSocketUpgrade},
     http::{HeaderMap, StatusCode},
     response::Response,
     routing::{delete, get, post, put},
 };
 use jadro_identity::Identity;
-use jadro_link::{Fault, Hub, Jobs, Page, Reply, pump};
+use jadro_link::{Fault, Hub, Jobs, Page, Reply, pump, terminal_input};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
@@ -680,12 +680,6 @@ async fn logs(
     }))
 }
 
-#[derive(Deserialize)]
-struct Size {
-    rows: u16,
-    cols: u16,
-}
-
 async fn console(
     State(app): State<App>,
     Path((machine, id)): Path<(String, String)>,
@@ -711,32 +705,7 @@ async fn console(
     Ok(ws
         .max_message_size(16 * 1024)
         .on_upgrade(async move |socket| {
-            pump(
-                socket,
-                session,
-                app.identity,
-                headers,
-                true,
-                |message| async move {
-                    Ok(match message {
-                        Message::Binary(keys) => {
-                            let mut data = vec![0];
-                            data.extend_from_slice(&keys);
-                            Some(data)
-                        }
-                        Message::Text(text) => {
-                            serde_json::from_str::<Size>(&text).ok().map(|size| {
-                                let mut data = vec![1];
-                                data.extend(size.rows.to_be_bytes());
-                                data.extend(size.cols.to_be_bytes());
-                                data
-                            })
-                        }
-                        _ => None,
-                    })
-                },
-            )
-            .await;
+            pump(socket, session, app.identity, headers, true, terminal_input).await;
             if let Ok(mut connection) = db.acquire().await {
                 let _ =
                     jadro_database::audit(&mut connection, &actor, "docker.console.close", &target)

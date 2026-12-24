@@ -5,7 +5,7 @@ use jadro_helper::{
     Refusal, Request,
     permit::{Permit, protected, valid_unit},
     process::{Place, Stat, may_end},
-    redact,
+    redact, terminal,
 };
 use jadro_link::{Fault, Reply, Session};
 use serde_json::{Value, json};
@@ -27,6 +27,17 @@ use tokio::{
 /// Readings of processor time that are this far apart tell what is used now.
 const APART: std::ops::Range<Duration> = Duration::from_millis(700)..Duration::from_secs(12);
 
+/// Whom a terminal belongs to, as in `jadro-shell@.service`.
+const SHELL_USER: &str = "jadro-shell";
+
+/// How long a terminal stays open without a key being pressed.
+fn idle() -> Duration {
+    // Shorter only in tests; it can't be made longer.
+    let seconds = std::env::var("JADRO_TERMINAL_IDLE_SECONDS").ok();
+    let seconds = seconds.and_then(|s| s.parse().ok()).unwrap_or(900);
+    Duration::from_secs(seconds.clamp(5, 900))
+}
+
 /// When it was taken, and each process's processor time by number and start.
 struct Reading {
     at: Instant,
@@ -40,6 +51,7 @@ struct Inner {
     processes: bool,
     monitored: Vec<String>,
     helper: Option<PathBuf>,
+    terminal: Option<PathBuf>,
     last: Mutex<Option<Reading>>,
 }
 
@@ -127,18 +139,21 @@ impl Host {
     pub fn configure(monitored: Vec<String>) -> Option<Self> {
         let processes = std::env::var("JADRO_PROCESSES").as_deref() == Ok("1");
         let helper = std::env::var_os("JADRO_HELPER_SOCKET").map(PathBuf::from);
-        (processes || helper.is_some() || !monitored.is_empty()).then(|| {
+        let terminal = std::env::var_os("JADRO_TERMINAL_SOCKET").map(PathBuf::from);
+        let any = processes || helper.is_some() || terminal.is_some() || !monitored.is_empty();
+        any.then(|| {
             Self(Arc::new(Inner {
                 processes,
                 monitored,
                 helper,
+                terminal,
                 last: Mutex::default(),
             }))
         })
     }
 
     pub fn capabilities(&self) -> Value {
-        json!({"processes":self.0.processes,"services":true})
+        json!({"processes":self.0.processes,"services":true,"terminal":self.0.terminal.is_some()})
     }
 
     /// Answers a call if it is one of these. `names` tells what containers are called, by ID.
@@ -146,7 +161,7 @@ impl Host {
         &self,
         request: &Value,
         names: impl Future<Output = HashMap<String, String>>,
-        session: &Session,
+        session: &mut Session,
     ) -> Option<Reply<()>> {
         let call: Call = serde_json::from_value(request.clone()).ok()?;
         let result = match call {
@@ -171,6 +186,10 @@ impl Host {
             Call::ServiceLog { unit, lines } => {
                 let request = Request::Log { unit, lines };
                 self.help(&request).await.map_err(Fault::from)
+            }
+            Call::TerminalState => Ok(self.terminal_state()),
+            Call::Terminal { rows, cols } => {
+                return Some(self.terminal(rows, cols, session).await);
             }
         };
         Some(match result {
@@ -198,6 +217,60 @@ impl Host {
         match serde_json::from_value(answer["refused"].take()) {
             Ok(refusal) => Err(Broken::Refused(refusal)),
             Err(_) => Ok(answer["ok"].take()),
+        }
+    }
+
+    fn terminal_state(&self) -> Value {
+        let on = self.0.terminal.as_ref().is_some_and(|s| s.exists());
+        let id = users().into_iter().find(|(_, name)| name == SHELL_USER);
+        json!({"on":on && id.is_some(),"user":SHELL_USER})
+    }
+
+    async fn terminal(&self, rows: u16, cols: u16, session: &mut Session) -> Reply<()> {
+        let off = || Fault::new(403, "The terminal is switched off on this machine");
+        let socket = self.0.terminal.as_ref().ok_or_else(off)?;
+        let stream = UnixStream::connect(socket).await.map_err(|_| off())?;
+        let gone = |_| Fault::new(502, "The terminal ended unexpectedly");
+        let (mut shown, mut keys) = stream.into_split();
+        keys.write_all(&terminal::size(rows, cols))
+            .await
+            .map_err(gone)?;
+        let mut buffer = vec![0; 16 * 1024];
+        // Only what the person types counts, or a program that keeps writing would keep it open.
+        let mut typed = tokio::time::Instant::now();
+        let mut any = false;
+        loop {
+            tokio::select! {
+                read = shown.read(&mut buffer) => match read {
+                    // systemd takes no more than the socket's unit allows, and hangs up at once.
+                    Ok(0) | Err(_) if !any => {
+                        return Err(Fault::conflict("Four terminals are open already. Close one first"));
+                    }
+                    Ok(0) | Err(_) => return Ok(()),
+                    Ok(count) => {
+                        any = true;
+                        session.send(&buffer[..count]).await?;
+                    }
+                },
+                message = tokio::time::timeout_at(typed + idle(), session.next()) => {
+                    let Ok(message) = message else {
+                        return Err(Fault::new(408, "Closed because nothing was typed for 15 minutes"));
+                    };
+                    let data = match message?.as_deref() {
+                        None => return Ok(()),
+                        Some([0, data @ ..]) => {
+                            typed = tokio::time::Instant::now();
+                            terminal::keys(data)
+                        }
+                        Some([1, a, b, c, d]) => terminal::size(
+                            u16::from_be_bytes([*a, *b]),
+                            u16::from_be_bytes([*c, *d]),
+                        ),
+                        Some(_) => continue,
+                    };
+                    keys.write_all(&data).await.map_err(gone)?;
+                }
+            }
         }
     }
 

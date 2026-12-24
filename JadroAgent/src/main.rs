@@ -72,6 +72,8 @@ async fn serve_live_calls(endpoint: &Endpoint, credential: &str) {
             let system = system.clone();
             async move {
                 #[cfg(target_os = "linux")]
+                let mut session = session;
+                #[cfg(target_os = "linux")]
                 if let Some(system) = system {
                     let names = async {
                         match &host {
@@ -79,7 +81,7 @@ async fn serve_live_calls(endpoint: &Endpoint, credential: &str) {
                             None => Default::default(),
                         }
                     };
-                    if let Some(result) = system.answer(&request, names, &session).await {
+                    if let Some(result) = system.answer(&request, names, &mut session).await {
                         return (session, result);
                     }
                 }

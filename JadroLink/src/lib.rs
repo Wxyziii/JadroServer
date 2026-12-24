@@ -13,7 +13,7 @@ pub use agent::{nothing, serve};
 pub use fault::{Fault, Reply};
 pub use hub::Hub;
 pub use jobs::{Emit, Jobs};
-pub use web::{Page, pump, record_live};
+pub use web::{Page, pump, record_live, terminal_input};
 
 use jadro_protocol::wire::Frame;
 use serde::{Serialize, de::DeserializeOwned};

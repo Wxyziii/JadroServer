@@ -41,6 +41,7 @@ pub fn protected(unit: &str) -> bool {
         "jadro-core",
         "jadro-helper",
         "jadro-lan",
+        "jadro-shell",
         "jadro-tailnet",
         "netplan-",
         "networkd-dispatcher",

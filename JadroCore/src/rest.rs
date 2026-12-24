@@ -445,12 +445,12 @@ async fn machines(
     ))
 }
 
-/// Which pages about the system itself a machine has: `processes`, `services`.
+/// Which pages about the system itself a machine has.
 fn shows(live: Option<String>) -> Vec<&'static str> {
     let live: Value = live
         .and_then(|l| serde_json::from_str(&l).ok())
         .unwrap_or_default();
-    let all = ["processes", "services"].into_iter();
+    let all = ["processes", "services", "terminal"].into_iter();
     all.filter(|w| live["system"][*w] == true).collect()
 }
 
