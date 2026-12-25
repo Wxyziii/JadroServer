@@ -261,11 +261,23 @@
           {
             "name": "library",
             "in": "query",
-            "required": true,
             "schema": {
               "type": "string",
               "format": "uuid"
-            }
+            },
+            "description": "One visible library. Without it, all visible libraries."
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "movie",
+                "series"
+              ]
+            },
+            "description": "Only genres of movies or of shows."
           },
           {
             "name": "offset",
@@ -290,7 +302,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Genres in the selected visible media library",
+            "description": "Genres in the visible media libraries",
             "content": {
               "application/json": {
                 "schema": {
@@ -319,7 +331,7 @@
             }
           },
           "400": {
-            "description": "Invalid library UUID or paging parameters"
+            "description": "Invalid library UUID, kind or paging parameters"
           },
           "401": {
             "description": "Missing session"
@@ -2563,6 +2575,119 @@
           },
           "404": {
             "description": "Item or session absent or inaccessible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/media/playback/{id}/hls/{name}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^(main\\.m3u8|[0-9]+\\.ts)$"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "streamMediaPieces",
+        "responses": {
+          "200": {
+            "description": "The playlist, or one piece it names",
+            "content": {
+              "application/vnd.apple.mpegurl": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "video/mp2t": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing operator credential",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Playback access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Session or piece absent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many titles are being converted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Provider rejected the stream",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Media provider unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Provider timed out",
             "content": {
               "application/json": {
                 "schema": {
@@ -21694,6 +21819,15 @@
           "subtitle_index": {
             "type": "integer",
             "minimum": 0
+          },
+          "delivery": {
+            "type": "string",
+            "enum": [
+              "file",
+              "hls"
+            ],
+            "default": "file",
+            "description": "hls: a converted title in pieces that players can jump in. Only with mode transcode and without start_ms; the stream always covers the whole title."
           }
         }
       },
@@ -21711,7 +21845,8 @@
             "format": "uuid"
           },
           "url": {
-            "type": "string"
+            "type": "string",
+            "description": "Path on Core: /stream, or /hls/main.m3u8 for HLS delivery."
           },
           "mode": {
             "type": "string",
@@ -21723,7 +21858,8 @@
           },
           "expires_in_seconds": {
             "type": "integer",
-            "example": 900
+            "example": 900,
+            "description": "How long the session lives without being used. Watching renews it."
           }
         }
       },

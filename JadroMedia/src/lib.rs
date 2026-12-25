@@ -27,6 +27,8 @@ pub use downloads::{configured as downloads_configured, routes as download_route
 const UPSTREAM: &str = "127.0.0.1:18096";
 const AUTH_CLIENT: &str = r#"MediaBrowser Client="JadroServer", Device="Media Broker", DeviceId="jadro-media-broker", Version="1""#;
 const UPSTREAM_LIMIT: usize = 2 * 1024 * 1024;
+/// The most seasons or episodes a show or season lists at once.
+const CHILDREN: u32 = 200;
 
 #[derive(Clone)]
 struct Media {
@@ -89,7 +91,18 @@ async fn upstream(
     data: Option<Value>,
     limit: usize,
 ) -> Api<(HeaderMap, Bytes)> {
-    timeout(Duration::from_secs(5), async {
+    upstream_within(Duration::from_secs(5), method, path, token, data, limit).await
+}
+
+async fn upstream_within(
+    patience: Duration,
+    method: Method,
+    path: &str,
+    token: &str,
+    data: Option<Value>,
+    limit: usize,
+) -> Api<(HeaderMap, Bytes)> {
+    timeout(patience, async {
         let stream = TcpStream::connect(UPSTREAM)
             .await
             .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
@@ -385,7 +398,8 @@ async fn require_library(binding: &Binding, library: Uuid) -> Api<()> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GenreFilter {
-    library: Uuid,
+    library: Option<Uuid>,
+    kind: Option<String>,
     offset: Option<u32>,
     limit: Option<u32>,
 }
@@ -414,12 +428,20 @@ async fn genres(
     if !(1..=100).contains(&limit) || offset > 1_000_000 {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
-    require_library(&binding, filter.library).await?;
-    let path = format!(
-        "/Genres?UserId={}&ParentId={}&SortBy=SortName&SortOrder=Ascending&StartIndex={offset}&Limit={limit}",
+    let mut path = format!(
+        "/Genres?UserId={}&SortBy=SortName&SortOrder=Ascending&StartIndex={offset}&Limit={limit}",
         binding.jellyfin_user_id,
-        filter.library.simple(),
     );
+    if let Some(library) = filter.library {
+        require_library(&binding, library).await?;
+        path.push_str(&format!("&ParentId={}", library.simple()));
+    }
+    path.push_str(match filter.kind.as_deref() {
+        None => "",
+        Some("movie") => "&IncludeItemTypes=Movie",
+        Some("series") => "&IncludeItemTypes=Series",
+        _ => return Err(ApiError(StatusCode::BAD_REQUEST)),
+    });
     let page: GenrePage = fetch(&path, &binding.token).await?;
     let end = offset + page.items.len() as u32;
     let next = (end > offset && end < page.total_record_count).then_some(end);
@@ -462,21 +484,26 @@ async fn detail(
     let user = &binding.jellyfin_user_id;
     let mut item =
         format_item(visible_item(&binding, id).await?).ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    if item["kind"] == "series" {
-        let path = format!(
-            "/Items?UserId={user}&ParentId={}&Recursive=true&IncludeItemTypes=Season,Episode&Limit=100&Fields=Overview,Genres&EnableUserData=true",
+    // Seasons and episodes are asked for apart, so a long show doesn't lose its seasons.
+    let children = |kind: &str| {
+        format!(
+            "/Items?UserId={user}&ParentId={}&Recursive=true&IncludeItemTypes={kind}&SortBy=ParentIndexNumber,IndexNumber,SortName&SortOrder=Ascending&Limit={CHILDREN}&Fields=Overview,Genres&EnableUserData=true",
             id.simple()
-        );
-        let children: ResultPage = fetch(&path, &binding.token).await?;
+        )
+    };
+    let kind = item["kind"].as_str().unwrap_or_default().to_owned();
+    if matches!(kind.as_str(), "series" | "season") {
+        let episodes: ResultPage = fetch(&children("Episode"), &binding.token).await?;
         item["children_truncated"] =
-            json!(children.total_record_count as usize > children.items.len());
-        let (seasons, episodes): (Vec<_>, Vec<_>) = children
-            .items
-            .into_iter()
-            .filter_map(format_item)
-            .partition(|child| child["kind"] == "season");
-        item["seasons"] = json!(seasons);
-        item["episodes"] = json!(episodes);
+            json!(episodes.total_record_count as usize > episodes.items.len());
+        let formatted = |page: ResultPage| -> Vec<Value> {
+            page.items.into_iter().filter_map(format_item).collect()
+        };
+        item["episodes"] = json!(formatted(episodes));
+        if kind == "series" {
+            let seasons: ResultPage = fetch(&children("Season"), &binding.token).await?;
+            item["seasons"] = json!(formatted(seasons));
+        }
     }
     Ok(Json(item))
 }
