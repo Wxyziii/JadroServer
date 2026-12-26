@@ -728,8 +728,21 @@ async fn act(
         return Ok((StatusCode::ACCEPTED, games.shown(&game).await?));
     }
     let (actor, game) = games.open(&headers, &id).await?;
+    perform(games, actor, game, &action, input.version).await
+}
+
+/// Does what `act` was asked for. Whoever calls it has checked that `actor` may.
+pub(crate) async fn perform(
+    games: Games,
+    actor: String,
+    game: Game,
+    action: &str,
+    version: Option<String>,
+) -> Started {
     let running = games.running(&game);
+    let id = game.id.clone();
     let (me, kind) = (games.clone(), format!("games.{action}"));
+    let action = action.to_owned();
     match action.as_str() {
         "start" if running => Err(Fault::conflict("The server already runs")),
         "start" => {
@@ -758,9 +771,7 @@ async fn act(
             })
         }
         "update" => {
-            let version = input
-                .version
-                .ok_or_else(|| Fault::invalid("Choose a version"))?;
+            let version = version.ok_or_else(|| Fault::invalid("Choose a version"))?;
             job!(games, actor, game, &kind, "updating", 2, async move {
                 let result = me.update(&id, &version).await;
                 me.explain(&id, result).await

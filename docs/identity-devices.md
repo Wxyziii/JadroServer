@@ -43,3 +43,12 @@ GET /v1/account returns the caller's identity, account type, effective module ca
 ## Drive module permission
 
 Administrators can read or set an active operator's Drive access at /v1/operators/{id}/permissions/drive. PUT accepts the enabled boolean and returns 204. Existing accounts default to enabled. Disabling denies private and shared requests, removes their Drive capabilities, prevents background jobs from entering publication at the next checkpoint, and closes existing Drive event streams on their next authorization check. An operation already publishing may finish. Re-enabling restores entry subject to the current volume and workspace policies. Other account modules and session credentials are unaffected. Core audits both changes.
+
+## Game servers for other accounts
+
+Everything under /v1/games is for administrators, except /v1/games/mine. An administrator gives an account single game servers and ARK maps at /v1/operators/{id}/permissions/games. PUT replaces the whole list, returns 204 and is audited as operator.games_changed. If one entry doesn't fit, nothing changes. Any active account can be given servers, apart from administrators, who have them all.
+
+- **view:** the server's state, players, addresses, join password and join code.
+- **operate:** also start, stop and restart. Force stop, updates, settings, files, the console and backups stay with administrators.
+
+An account with at least one server reports the games.assigned capability. GET /v1/games/mine lists its servers from a fixed set of fields, so data added for administrators later isn't shown by itself. A server someone wasn't given answers 404. /v1/games/mine/events says that something changed, never what, and follows changed rights within five seconds. Rights are kept while an account is disabled or a server is removed, and count again when it is brought back.

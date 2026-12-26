@@ -347,6 +347,16 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
         if account_admin || jadro_media::can_approve_requests(&core.db, &id).await? {
             capabilities.push("media.approveRequests");
         }
+        // Administrators have the pages of `games.manage` instead.
+        if !account_admin
+            && let Some(games) = &core.games
+            && games
+                .shared_with(&id)
+                .await
+                .map_err(|fault| ApiError(fault.status))?
+        {
+            capabilities.push("games.assigned");
+        }
         if core.drive.is_some() && core.identity.drive_allowed(&id).await? {
             capabilities.extend([
                 "drive.personal",
