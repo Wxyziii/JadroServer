@@ -10,7 +10,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::Response,
-    routing::{get, post},
+    routing::get,
 };
 use jadro_identity::Identity;
 use jadro_link::{Fault, Reply};

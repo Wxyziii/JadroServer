@@ -1980,9 +1980,20 @@ async fn act(
     Json(input): Json<Action>,
 ) -> Reply<(StatusCode, Json<Value>)> {
     let actor = games.identity.admin(&headers).await?;
-    let map = games.ark_map(&id).await?;
+    perform(games, actor, &id, &input.action).await
+}
+
+/// Does what `act` was asked for. Whoever calls it has checked that `actor` may.
+pub(crate) async fn perform(
+    games: Games,
+    actor: String,
+    id: &str,
+    action: &str,
+) -> Reply<(StatusCode, Json<Value>)> {
+    let map = games.ark_map(id).await?;
     let running = games.map_running(&map);
-    match input.action.as_str() {
+    let id = id.to_owned();
+    match action {
         "start" if running => return Err(Fault::conflict("The map already runs")),
         "start" => {
             let free = games.room(&map).await?;
@@ -1998,13 +2009,11 @@ async fn act(
         }
         _ => return Err(Fault::invalid("Unknown action")),
     }
-    games
-        .record(&actor, &format!("ark.{}", input.action), &id)
-        .await?;
+    games.record(&actor, &format!("ark.{action}"), &id).await?;
     let me = games.clone();
-    let action = input.action.clone();
+    let doing = action.to_owned();
     tokio::spawn(async move {
-        let result = match action.as_str() {
+        let result = match doing.as_str() {
             "start" => me.start_map(&id).await,
             "stop" => me.stop_map(&id, false).await,
             "kill" => me.stop_map(&id, true).await,
@@ -2018,7 +2027,7 @@ async fn act(
     });
     Ok((
         StatusCode::ACCEPTED,
-        Json(json!({"id": map.id, "action": input.action})),
+        Json(json!({"id": map.id, "action": action})),
     ))
 }
 
