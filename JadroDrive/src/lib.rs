@@ -36,8 +36,10 @@ use std::future::Future;
 
 use axum::{
     Router,
-    extract::DefaultBodyLimit,
-    http::{HeaderMap, StatusCode},
+    extract::{DefaultBodyLimit, Query, Request},
+    http::{HeaderMap, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::{get, patch, post},
 };
 
@@ -48,6 +50,7 @@ pub use trash_retention::run_trash_retention;
 pub use volumes::Drives;
 
 const MAX_LIST_ENTRIES: usize = 50_000;
+const VOLUME: &str = "jadro-drive-volume";
 
 /// Resolve a currently active operator session to a stable, unique workspace identifier.
 ///
@@ -96,7 +99,7 @@ impl<A: DriveAuth> DriveState<A> {
         let drives = self.drive.as_ref().ok_or(ApiError(StatusCode::NOT_FOUND))?;
         let actor = self.operator(headers).await?;
         let selected = headers
-            .get("jadro-drive-volume")
+            .get(VOLUME)
             .map(|value| {
                 value
                     .to_str()
@@ -235,4 +238,28 @@ where
         )
         .route("/v1/drive/trash/purge", post(operations::purge::<A>))
         .with_state(DriveState::new(drive, auth))
+        .layer(middleware::from_fn(volume_from_address))
+}
+
+#[derive(serde::Deserialize)]
+struct Selected {
+    volume: Option<String>,
+}
+
+/// Pictures, downloads and WebSockets of a web page can't send headers, so reading may name the
+/// volume in the address instead. A header wins, and changes always need one.
+async fn volume_from_address(mut request: Request, next: Next) -> Response {
+    let named = Query::<Selected>::try_from_uri(request.uri()).ok();
+    if request.method() == Method::GET
+        && !request.headers().contains_key(VOLUME)
+        && let Some(volume) = named.and_then(|q| q.0.volume).filter(|v| !v.is_empty())
+    {
+        match HeaderValue::from_str(&volume) {
+            Ok(value) => {
+                request.headers_mut().insert(VOLUME, value);
+            }
+            Err(_) => return ApiError(StatusCode::BAD_REQUEST).into_response(),
+        }
+    }
+    next.run(request).await
 }

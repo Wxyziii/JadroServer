@@ -37,6 +37,35 @@ pub(crate) struct Download {
     path: String,
     #[serde(default)]
     sha256: bool,
+    /// To look at in a page instead of saving it, for the kinds in [`shown_as`].
+    #[serde(default)]
+    inline: bool,
+}
+
+/// What a browser may show by itself. Never anything that can hold a script, such as HTML or SVG:
+/// it would run with the rights of whoever opens it.
+fn shown_as(path: &std::path::Path) -> Option<&'static str> {
+    let ending = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ending.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "heic" | "heif" => "image/heic",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "mp3" => "audio/mpeg",
+        "m4a" | "aac" => "audio/mp4",
+        "wav" => "audio/wav",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "flac" => "audio/flac",
+        "pdf" => "application/pdf",
+        _ => return None,
+    })
 }
 
 pub(crate) async fn download<A: DriveAuth>(
@@ -51,6 +80,11 @@ pub(crate) async fn download<A: DriveAuth>(
         .map(|value| value.to_str().map(str::to_owned))
         .transpose()
         .map_err(|_| ApiError(StatusCode::RANGE_NOT_SATISFIABLE))?;
+    let shown = if query.inline {
+        Some(shown_as(&path).ok_or(ApiError(StatusCode::UNSUPPORTED_MEDIA_TYPE))?)
+    } else {
+        None
+    };
     let (file, size, start, length, checksum) = drive
         .work(actor, false, move |workspace| {
             let (directory, name) = parent(&workspace.files()?, &path)?;
@@ -83,8 +117,21 @@ pub(crate) async fn download<A: DriveAuth>(
         } else {
             StatusCode::OK
         })
-        .header(header::CONTENT_TYPE, "application/octet-stream")
-        .header(header::CONTENT_DISPOSITION, "attachment")
+        .header(
+            header::CONTENT_TYPE,
+            shown.unwrap_or("application/octet-stream"),
+        )
+        .header(
+            header::CONTENT_DISPOSITION,
+            if shown.is_some() {
+                "inline"
+            } else {
+                "attachment"
+            },
+        )
+        // The kind above counts, whatever the file really holds.
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header("cross-origin-resource-policy", "same-origin")
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, length);
     if partial {
@@ -408,6 +455,18 @@ pub(crate) async fn finish_upload<A: DriveAuth>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_kinds_without_scripts_are_shown() {
+        let kind = |name: &str| shown_as(std::path::Path::new(name));
+        assert_eq!(kind("a/Photo.JPG"), Some("image/jpeg"));
+        assert_eq!(kind("a.b.pdf"), Some("application/pdf"));
+        for name in [
+            "a.html", "a.svg", "a.xml", "a.xhtml", "a.js", "a.txt", "pdf", ".pdf", "a",
+        ] {
+            assert_eq!(kind(name), None, "{name}");
+        }
+    }
 
     #[test]
     fn range_offsets_are_bounded() {

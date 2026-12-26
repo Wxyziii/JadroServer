@@ -451,7 +451,11 @@ fn shows(live: Option<String>) -> Vec<&'static str> {
         .and_then(|l| serde_json::from_str(&l).ok())
         .unwrap_or_default();
     let all = ["processes", "services", "terminal"].into_iter();
-    all.filter(|w| live["system"][*w] == true).collect()
+    let mut shown: Vec<_> = all.filter(|w| live["system"][*w] == true).collect();
+    if live["containers"] == true {
+        shown.push("containers");
+    }
+    shown
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -471,6 +475,8 @@ struct HistoryPage {
     before: Option<i64>,
     since: Option<i64>,
     until: Option<i64>,
+    /// For telemetry: only the last reading of each stretch of this many seconds.
+    every: Option<i64>,
 }
 
 impl HistoryPage {
@@ -522,12 +528,23 @@ async fn telemetry(
 ) -> Api<Json<Value>> {
     core.identity.authorize(&headers, &machine, false).await?;
     let (cursor, since, until) = page.bounds()?;
+    let every = page.every.unwrap_or(1);
+    if !(1..=86400).contains(&every) {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    // A long time as a chart needs few of its readings.
     let query = page.query(
-        "SELECT id,recorded_at,payload FROM samples WHERE machine_id=?",
+        "SELECT id,recorded_at,payload FROM samples WHERE machine_id=?
+         AND (?=1 OR id IN (SELECT max(id) FROM samples WHERE machine_id=? AND recorded_at BETWEEN ? AND ? GROUP BY recorded_at/?))",
         "recorded_at",
     );
     let rows = sqlx::query_as::<_, (i64, i64, String)>(&query)
-        .bind(machine)
+        .bind(&machine)
+        .bind(every)
+        .bind(&machine)
+        .bind(since)
+        .bind(until)
+        .bind(every)
         .bind(cursor)
         .bind(since)
         .bind(until)

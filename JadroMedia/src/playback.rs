@@ -8,7 +8,12 @@ use std::{sync::Arc, time::Instant};
 use tokio::sync::{Mutex, mpsc};
 
 static CONVERTED_STREAMS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+/// How long a session lives without being used. Watching renews it.
 const LIFETIME: Duration = Duration::from_secs(900);
+/// A stream in pieces counts as being converted for this long after its last piece.
+const CONVERTING: Duration = Duration::from_secs(60);
+const PLAYLIST_LIMIT: usize = 8 * 1024 * 1024;
+const PIECE_LIMIT: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Default)]
 pub(super) struct Sessions(Arc<Mutex<BTreeMap<Uuid, Session>>>);
@@ -20,18 +25,33 @@ struct Session {
     expires: Instant,
     upstream_path: String,
     mode: Mode,
+    delivery: Delivery,
+    /// For HLS: where each piece is, in order, and when one was last asked for.
+    pieces: Arc<Vec<String>>,
+    asked: Option<Instant>,
 }
 
 impl Sessions {
+    /// The account's own session, which being used keeps alive.
     async fn lookup(&self, id: Uuid, actor: &str) -> Api<Session> {
-        self.0
-            .lock()
-            .await
-            .get(&id)
-            .filter(|session| session.actor == actor && session.expires > Instant::now())
-            .cloned()
-            .ok_or(ApiError(StatusCode::NOT_FOUND))
+        let now = Instant::now();
+        let mut sessions = self.0.lock().await;
+        let session = sessions
+            .get_mut(&id)
+            .filter(|session| session.actor == actor && session.expires > now)
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+        session.expires = now + LIFETIME;
+        Ok(session.clone())
     }
+}
+
+/// How a converted stream arrives: as one endless file, or as HLS, which players can jump in.
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Delivery {
+    #[default]
+    File,
+    Hls,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, serde::Serialize, PartialEq, Eq)]
@@ -126,6 +146,8 @@ struct Start {
     item_id: String,
     #[serde(default)]
     mode: Mode,
+    #[serde(default)]
+    delivery: Delivery,
     max_height: Option<u32>,
     start_ms: Option<u64>,
     audio_index: Option<u32>,
@@ -139,6 +161,12 @@ async fn upstream_path(
     input: Start,
     item: &Item,
 ) -> Api<String> {
+    // A stream in pieces always covers the whole title, so the player does the jumping.
+    if input.delivery == Delivery::Hls
+        && (input.mode != Mode::Transcode || input.start_ms.is_some())
+    {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
     if input.mode == Mode::Direct {
         if input.max_height.is_some()
             || input.start_ms.is_some()
@@ -225,6 +253,14 @@ async fn upstream_path(
                 .append_pair("SubtitleStreamIndex", &index.to_string())
                 .append_pair("SubtitleMethod", "Encode");
         }
+        if input.delivery == Delivery::Hls {
+            params.extend_pairs([("SegmentContainer", "ts"), ("SegmentLength", "6")]);
+            return Ok(format!(
+                "/Videos/{}/main.m3u8?{}",
+                id.simple(),
+                params.finish()
+            ));
+        }
         "mp4"
     } else {
         if input.max_height.is_some() || subtitle.is_some() {
@@ -261,7 +297,7 @@ async fn start(
     if !matches!(visible.kind.as_str(), "Movie" | "Episode") {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
-    let mode = input.mode;
+    let (mode, delivery) = (input.mode, input.delivery);
     let id = Uuid::new_v4();
     let upstream_path = upstream_path(&binding, item, id, input, &visible).await?;
     let mut sessions = media.sessions.0.lock().await;
@@ -283,12 +319,18 @@ async fn start(
             expires: Instant::now() + LIFETIME,
             upstream_path,
             mode,
+            delivery,
+            pieces: Arc::default(),
+            asked: None,
         },
     );
     Ok((
         StatusCode::CREATED,
         Json(json!({
-            "id":id.to_string(), "url":format!("/v1/media/playback/{id}/stream"),
+            "id":id.to_string(), "url":match delivery {
+                Delivery::File => format!("/v1/media/playback/{id}/stream"),
+                Delivery::Hls => format!("/v1/media/playback/{id}/hls/main.m3u8"),
+            },
             "mode":mode, "expires_in_seconds":LIFETIME.as_secs()
         })),
     ))
@@ -308,8 +350,117 @@ async fn cancel(
     {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
-    sessions.remove(&id);
+    let converted = sessions
+        .remove(&id)
+        .is_some_and(|session| session.delivery == Delivery::Hls);
+    drop(sessions);
+    // Otherwise Jellyfin goes on converting for a while with nobody watching.
+    if converted && let Ok(binding) = media.grant(&headers).await {
+        let path = format!(
+            "/Videos/ActiveEncodings?DeviceId=jadro-media-broker&PlaySessionId={}",
+            id.simple()
+        );
+        let _ = upstream(Method::DELETE, &path, &binding.token, None, 4096).await;
+    }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Jellyfin's list of pieces with Jadro's own names in it, and where each piece really is.
+fn rename_pieces(list: &str) -> Option<(String, Vec<String>)> {
+    let (mut out, mut pieces) = (String::with_capacity(list.len() / 4), Vec::new());
+    for line in list.lines().map(str::trim) {
+        if line.starts_with('#') {
+            // Nothing else may send the player to another address.
+            if line.contains("URI=") {
+                return None;
+            }
+            out.push_str(line);
+        } else if !line.is_empty() {
+            let expected = format!("hls1/main/{}.ts?", pieces.len());
+            if !line.starts_with(&expected) || !line.bytes().all(|b| b.is_ascii_graphic()) {
+                return None;
+            }
+            out.push_str(&format!("{}.ts", pieces.len()));
+            pieces.push(line.to_owned());
+        }
+        out.push('\n');
+    }
+    (out.starts_with("#EXTM3U") && !pieces.is_empty()).then_some((out, pieces))
+}
+
+async fn hls(
+    State(media): State<Media>,
+    headers: HeaderMap,
+    Path((id, name)): Path<(String, String)>,
+) -> Api<Response<Body>> {
+    let actor = actor(&media, &headers).await?;
+    let id = Uuid::parse_str(&id).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+    let session = media.sessions.lookup(id, &actor).await?;
+    if session.delivery != Delivery::Hls {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
+    let binding = media.grant(&headers).await?;
+    visible_item(&binding, session.item).await?;
+    let (kind, body) = if name == "main.m3u8" {
+        let (_, list) = upstream_within(
+            Duration::from_secs(20),
+            Method::GET,
+            &session.upstream_path,
+            &binding.token,
+            None,
+            PLAYLIST_LIMIT,
+        )
+        .await?;
+        let list = std::str::from_utf8(&list).map_err(|_| invalid_upstream())?;
+        let (list, pieces) = rename_pieces(list).ok_or_else(invalid_upstream)?;
+        if let Some(session) = media.sessions.0.lock().await.get_mut(&id) {
+            session.pieces = Arc::new(pieces);
+        }
+        ("application/vnd.apple.mpegurl", Bytes::from(list))
+    } else {
+        let path = name
+            .strip_suffix(".ts")
+            .and_then(|number| number.parse::<usize>().ok())
+            .and_then(|number| session.pieces.get(number))
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+        {
+            let now = Instant::now();
+            let mut sessions = media.sessions.0.lock().await;
+            let busy = sessions
+                .iter()
+                .filter(|(other, session)| {
+                    **other != id
+                        && session
+                            .asked
+                            .is_some_and(|asked| now.duration_since(asked) < CONVERTING)
+                })
+                .count();
+            if busy >= 4 {
+                return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
+            }
+            if let Some(session) = sessions.get_mut(&id) {
+                session.asked = Some(now);
+            }
+        }
+        // After a jump Jellyfin starts converting there first, which takes a moment.
+        let path = format!("/Videos/{}/{path}", session.item.simple());
+        let (_, piece) = upstream_within(
+            Duration::from_secs(45),
+            Method::GET,
+            &path,
+            &binding.token,
+            None,
+            PIECE_LIMIT,
+        )
+        .await?;
+        ("video/mp2t", piece)
+    };
+    Response::builder()
+        .header(header::CONTENT_TYPE, kind)
+        .header(header::CACHE_CONTROL, "private, no-store")
+        .header("x-content-type-options", "nosniff")
+        .body(Body::from(body))
+        .map_err(|_| invalid_upstream())
 }
 
 async fn stream(
@@ -321,6 +472,9 @@ async fn stream(
     let actor = actor(&media, &headers).await?;
     let id = Uuid::parse_str(&id).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
     let session = media.sessions.lookup(id, &actor).await?;
+    if session.delivery != Delivery::File {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
     let binding = media.grant(&headers).await?;
     visible_item(&binding, session.item).await?;
     if headers.get_all(header::RANGE).iter().count() > 1 {
@@ -481,4 +635,58 @@ pub(super) fn routes() -> Router<Media> {
         .route("/v1/media/items/{id}/playback-options", get(options))
         .route("/v1/media/playback/{id}", axum::routing::delete(cancel))
         .route("/v1/media/playback/{id}/stream", get(stream))
+        .route("/v1/media/playback/{id}/hls/{name}", get(hls))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pieces_get_jadros_own_names() {
+        let list = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0, nodesc\nhls1/main/0.ts?A=1&PlaySessionId=x\n#EXTINF:2.5, nodesc\nhls1/main/1.ts?A=1\n#EXT-X-ENDLIST\n";
+        let (shown, pieces) = rename_pieces(list).unwrap();
+        assert!(!shown.contains("hls1") && !shown.contains('?'));
+        assert!(shown.contains("\n0.ts\n") && shown.contains("\n1.ts\n"));
+        assert_eq!(pieces[1], "hls1/main/1.ts?A=1");
+    }
+
+    #[test]
+    fn a_list_pointing_elsewhere_is_refused() {
+        for line in [
+            "http://elsewhere/0.ts?",
+            "../../System/Info?hls1/main/0.ts?",
+            "hls1/main/7.ts?A=1",
+            "hls1/main/0.ts?A=1 HTTP/1.1",
+        ] {
+            assert!(
+                rename_pieces(&format!("#EXTM3U\n#EXTINF:6,\n{line}\n")).is_none(),
+                "{line}"
+            );
+        }
+        assert!(rename_pieces("#EXTM3U\n#EXT-X-MAP:URI=\"x\"\nhls1/main/0.ts?\n").is_none());
+        assert!(rename_pieces("#EXTM3U\n").is_none());
+    }
+
+    #[tokio::test]
+    async fn watching_keeps_a_session_alive() {
+        let (sessions, id) = (Sessions::default(), Uuid::new_v4());
+        let soon = Instant::now() + Duration::from_secs(5);
+        sessions.0.lock().await.insert(
+            id,
+            Session {
+                actor: "a".into(),
+                item: Uuid::nil(),
+                expires: soon,
+                upstream_path: String::new(),
+                mode: Mode::Direct,
+                delivery: Delivery::File,
+                pieces: Arc::default(),
+                asked: None,
+            },
+        );
+        assert!(sessions.lookup(id, "someone else").await.is_err());
+        assert_eq!(sessions.0.lock().await[&id].expires, soon);
+        assert!(sessions.lookup(id, "a").await.unwrap().expires > soon);
+    }
 }
