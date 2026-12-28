@@ -96,6 +96,17 @@ impl Host for Core {
                 without: Vec::new(),
             });
         }
+        if jadro_media::libraries_configured() {
+            let machine = crate::alerts::own_machine(&self.db).await?;
+            out.push(Target {
+                kind: "media",
+                id: "libraries".into(),
+                name: "Media Libraries".into(),
+                machine_id: machine.unwrap_or_default(),
+                detail: String::new(),
+                without: Vec::new(),
+            });
+        }
         Ok(out)
     }
 
@@ -140,6 +151,7 @@ impl Host for Core {
             "backup" => jadro_backup::run_and_wait()
                 .await
                 .map_err(Fault::conflict)?,
+            "media" => jadro_media::scan_and_wait().await?,
             _ => return Err(Fault::invalid("Unknown action")),
         }
         Ok(Outcome::Done)

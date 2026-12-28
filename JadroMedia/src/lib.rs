@@ -17,12 +17,15 @@ use tokio::{io::AsyncReadExt, net::TcpStream, time::timeout};
 use uuid::Uuid;
 
 mod downloads;
+mod libraries;
 mod playback;
 mod requests;
 
 pub use requests::{is_approver as can_approve_requests, routes as request_routes};
 
 pub use downloads::{configured as downloads_configured, routes as download_routes};
+
+pub use libraries::{configured as libraries_configured, routes as library_routes, scan_and_wait};
 
 const UPSTREAM: &str = "127.0.0.1:18096";
 const AUTH_CLIENT: &str = r#"MediaBrowser Client="JadroServer", Device="Media Broker", DeviceId="jadro-media-broker", Version="1""#;
@@ -33,6 +36,7 @@ const CHILDREN: u32 = 200;
 #[derive(Clone)]
 struct Media {
     identity: Identity,
+    db: sqlx::SqlitePool,
     bindings: PathBuf,
     sessions: playback::Sessions,
 }
@@ -56,6 +60,14 @@ struct User {
 struct Policy {
     is_administrator: bool,
     is_disabled: bool,
+    #[serde(default = "yes")]
+    enable_all_folders: bool,
+    #[serde(default)]
+    enabled_folders: Vec<String>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn invalid_upstream() -> ApiError {
@@ -161,24 +173,34 @@ impl Media {
             .session(&hash)
             .await?
             .ok_or(ApiError(StatusCode::FORBIDDEN))?;
-        verified_binding(&self.bindings, &id).await
+        verified_binding(&self.bindings, &self.db, &id).await
     }
 }
 
 /// Report playback capability only for a valid, non-administrator Jellyfin binding.
-pub async fn can_watch(operator: &str) -> bool {
+pub async fn can_watch(db: &sqlx::SqlitePool, operator: &str) -> bool {
     let Some(bindings) = std::env::var_os("JADRO_MEDIA_BINDINGS_FILE") else {
         return false;
     };
     timeout(
         Duration::from_millis(750),
-        verified_binding(&PathBuf::from(bindings), operator),
+        verified_binding(&PathBuf::from(bindings), db, operator),
     )
     .await
     .is_ok_and(|result| result.is_ok())
 }
 
-async fn verified_binding(path: &std::path::Path, id: &str) -> Api<Binding> {
+/// A provider token goes into a header, so it may hold nothing else.
+fn plain_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 256
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// The links the host's administrator keeps.
+async fn read_bindings(path: &std::path::Path) -> Api<BTreeMap<String, Binding>> {
     let file = tokio::fs::File::open(path)
         .await
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
@@ -190,9 +212,17 @@ async fn verified_binding(path: &std::path::Path, id: &str) -> Api<Binding> {
     if contents.len() > 131_072 {
         return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE));
     }
-    let mut bindings: BTreeMap<String, Binding> =
-        serde_json::from_slice(&contents).map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
-    let binding = bindings.remove(id).ok_or(ApiError(StatusCode::FORBIDDEN))?;
+    serde_json::from_slice(&contents).map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))
+}
+
+async fn verified_binding(path: &std::path::Path, db: &sqlx::SqlitePool, id: &str) -> Api<Binding> {
+    let mut bindings = read_bindings(path).await?;
+    let binding = match bindings.remove(id) {
+        Some(binding) => binding,
+        None => libraries::made_link(db, id)
+            .await?
+            .ok_or(ApiError(StatusCode::FORBIDDEN))?,
+    };
     let expected = Uuid::parse_str(&binding.jellyfin_user_id).map_err(|_| invalid_upstream())?;
     if bindings
         .values()
@@ -200,19 +230,15 @@ async fn verified_binding(path: &std::path::Path, id: &str) -> Api<Binding> {
     {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
-    if binding.token.is_empty()
-        || binding.token.len() > 256
-        || !binding
-            .token
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
+    if !plain_token(&binding.token) {
         return Err(invalid_upstream());
     }
     let user: User = fetch("/Users/Me", &binding.token).await?;
     if Uuid::parse_str(&user.id).ok() != Some(expected)
         || user.policy.is_administrator
         || user.policy.is_disabled
+        // Somebody who may see no library at all doesn't watch here.
+        || !user.policy.enable_all_folders && user.policy.enabled_folders.is_empty()
     {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
@@ -692,7 +718,10 @@ async fn libraries(State(media): State<Media>, headers: HeaderMap) -> Api<Json<V
 }
 
 /// Mount scoped Jellyfin reads only when the operator binding file is configured.
-pub fn routes<S: Clone + Send + Sync + 'static>(identity: Identity) -> Router<S> {
+pub fn routes<S: Clone + Send + Sync + 'static>(
+    identity: Identity,
+    db: sqlx::SqlitePool,
+) -> Router<S> {
     let Some(bindings) = std::env::var_os("JADRO_MEDIA_BINDINGS_FILE") else {
         return Router::new();
     };
@@ -716,6 +745,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>(identity: Identity) -> Router<S>
         .route("/v1/media/genres", get(genres))
         .with_state(Media {
             identity,
+            db,
             bindings: PathBuf::from(bindings),
             sessions: playback::Sessions::default(),
         })
