@@ -18,3 +18,7 @@ url = "2"
 jadro-common = { path = "../JadroCommon", features = ["http"] }
 jadro-identity = { path = "../JadroIdentity" }
 jadro-database = { path = "../JadroDatabase" }
+jadro-link = { path = "../JadroLink" }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

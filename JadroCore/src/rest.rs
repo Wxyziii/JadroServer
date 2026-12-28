@@ -61,7 +61,11 @@ pub(super) fn router(core: Core) -> Router {
             core.db.clone(),
         ))
         .merge(core.identity.clone().routes())
-        .merge(jadro_media::routes(core.identity.clone()))
+        .merge(jadro_media::routes(core.identity.clone(), core.db.clone()))
+        .merge(jadro_media::library_routes(
+            core.identity.clone(),
+            core.db.clone(),
+        ))
         .merge(jadro_media::download_routes(
             core.identity.clone(),
             core.db.clone(),
@@ -322,6 +326,9 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
     if identity && account_admin && jadro_media::downloads_configured() {
         capabilities.push("media.downloads");
     }
+    if account_admin && jadro_media::libraries_configured() {
+        capabilities.push("media.manage");
+    }
     if infrastructure {
         capabilities.extend([
             "machines.view",
@@ -341,7 +348,7 @@ async fn account_profile(State(core): State<Core>, headers: HeaderMap) -> Api<Js
     }
     let (username, groups) = if identity {
         capabilities.extend(["devices.self", "media.request"]);
-        if jadro_media::can_watch(&id).await {
+        if jadro_media::can_watch(&core.db, &id).await {
             capabilities.push("media.watch");
         }
         if account_admin || jadro_media::can_approve_requests(&core.db, &id).await? {
@@ -407,7 +414,7 @@ async fn account_capabilities(State(core): State<Core>, headers: HeaderMap) -> A
         "account_template":template,
         "permissions":{
             "drive":core.drive.is_some() && core.identity.drive_allowed(&operator).await?,
-            "media":operator != "bootstrap-admin" && jadro_media::can_watch(&operator).await,
+            "media":operator != "bootstrap-admin" && jadro_media::can_watch(&core.db, &operator).await,
             "infrastructure":infrastructure,
             "administration":admin
         }

@@ -49,7 +49,8 @@ pub struct Field {
 pub struct Action {
     pub id: &'static str,
     pub title: &'static str,
-    /// What it acts on: `game`, `ark`, `container`, `project`, `service` or `backup`.
+    /// What it acts on: `game`, `ark`, `container`, `project`, `service`, `backup` or
+    /// `media`.
     pub target: &'static str,
     pub fields: &'static [Field],
 }
@@ -103,6 +104,7 @@ pub const ACTIONS: &[Action] = &[
     action("service.stop", "Stop", "service", &[]),
     action("service.restart", "Restart", "service", &[]),
     action("backup.run", "Run the Nightly Backup Now", "backup", &[]),
+    action("media.scan", "Look for New Titles", "media", &[]),
 ];
 
 pub fn find_action(id: &str) -> Option<&'static Action> {

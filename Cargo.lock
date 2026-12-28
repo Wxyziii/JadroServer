@@ -1422,11 +1422,13 @@ dependencies = [
  "jadro-common",
  "jadro-database",
  "jadro-identity",
+ "jadro-link",
  "serde",
  "serde_json",
  "sqlx",
  "tokio",
  "tokio-stream",
+ "tower",
  "url",
  "uuid",
 ]

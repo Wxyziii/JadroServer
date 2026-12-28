@@ -39,6 +39,19 @@ An administrator can grant or revoke the media.approveRequests permission throug
 
 GET /v1/media/requests/notifications?after={cursor} provides the caller's persistent availability notifications in ascending order. Save the returned cursor after handling a batch. These routes require an operator session and use REST. They add no Protobuf messages or WebSocket events.
 
+## Managing libraries
+
+Administrators manage Jellyfin's libraries when the host gave Core access to do it. Run `sudo python3 deploy/jellyfin/library-access.py` on the server: it asks for the Jellyfin administrator's name and password, keeps only a token of its own device (`JADRO_MEDIA_ADMIN_FILE`), and names the folders that libraries may use (`JADRO_MEDIA_FOLDERS`, paths inside Jellyfin's container, `/media` unless told otherwise). `--remove` takes the access away. Core uses this token for the routes below and for nothing else; watching still goes through each person's own account. The capability is `media.manage`.
+
+- `GET /v1/media/setup` has everything for the page: each library with its folders, how many titles it has and who may see it, all active accounts, and how the last scan went or how far the running one is. A library's `id` is null for a moment after it was renamed.
+- `GET /v1/media/folders?in={name}` lists the folders there are, one level at a time. Names are relative to the allowed folders; paths on the server don't leave Core.
+- `POST /v1/media/libraries` makes one from `title`, `kind` (`movies`, `shows` or `music`), `folders` and `people`. `PATCH /v1/media/libraries/{id}` changes the title or the folders. **Its answer has the library's `id`, which changes with the title**; everybody's access moves along. After a new title Jellyfin reads the library in again, so its titles are away for a moment, or for minutes if there are many; places, watched marks and My List come back with them. A folder belongs to one library only, also when one lies in the other.
+- `DELETE /v1/media/libraries/{id}` removes the library and never a file. Access to it ends, also for a later library of the same name.
+- `PUT /v1/media/libraries/{id}/people` lets exactly the listed accounts see a library. For somebody without a media account Core makes one, limited to that library before it can be used, and keeps its token in the database (`media_links`). Accounts in the host's bindings file stay as they are, and only their libraries change. An account that may see no library can't watch and has no `media.watch`.
+- `POST /v1/media/scan` looks for new titles in all libraries. The scheduled action `media.scan` does the same and waits for the end.
+
+Every change is written to the audit log. Errors come with a sentence for the person.
+
 ## Authorized download queue
 
 A signed-in Jadro administrator can list qBittorrent entries in the jadro-authorized category with GET /v1/media/downloads. The response includes provider state, total and downloaded bytes, transfer speed in bytes per second, and progress from zero to one. Follow next_offset for additional rows.

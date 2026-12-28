@@ -1527,5 +1527,48 @@
         "join_code": null
       }
     ]
+  },
+  "media_setup": {
+    "libraries": [
+      {
+        "id": "6f1c0a9e5b7d4c2e8a3f1b0d9c7e5a21",
+        "title": "Films",
+        "kind": "movies",
+        "folders": [
+          "movies"
+        ],
+        "count": 42,
+        "people": [
+          "00000000-0000-4000-8000-000000000001",
+          "00000000-0000-4000-8000-000000000002"
+        ]
+      },
+      {
+        "id": null,
+        "title": "Kids",
+        "kind": "shows",
+        "folders": [
+          "kids/shows"
+        ],
+        "count": null,
+        "people": []
+      }
+    ],
+    "people": [
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "username": "anna"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "username": "ben"
+      }
+    ],
+    "scan": {
+      "running": true,
+      "progress": 0.6,
+      "finished_at": "2026-12-28T14:20:25.9502049Z",
+      "result": "Completed"
+    }
   }
 }
